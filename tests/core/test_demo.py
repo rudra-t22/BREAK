@@ -22,9 +22,12 @@ EXPLOITS = sorted(p.name for p in (DEMO / "tests").glob("*.exploit.test.*"))
 
 def run_tests(folder):
     """Run Vitest and return {test file name: passed}."""
-    cmd = [shutil.which("node"), str(VITEST), "run", "--reporter=json"]
+    report = folder / ".vitest" / "report.json"
+    report.unlink(missing_ok=True)  # never read results left over from an earlier run
+    cmd = [shutil.which("node"), str(VITEST), "run", "--reporter=json", f"--outputFile={report}"]
     proc = subprocess.run(cmd, cwd=folder, capture_output=True, encoding="utf-8", timeout=120)
-    results = json.loads(proc.stdout[proc.stdout.index("{") :])["testResults"]
+    assert report.exists(), proc.stdout + proc.stderr
+    results = json.loads(report.read_text("utf-8"))["testResults"]
     # A file that crashes has no assertions. That must not count as "exploit failed".
     assert all(r["assertionResults"] for r in results), proc.stdout
     return {Path(r["name"]).name: r["status"] == "passed" for r in results}

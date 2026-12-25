@@ -1,6 +1,6 @@
 # Tool settings only. How BREAK is packaged for pip is decided in Phase 3.
 [tool.pytest.ini_options]
-testpaths = ["tests/core"]
+testpaths = ["tests/core", "tests/rules"]
 pythonpath = ["src", "tests/core"]
 
 [tool.ruff]
