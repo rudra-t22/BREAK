@@ -15,35 +15,75 @@ from breaksec.models import Finding, Label, Repo
 
 TRACKED = "breaksec.t13.env-file-tracked"
 NOT_IGNORED = "breaksec.t13.env-not-ignored"
+TOO_BIG = "breaksec.t13.gitignore-too-big"
 
-# Last part of names that are meant to be committed. A .env.vault is encrypted.
-TEMPLATE_ENDINGS = {"example", "sample", "template", "dist", "defaults", "schema", "vault"}
+# Names like .env.example and example.env are meant to be committed.
+TEMPLATE_WORDS = {"example", "sample", "template", "dist", "defaults", "schema"}
+
+# Settings that are never secret, whatever their value is.
+HARMLESS = {"NODE_ENV", "PORT", "HOST", "HOSTNAME", "TZ", "CI", "LOG_LEVEL"}
+HARMLESS |= {"NEXT_TELEMETRY_DISABLED"}
+
+# Far above any real project. Without limits, a hostile repo could keep us busy for hours.
+MAX_PATTERNS = 5_000
+MAX_PATTERN_CHARS = 100_000
+MAX_COMPARISONS = 200_000
 
 _ASSIGNMENT = re.compile(r"\s*(?:export\s+)?([\w.-]+)\s*=(.*)")
-# Next.js sends NEXT_PUBLIC_ values to every visitor, so they are not secret,
-# unless the name says that somebody made a real secret public by mistake.
-_PUBLIC_NAME = re.compile(r"NEXT_PUBLIC_(?!.*(?:SECRET|SERVICE|PRIVATE|PASSWORD))")
+# dotenvx's public key can only encrypt. Next.js sends NEXT_PUBLIC_ values to every
+# visitor, so they are not secret, unless the name says that somebody made a real
+# secret public by mistake.
+_PUBLIC_NAME = re.compile(
+    r"DOTENV_PUBLIC_KEY|NEXT_PUBLIC_(?!.*(?:SECRET|SERVICE|PRIVATE|PASSWORD))"
+)
+
+
+def _has_env_name(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return name.startswith((".env.", ".env-")) or name.endswith(".env")
 
 
 def is_template(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
-    return name.startswith(".env.") and name.rsplit(".", 1)[-1].lower() in TEMPLATE_ENDINGS
+    if name == ".env.vault":  # encrypted, so it can be committed
+        return True
+    last_word = re.split("[.-]", name.removesuffix(".env"))[-1]
+    return _has_env_name(path) and last_word.lower() in TEMPLATE_WORDS
 
 
 def is_env_file(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return (name == ".env" or name.startswith(".env.")) and not is_template(path)
+    return _has_env_name(path) and not is_template(path)
 
 
 def holds_secret(text: str) -> bool:
-    """True if any variable that is not public by design has a value."""
+    """True if any variable has a value, unless it is harmless, public or encrypted."""
     for line in text.removeprefix("\ufeff").splitlines():
         match = _ASSIGNMENT.match(line)
-        if match and not _PUBLIC_NAME.match(match[1]):
-            value = match[2].strip()
-            if value not in ("", '""', "''") and not value.startswith("#"):
-                return True
+        if not match or match[1] in HARMLESS or _PUBLIC_NAME.match(match[1]):
+            continue
+        value = match[2].strip()
+        if value in ("", '""', "''") or value.startswith("#"):
+            continue
+        # dotenvx encrypts values so that the file can be committed.
+        if not value.lstrip("\"'").startswith("encrypted:"):
+            return True
     return False
+
+
+def too_big(files: Mapping[str, str]) -> bool:
+    """Would comparing the env files with every .gitignore line take too long?"""
+    count = chars = pieces = 0
+    for path, text in files.items():
+        if path.rsplit("/", 1)[-1] == ".gitignore":
+            lines = [x for x in text.split("\n") if x.strip() and not x.startswith("#")]
+            count += len(lines)
+            chars += sum(map(len, lines))
+            pieces += sum(1 + line.count("/") for line in lines)  # compared one by one
+    # A path is compared once for the file and once for every folder above it.
+    path_parts = sum(len(path.split("/")) for path in files if _has_env_name(path))
+    return (
+        count > MAX_PATTERNS or chars > MAX_PATTERN_CHARS or pieces * path_parts > MAX_COMPARISONS
+    )
 
 
 def is_ignored(files: Mapping[str, str], path: str) -> bool:
@@ -63,17 +103,22 @@ def _last_match_ignores(files: Mapping[str, str], parts: list[str], is_folder: b
     # in a subfolder counts as later than the ones above it.
     for depth in range(len(parts)):
         text = files.get("/".join([*parts[:depth], ".gitignore"]), "")
-        for line in text.removeprefix("\ufeff").split("\n"):
-            pattern = _strip_end(line)
-            if pattern.startswith("#"):
-                continue
-            negated = pattern.startswith("!")
-            pattern = pattern.removeprefix("!")
-            if pattern.endswith("/") and not is_folder:
-                continue
-            if _matches(pattern.removesuffix("/"), parts[depth:]):
+        for pattern, negated, folders_only in _patterns(text):
+            if (is_folder or not folders_only) and _matches(pattern, parts[depth:]):
                 ignored = not negated
     return ignored
+
+
+@cache  # the same .gitignore is needed for every folder and every env file
+def _patterns(text: str) -> list[tuple[str, bool, bool]]:
+    """Each line as (pattern, starts with "!", ends with "/")."""
+    found = []
+    for line in text.removeprefix("\ufeff").split("\n"):
+        line = _strip_end(line)
+        if line and not line.startswith("#"):
+            pattern = line.removeprefix("!")
+            found.append((pattern.removesuffix("/"), line != pattern, pattern.endswith("/")))
+    return found
 
 
 def _strip_end(line: str) -> str:
@@ -127,16 +172,33 @@ def check(repo: Repo) -> list[Finding]:
                     TRACKED,
                     path,
                     "This env file is tracked by Git, so everyone who can read the repo can "
-                    "read the secrets in it.",
+                    "read any secret in it.",
                     "Run `git rm --cached <this file>` and commit: this keeps your local copy. "
                     "Then rotate every key in the file (make a new one and revoke the old one), "
                     "because the old values stay in Git history.",
                     Label.DETECT_ONLY,
                 )
             )
-    for path in sorted(filter(is_env_file, repo.files)):
-        # Only files that exist and hold secrets. "No .env line" alone would be noise.
-        if holds_secret(repo.files[path]) and not is_ignored(repo.files, path):
+    # Only files that exist and hold secrets. "No .env line" alone would be noise.
+    secret_files = [
+        p for p in sorted(filter(is_env_file, repo.files)) if holds_secret(repo.files[p])
+    ]
+    if secret_files and too_big(repo.files):
+        # Say that we skipped this, so that nobody takes silence for a clean result.
+        findings.append(
+            _finding(
+                TOO_BIG,
+                secret_files[0],
+                "NOT CHECKED: the repo has too many .gitignore lines or env files for BREAK to "
+                "tell whether Git ignores its env files.",
+                "Run `git status --ignored` and check that every env file with secrets is "
+                "listed as ignored.",
+                Label.MANUAL_CHECK,
+            )
+        )
+        return findings
+    for path in secret_files:
+        if not is_ignored(repo.files, path):
             findings.append(
                 _finding(
                     NOT_IGNORED,

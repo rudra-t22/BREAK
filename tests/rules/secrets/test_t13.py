@@ -7,12 +7,21 @@ from pathlib import Path
 
 import pytest
 
-from breaksec.checks.secrets.env_files import NOT_IGNORED, TRACKED, check, holds_secret, is_ignored
+from breaksec.checks.secrets.env_files import (
+    NOT_IGNORED,
+    TOO_BIG,
+    TRACKED,
+    check,
+    holds_secret,
+    is_env_file,
+    is_ignored,
+)
 from breaksec.fixers.secrets.env_gitignore import fix
 from breaksec.models import Repo
 
 SECRET = "API_KEY=fake-value-for-tests\n"  # noqa: S105
 PATHS = [".env", ".env.local", ".env.example", "web/.env", "web/app/.env.production", "#x", "a b "]
+PATHS += ["docker/production.env", ".env-production"]
 GITIGNORES = [
     {".gitignore": text}
     for text in [
@@ -52,6 +61,8 @@ GITIGNORES = [
         "\\.env\n",
         ".env.\\*\n",
         "app/.env.production\n",
+        "*.env\n",
+        ".env-*\n",
     ]
 ] + [
     {".gitignore": ".env\n", "web/.gitignore": "!.env\n"},
@@ -99,6 +110,10 @@ def test_reports_a_tracked_file_it_could_not_read():
         ("# A=fake\nA=\nB=''\nC= # note\n", False),
         ("NEXT_PUBLIC_URL=https://example.com\n", False),
         ("NEXT_PUBLIC_STRIPE_SECRET_KEY=fake\n", True),
+        ("NODE_ENV=test\nPORT=3001\nTZ=UTC\n", False),
+        ("PORT=3001\nDATABASE_URL=fake\n", True),
+        ("DOTENV_PUBLIC_KEY_CI='fake'\nA=\"encrypted:fake\"\nB=encrypted:fake\n", False),
+        ("DOTENV_PRIVATE_KEY_CI=fake\nA=encrypted:fake\n", True),
     ],
 )
 def test_holds_secret(text, expected):
@@ -129,3 +144,56 @@ def test_no_fix_if_a_template_name_cannot_be_written_safely():
 
 def test_no_fix_if_the_gitignore_could_not_be_read():
     assert fixed({".env": SECRET}, frozenset({".gitignore"})) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("docker/production.env", True),
+        (".env-production", True),
+        ("vault.env", True),
+        ("example.env", False),
+        (".env-example", False),
+        ("app.sample.env", False),
+        (".env.vault", False),
+        (".envrc", False),
+        ("env.ts", False),
+    ],
+)
+def test_env_file_names(name, expected):
+    assert is_env_file(name) is expected
+
+
+def test_fix_covers_other_names_only_when_the_repo_uses_them():
+    assert "*.env" not in fixed({".env": SECRET})
+    text = fixed({"docker/production.env": SECRET, "example.env": ""})
+    assert "\n*.env\n" in text and "\n!example.env\n" in text and ".env-*" not in text
+
+
+def test_no_fix_if_it_would_hide_a_file_that_a_negation_keeps():
+    files = {".env": SECRET, ".env.ci": "PORT=1\n", ".gitignore": ".env.*\n!.env.ci\n"}
+    assert fixed(files, frozenset(files)) is None
+
+
+def test_no_fix_if_it_would_hide_an_encrypted_file_that_is_not_in_git_yet():
+    files = {".env.local": SECRET, ".env.production": "A=encrypted:fake\n"}
+    assert fixed(files) is None
+    assert fixed(files, frozenset({".env.production"}))  # a tracked file stays in Git
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {".env": SECRET, ".gitignore": "".join(f"{i}*\n" for i in range(5_001))},
+        {".env": SECRET, ".gitignore": "*a" * 200_000},
+        {f"{i}/.env": SECRET for i in range(1_000)} | {".gitignore": "a*\n" * 300},
+    ],
+    ids=["many lines", "long line", "many env files"],
+)
+def test_too_much_to_compare_is_reported_and_not_silent(files):
+    assert rules(files, None) == [TOO_BIG]
+
+
+def test_a_large_real_gitignore_is_still_checked():
+    files = {".env": SECRET, ".gitignore": "".join(f"{i}*\n" for i in range(4_999))}
+    assert rules(files, None) == [NOT_IGNORED]
