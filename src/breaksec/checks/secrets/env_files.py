@@ -39,7 +39,7 @@ _PUBLIC_NAME = re.compile(
 
 
 def _has_env_name(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
+    name = path.rsplit("/", 1)[-1].lower()  # Windows opens .ENV as .env
     return name.startswith((".env.", ".env-")) or name.endswith(".env")
 
 
