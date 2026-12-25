@@ -1,0 +1,11 @@
+advice-only.tsx:1 t11
+advice-only.tsx:8 t11
+advice-only.tsx:9 t11
+advice-only.tsx:10 t11
+advice-only.tsx:11 t11
+advice-only.tsx:12 t11
+advice-only.tsx:13 t11
+advice-only.tsx:14 t11
+advice-only.tsx:15 t11
+fixable.tsx:6 t11
+fixable.tsx:8 t11
