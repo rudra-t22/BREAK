@@ -1,0 +1,2 @@
+components/bio-card.tsx:11 t11
+components/team-member.tsx:10 t11
