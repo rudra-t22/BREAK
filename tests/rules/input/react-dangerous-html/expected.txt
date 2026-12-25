@@ -7,5 +7,8 @@ advice-only.tsx:12 t11
 advice-only.tsx:13 t11
 advice-only.tsx:14 t11
 advice-only.tsx:15 t11
+advice-only.tsx:16 t11
+advice-only.tsx:17 t11
+advice-only.tsx:18 t11
 fixable.tsx:6 t11
 fixable.tsx:8 t11

@@ -2,6 +2,9 @@
 
 These use regular expressions, not a JavaScript parser. So each one must match the
 whole piece of code it changes. Anything it does not recognise means: no fix.
+
+A hostile file could make a regular expression try very many combinations. "*+" prevents
+that: it never gives back what it matched. Large files get no fix at all.
 """
 
 from __future__ import annotations
@@ -12,15 +15,18 @@ from breaksec.models import Finding, Fix, Repo
 
 RULES = ("breaksec.t11.react-dangerous-html", "breaksec.t11.dom-inner-html")
 
-# A variable or a property path: name, user.name, props.user?.name, users[0].name
-SIMPLE = r"[A-Za-z_$][\w$]*(?:!?\??\.[A-Za-z_$][\w$]*|!?\[\w+\])*!?"
+MAX_FILE_SIZE = 200_000  # characters
 
-# Names of values that are probably meant to be HTML. As text, the tags would show.
-HTML_NAME = re.compile(
-    r"html|content|markdown|markup|md$|mdx|body|render|rich|snippet|template|embed|svg|icon"
-    r"|highlight|format|article|excerpt|code|css|style|script|translat|i18n",
-    re.IGNORECASE,
+# Only these names are clearly plain text. For any other name, such as bio or title, the
+# value may be meant as HTML, and the visitor would see its tags.
+TEXT_NAME = (
+    "(?:username|userName|user_name|displayName|display_name|firstName|first_name"
+    "|lastName|last_name|fullName|full_name|nickname|email)"
 )
+PERSON = "(?:user|currentUser|profile|author|member|customer|player|owner)"
+# username, user.name, post.author?.name, users[0]!.email
+STEP = r"[A-Za-z_$][\w$]*(?:\[\w+\])?!?\??\."
+PLAIN = rf"(?:{STEP})*(?:{TEXT_NAME}|{PERSON}!?\??\.name)(?![\w$])!?"
 
 # Elements that may hold text. Others, such as script, img and tr, are left alone.
 TEXT_TAGS = set(
@@ -36,12 +42,29 @@ CODE = rf"""(?:[^{{}}"'`/]|{STRING})"""
 ATTRIBUTES = rf"(?:\s+[A-Za-z][\w:-]*(?:=(?:{STRING}|\{{(?:{CODE}|\{{{CODE}*\}})*\}}))?)*"
 OPENING = re.compile(rf"<([a-z][a-z0-9]*)({ATTRIBUTES})\s+dangerouslySetInnerHTML=\{{\s*")
 CLOSING = re.compile(rf"\s*\}}({ATTRIBUTES})\s*(?:/>|>\s*</([a-z][a-z0-9]*)\s*>)")
-HTML_OBJECT = re.compile(rf"\{{\s*__html\s*:\s*({SIMPLE})\s*,?\s*\}}")
-ASSIGNMENT = re.compile(rf"([^=]+)\.innerHTML(\s*=\s*)({SIMPLE});?")
+HTML_OBJECT = re.compile(rf"\{{\s*__html\s*:\s*({PLAIN})\s*+,?\s*+\}}")
+ASSIGNMENT = re.compile(rf"([^=]+)\.innerHTML\s*=\s*({PLAIN});?")
+
+# What the same file may put into the name: plain text, or only a type such as string.
+TEXT = rf"""(?:{PLAIN}|"[^"<&\n]*"|'[^'<&\n]*')"""
+TYPE = r"string(?:\s*+\|\s*+(?:null|undefined))*"
+TEXT_SOURCE = re.compile(
+    rf"\s*+\{{?\s*+(?:{TYPE}(?:\s*+=\s*+{TEXT})?|{TEXT})[^\S\n]*+(?:[;,)}}\n]|$)"
+)
+
+# With these, the file needs the browser to read the value as HTML: an editor, a function
+# that strips tags or decodes "&amp;", or a <template>.
+NEEDS_HTML = re.compile(
+    r"\.(?:innerHTML|outerHTML|innerText|textContent)\b(?!\s*=[^=])|contentEditable"
+    r"""|createElement\(\s*["'`](?:textarea|template|style|script)""",
+    re.IGNORECASE,
+)
 
 
 def fix(repo: Repo, finding: Finding) -> Fix | None:
     text = repo.files[finding.path]
+    if len(text) > MAX_FILE_SIZE:
+        return None
     if finding.rule_id == "breaksec.t11.dom-inner-html":
         new_text = _use_text_content(text, finding)
         summary = "Write the value as text (textContent), not as HTML."
@@ -53,9 +76,9 @@ def fix(repo: Repo, finding: Finding) -> Fix | None:
 
 def _use_text_content(text: str, finding: Finding) -> str | None:
     match = ASSIGNMENT.fullmatch(text, finding.start, finding.end)
-    if not match or _may_be_html(match[3], text):
+    if not match or NEEDS_HTML.search(text) or not _is_text(match[2], text):
         return None
-    # A <template>, <style> or <script> needs its content parsed, not shown.
+    # An element found in the page can also be a <template>, <style> or <script>.
     if re.search("template|style|script", match[1], re.IGNORECASE):
         return None
     dot = match.end(1)
@@ -70,27 +93,24 @@ def _use_text_child(text: str, finding: Finding) -> str | None:
     # wrong, for example a "<" inside an attribute, OPENING does not match.
     tag_start = max((m.start() for m in re.finditer("<[a-z]", text[: finding.start])), default=0)
     before = OPENING.fullmatch(text, tag_start, finding.start)
-    if not (value and after and before) or _may_be_html(value[1], text):
+    if not (value and after and before) or not _is_text(value[1], text):
         return None
     tag, attributes = before[1], before[2] + after[1]
     if tag not in TEXT_TAGS or after[2] not in (None, tag):
         return None
-    if re.search(r"\s(children|contentEditable)\b", attributes):
+    # "prose" is Tailwind's class for HTML content.
+    if re.search(r"\b(children|contentEditable|prose)\b", attributes):
         return None
     element = f"<{tag}{attributes}>{{{value[1]}}}</{tag}>"
     return text[:tag_start] + element + text[after.end() :]
 
 
-def _may_be_html(value: str, text: str) -> bool:
-    if HTML_NAME.search(value):
-        return True
-    # For a plain variable, also look at what this file puts into it. Only another
-    # simple value or a string without tags is clearly text. ("name={" is a JSX attribute.)
-    is_text = re.compile(rf"""\s*(?:{SIMPLE}|"[^"<&\n]*"|'[^'<&\n]*')\s*(?:[;,)}}\n]|$)""")
-    for match in re.finditer(
-        rf"(?<![\w$.]){re.escape(value)}\s*(?::[^=;\n]*)?\+?=(?![=>{{])", text
-    ):
-        found = is_text.match(text, match.end())
-        if not found or HTML_NAME.search(found[0]):
-            return True
-    return False
+def _is_text(value: str, text: str) -> bool:
+    """Check that nothing in this file puts something else into a value's last name."""
+    name = re.split(r"\W+", value.rstrip("!"))[-1]
+    # React state is set by calling a function, which is harder to follow. So: no fix.
+    if re.search(rf"\[\s*{name}\s*,", text):
+        return False
+    # Every "name = ...", "name: ..." and name={...} has to be text.
+    sources = re.finditer(rf"(?<![\w$]){name}[?!]?\s*[:=](?![=>])", text)
+    return all(TEXT_SOURCE.match(text, m.end()) for m in sources)
