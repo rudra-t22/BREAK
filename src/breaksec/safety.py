@@ -75,6 +75,7 @@ def _wanted(name: str) -> bool:
         Path(name).suffix.lower() in TEXT_SUFFIXES
         or name == ".gitignore"
         or name.startswith(".env")
+        or name.endswith(".env")  # such as production.env
     )
 
 
