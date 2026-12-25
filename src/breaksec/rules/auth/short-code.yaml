@@ -1,0 +1,98 @@
+# A code from a secure source is still guessable when there are too few possible codes.
+rules:
+  - id: breaksec.t09.short-code
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      This code is shorter than 6 digits: it has at most 100,000 possible values, so an
+      attacker can try them all.
+    metadata:
+      label: detect-only
+      cwe: "CWE-334: Small Space of Random Values"
+      owasp: "A07:2025 Authentication Failures"
+      guidance: >-
+        Use at least 6 digits: randomInt(100000, 1000000) from node:crypto. Update any form,
+        email or database column that expects the shorter code. Also check two things that
+        BREAK can't: codes must expire within minutes, and wrong guesses must be limited
+        (for example 5 tries per code).
+    patterns:
+      # The upper limit of randomInt is exclusive: randomInt(100000) gives at most 99999.
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: randomInt($MAX)
+                  - pattern: randomInt($MIN, $MAX)
+                  - pattern: $CRYPTO.randomInt($MAX)
+                  - pattern: $CRYPTO.randomInt($MIN, $MAX)
+              - metavariable-comparison: { metavariable: $MAX, comparison: $MAX <= 100000 }
+          # Two random bytes have only 65,536 possible values.
+          - patterns:
+              - pattern-either:
+                  - pattern: randomBytes($BYTES)
+                  - pattern: $CRYPTO.randomBytes($BYTES)
+              - metavariable-comparison: { metavariable: $BYTES, comparison: $BYTES <= 2 }
+      # Skip a number that is only one part of a longer code.
+      - pattern-not-inside: $A + $B
+      - pattern-not-inside: $CODE += $PART
+      - pattern-not-inside: $LIST[...]
+      - pattern-not-inside: $TEXT.charAt(...)
+      - pattern-not-inside: Array.from(...)
+      - pattern-not-inside: $LIST.map(...)
+      - pattern-not-inside: $LIST.push(...)
+      - pattern-not-inside: $TEXT.replace(...)
+      - pattern-not-inside: "[..., $A, $B, ...]"
+      - pattern-not-inside: "`...${$A}...${$B}...`"
+      - pattern-either:
+          # 1. The value is stored under a security name.
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: $NAME = $VALUE
+                  - pattern-inside: $OBJECT.$NAME = $VALUE
+                  - pattern-inside: "({..., $NAME: $VALUE, ...})"
+                  - pattern-inside: $NAME($VALUE)
+              # The same names as in math-random-code.yaml.
+              - metavariable-regex: &security-name
+                  metavariable: $NAME
+                  # (?x) allows spaces and comments; (?i) ignores upper and lower case.
+                  regex: |
+                    (?xi) ^
+                    # Design tokens, LLM tokens and map pins are not secrets.
+                    (?! .* (colou?r|design|theme|prompt|next|page|mask|cancel) _?token )
+                    (?! .* (map|drop) _?pin )
+                    (
+                      .* ( password | passcode | passwd | pwd | secret | api_?key | token )
+                    | .* session_?(id|key)
+                    | .* (magic|reset|invite) _?(link|url)
+                    # "code" needs a security word, so statusCode and zipCode don't match...
+                    | .* ( login | sign_?(in|up) | auth(entication|orization)? | access
+                         | verif(y|ication) | confirm(ation)? | reset | recovery | backup
+                         | invit(e|ation) | security | secret | magic | pass | pin | otp
+                         | [2m]fa | two_?factor | one_?time | email | sms ) _?codes?
+                    # ...or only neutral words around it: code, newCode, generateRandomCode.
+                    | ( _ | \d | set | new | my | raw | plain | temp | user | unique | secure
+                      | random | gen(erated?)? | create | make | issue | numeric
+                      | (four|five|six|eight)?_?digits? )* code
+                    # Short words must stand alone, so that "spin" doesn't match.
+                    | (?-i: (.*_)? (otp|pin|sid) | (.*[a-z0-9_])? (Otp|OTP|Pin|PIN) )
+                    )
+                    ( _?(value|str|string|hash|text|digits?|num|number|\d+) )? $
+              - pattern-not-inside: $NAME = (...) => $BODY
+              - pattern-not-inside: $NAME = function (...) { ... }
+              - pattern-not-inside: "({..., $NAME: (...) => $BODY, ...})"
+              - pattern-not-inside: "$NAME = <... {..., $KEY: <... $CALL(...) ...>, ...} ...>"
+          # 2. The value is returned by a function that generates a code.
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: function $NAME(...) { ... }
+                  - pattern-inside: $NAME = (...) => $BODY
+                  - pattern-inside: $NAME = function (...) { ... }
+                  - pattern-inside: "({..., $NAME: (...) => $BODY, ...})"
+                  - pattern-inside: "({..., $NAME(...) { ... }, ...})"
+                  - pattern-inside: "class $CLASS { ... $NAME(...) { ... } ... }"
+              - pattern-either:
+                  - pattern-inside: return $RESULT;
+                  - pattern-inside: (...) => $RESULT
+              - metavariable-regex: *security-name
+              - metavariable-regex:
+                  metavariable: $NAME
+                  regex: (?i)^_*(gen|create|make|new|build|issue|(get_?)?random)
