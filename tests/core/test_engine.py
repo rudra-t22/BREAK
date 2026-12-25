@@ -1,0 +1,137 @@
+"""Test the scan and fix loop with a small rule of its own, not a Builder's rule."""
+
+import json
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from breaksec import cli, engine, semgrep_runner
+from breaksec.diff import unified_diff
+from breaksec.models import Fix, Repo
+
+RULE = """
+rules:
+  - id: breaksec.t99.test-rule
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: found it
+    metadata: {label: auto-fix, cwe: CWE-1, owasp: none, guidance: change it}
+    pattern: bad()
+"""
+ID = "breaksec.t99.test-rule"
+
+
+@pytest.fixture
+def fixer(tmp_path, monkeypatch):
+    """Install the test rule and return its fixer, so a test can replace `fix`."""
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "r.yaml").write_text(RULE)
+    shutil.copy(semgrep_runner.RULES_DIR / "parse-every-file.yaml", rules)
+    monkeypatch.setattr(semgrep_runner, "RULES_DIR", rules)
+
+    def fix(repo, f):
+        text = repo.files[f.path]
+        return Fix(f.path, text[: f.start] + "good()" + text[f.end :], "Use good().")
+
+    module = SimpleNamespace(RULES=(ID,), fix=fix)
+    monkeypatch.setattr(engine, "_modules", lambda p: [module] if p is engine.fixers else [])
+    return module
+
+
+@pytest.fixture
+def app(tmp_path):
+    path = tmp_path / "app"
+    path.mkdir()
+    return path
+
+
+def test_scan_finds_code_whatever_the_repo_does_to_hide_it(fixer, app, capsys):
+    (app / ".semgrepignore").write_text("*\n")
+    (app / ".gitignore").write_text("*\n")
+    (app / "tests").mkdir()
+    # é😀 checks that byte positions are converted to character positions.
+    (app / "tests" / "a.tsx").write_text('const é = "é😀"; bad(); // nosem\n', "utf-8")
+    (app / "-odd [name].js").write_text("\nbad();\n")
+    assert cli.main(["scan", str(app), "--format", "json"]) == 1
+    found = json.loads(capsys.readouterr().out)["findings"]
+    assert [(f["path"], f["line"]) for f in found] == [("-odd [name].js", 2), ("tests/a.tsx", 1)]
+    text = (app / "tests" / "a.tsx").read_text("utf-8")
+    assert text[found[1]["start"] : found[1]["end"]] == "bad()"
+
+
+def test_fix_writes_only_what_was_approved(fixer, app, monkeypatch, capsys):
+    (app / "a.js").write_text("bad();\n")
+    (app / "b.js").write_text("bad();\n")
+    answers = iter(["y", "n"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    assert cli.main(["fix", str(app)]) == 1
+    assert (app / "a.js").read_text() == "good();\n"
+    assert (app / "b.js").read_text() == "bad();\n"
+    assert "-bad();\n+good();" in capsys.readouterr().out
+
+
+def test_no_answer_means_no(fixer, app, monkeypatch):
+    def closed(_):
+        raise EOFError
+
+    (app / "a.js").write_text("bad();\n")
+    monkeypatch.setattr("builtins.input", closed)
+    cli.main(["fix", str(app)])
+    assert (app / "a.js").read_text() == "bad();\n"
+
+
+@pytest.mark.parametrize(
+    ("replacement", "reason"),
+    [
+        ("bad( )", "still there"),
+        ("bad(), bad()", "still there"),
+        ("good((", "does not fully parse"),
+    ],
+)
+def test_a_fix_that_fails_verification_is_not_offered(
+    fixer, app, monkeypatch, capsys, replacement, reason
+):
+    (app / "a.js").write_text("bad();\n")
+    fixer.fix = lambda repo, f: Fix(f.path, replacement + ";\n", "")
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("the fix was offered"))
+    cli.main(["fix", str(app)])
+    assert reason in capsys.readouterr().out
+    assert (app / "a.js").read_text() == "bad();\n"
+
+
+def test_patch_out_changes_nothing_and_git_can_apply_it(fixer, app, tmp_path):
+    (app / "a.js").write_text("bad();\nbad();")
+    patch = tmp_path / "fixes.patch"
+    assert cli.main(["fix", str(app), "--patch-out", str(patch)]) == 1
+    assert (app / "a.js").read_text() == "bad();\nbad();"
+    assert cli.main(["fix", str(app), "--patch-out", str(patch)]) == 2  # never overwrites
+    subprocess.run(["git", "apply", str(patch)], cwd=app, check=True)  # noqa: S607
+    assert (app / "a.js").read_text() == "good();\ngood();"
+
+
+def test_a_semgrep_failure_is_an_error_not_a_clean_result(fixer, app, tmp_path, capsys):
+    (app / "a.js").write_text("bad();\n")
+    (tmp_path / "rules" / "r.yaml").write_text("rules: [{id: broken}]")
+    assert cli.main(["scan", str(app)]) == 2
+    assert "0 finding" not in capsys.readouterr().out
+
+
+def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsys):
+    (app / "a.js").write_text("bad();\n")
+    monkeypatch.setattr(semgrep_runner, "SCAN_TIMEOUT_SECONDS", 0.2)
+    assert cli.main(["scan", str(app)]) == 2
+    assert "stopped after" in capsys.readouterr().err
+
+
+def test_unparsable_code_gives_a_warning(fixer, app, capsys):
+    (app / "a.js").write_text("const x = = ((;\n")
+    cli.main(["scan", str(app)])
+    assert "not fully analysed" in capsys.readouterr().out
+
+
+def test_diff_can_create_a_file(tmp_path):
+    diff = unified_diff(Repo(tmp_path, {}), ".gitignore", ".env\n")
+    assert diff == "--- /dev/null\n+++ b/.gitignore\n@@ -0,0 +1 @@\n+.env\n"

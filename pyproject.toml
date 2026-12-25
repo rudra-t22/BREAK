@@ -1,0 +1,16 @@
+# Tool settings only. How BREAK is packaged for pip is decided in Phase 3.
+[tool.pytest.ini_options]
+testpaths = ["tests/core"]
+pythonpath = ["src", "tests/core"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"] # S = Bandit's security checks
+# We run programs on purpose, always as a list of arguments and never through a shell.
+ignore = ["S603"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"] # pytest uses assert

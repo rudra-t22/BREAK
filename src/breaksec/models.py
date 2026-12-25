@@ -1,0 +1,60 @@
+"""The data that BREAK's modules pass to each other."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
+from pathlib import Path
+
+
+class Label(StrEnum):
+    AUTO_FIX = "auto-fix"
+    DETECT_ONLY = "detect-only"
+    MANUAL_CHECK = "manual-check"
+
+
+@dataclass(frozen=True)
+class Repo:
+    """A repo held in memory. Detectors and fixers only see this, never the disk."""
+
+    root: Path
+    files: Mapping[str, str]  # path relative to root, with "/" separators -> file text
+    tracked: frozenset[str] | None = None  # paths Git tracks; None if we could not ask Git
+    warnings: tuple[str, ...] = ()  # anything we did not read, and why
+
+    def with_file(self, path: str, text: str) -> Repo:
+        """A copy of this repo with one file changed. The disk is not touched."""
+        return replace(self, files={**self.files, path: text})
+
+
+@dataclass(frozen=True)
+class Finding:
+    rule_id: str  # breaksec.tNN.<slug>
+    path: str
+    line: int
+    message: str  # what is wrong; must never contain a secret's value
+    guidance: str  # what a person should do about it
+    label: Label
+    cwe: str
+    owasp: str
+    # Position in the file's text, so text[start:end] is the matched code.
+    # Both are 0 for repo checks, which are about a file rather than some code.
+    start: int = 0
+    end: int = 0
+
+
+@dataclass(frozen=True)
+class Fix:
+    """A proposed new version of one file. It may differ from the finding's file."""
+
+    path: str
+    new_text: str
+    summary: str
+
+
+@dataclass(frozen=True)
+class ScanResult:
+    findings: list[Finding]
+    warnings: list[str] = field(default_factory=list)
+    unparsed: frozenset[str] = frozenset()  # files Semgrep could not fully parse

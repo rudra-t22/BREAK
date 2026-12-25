@@ -1,0 +1,10 @@
+# Never reports anything. Semgrep skips parsing files that cannot match a rule, so
+# without this rule we would not notice that a fix broke a file's syntax.
+rules:
+  - id: breaksec.internal.parse-every-file
+    languages: [javascript, typescript]
+    severity: INFO
+    message: never shown
+    patterns:
+      - pattern: $X
+      - pattern-not: $X
