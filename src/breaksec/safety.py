@@ -7,26 +7,31 @@ means there is one place to audit.
 from __future__ import annotations
 
 import os
-import re
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Iterator, Mapping, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from breaksec.models import Repo
 
-MAX_FILE_BYTES = 1_000_000
+MAX_FILE_BYTES = 200_000  # a larger minified file can keep Semgrep busy for minutes
+MAX_INDEX_BYTES = 50_000_000
 MAX_TOTAL_BYTES = 200_000_000
 MAX_FILES = 20_000
-SKIP_DIRS = {".git", "node_modules", ".next", ".venv", "dist", "build", "out", "coverage"}
+SKIP_DIRS = {".git", "node_modules", ".next", ".venv"}
+# Usually generated, but app/build/page.tsx is a real Next.js page. So these are
+# skipped only if Git tracks other files but nothing in them.
+GENERATED_DIRS = {"dist", "build", "out", "coverage"}
 CODE_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
-TEXT_SUFFIXES = CODE_SUFFIXES | {".sql", ".json", ".toml", ".yml", ".yaml"}
+TEXT_SUFFIXES = CODE_SUFFIXES | {".sql"}
 
-# Control characters can move the cursor or recolour text in a terminal, and
-# "bidi" characters can reorder it. Either could disguise what we print.
-_UNSAFE_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+# Unicode categories for control, formatting (invisible or reordering), broken and
+# line-separator characters. In a terminal they could disguise what we print.
+_UNSAFE_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 
 
 class UnsafePathError(RuntimeError):
@@ -36,7 +41,12 @@ class UnsafePathError(RuntimeError):
 def printable(text: str) -> str:
     """Make text from the scanned repo safe to print."""
     text = text.replace("\r\n", "\n")  # normal Windows line endings are harmless
-    return _UNSAFE_CHARS.sub(lambda m: f"\\x{ord(m[0]):02x}", text)
+    return "".join(
+        c
+        if c in "\n\t" or unicodedata.category(c) not in _UNSAFE_CATEGORIES
+        else f"\\x{ord(c):02x}"
+        for c in text
+    )
 
 
 def printable_name(path: str) -> str:
@@ -49,7 +59,10 @@ def _is_link(entry: os.DirEntry[str] | Path) -> bool:
     return entry.is_symlink() or entry.is_junction()
 
 
-def _walk(root: Path, warnings: list[str]) -> Iterator[tuple[str, os.DirEntry[str]]]:
+def _walk(
+    root: Path, tracked: frozenset[str] | None, warnings: list[str]
+) -> Iterator[tuple[str, os.DirEntry[str]]]:
+    parents = {str(p) for path in tracked or () for p in PurePosixPath(path).parents}
     folders = [root]
     while folders:
         folder = folders.pop()
@@ -61,19 +74,24 @@ def _walk(root: Path, warnings: list[str]) -> Iterator[tuple[str, os.DirEntry[st
             continue
         for entry in entries:
             rel = Path(entry.path).relative_to(root).as_posix()
-            if _is_link(entry):
+            if any(unicodedata.category(c) in {"Cc", "Cs"} for c in entry.name):
+                # A line break in a name could add lines to a patch file.
+                warnings.append(f"skipped, unsafe characters in name: {rel}")
+            elif _is_link(entry):
                 warnings.append(f"skipped link: {rel}")
             elif entry.is_dir(follow_symlinks=False):
-                if entry.name not in SKIP_DIRS:
+                generated = entry.name in GENERATED_DIRS and bool(tracked)
+                if entry.name not in SKIP_DIRS and not (generated and rel not in parents):
                     folders.append(Path(entry.path))
             elif entry.is_file(follow_symlinks=False):
                 yield rel, entry
 
 
 def _wanted(name: str) -> bool:
+    name = name.lower()  # Windows and macOS treat .ENV and .env as the same file
     return (
-        Path(name).suffix.lower() in TEXT_SUFFIXES
-        or name == ".gitignore"
+        Path(name).suffix in TEXT_SUFFIXES
+        or name in {".gitignore", "package.json"}
         or name.startswith(".env")
         or name.endswith(".env")  # such as production.env
     )
@@ -86,8 +104,11 @@ def load_repo(path: Path) -> Repo:
         raise NotADirectoryError(f"not a folder: {root}")
     files: dict[str, str] = {}
     warnings: list[str] = []
+    tracked = git_tracked_files(root)
+    if tracked is None:
+        warnings.append("could not read which files Git tracks, so that was not checked")
     total = 0
-    for rel, entry in _walk(root, warnings):
+    for rel, entry in _walk(root, tracked, warnings):
         if not _wanted(entry.name):
             continue
         if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
@@ -103,9 +124,6 @@ def load_repo(path: Path) -> Repo:
             total += len(data)
         except (OSError, UnicodeDecodeError):
             warnings.append(f"skipped, not readable as UTF-8 text: {rel}")
-    tracked = git_tracked_files(root)
-    if tracked is None:
-        warnings.append("could not ask Git which files are tracked")
     return Repo(root, files, tracked, tuple(warnings))
 
 
@@ -124,7 +142,20 @@ def write_file(repo: Repo, path: str, new_text: str) -> None:
     expected = repo.files[path].encode() if path in repo.files else None
     if on_disk != expected:
         raise UnsafePathError(f"changed since it was scanned: {path}")
-    target.write_bytes(new_text.encode())
+    # Write a new file and swap it in. Writing into the old file would also change
+    # any file outside the repo that is a hard link to it.
+    fd, temporary = tempfile.mkstemp(dir=target.parent)
+    try:
+        with open(fd, "wb") as fh:
+            fh.write(new_text.encode())
+        if on_disk is None:
+            os.chmod(temporary, 0o644)
+        else:
+            shutil.copymode(target, temporary)
+        os.replace(temporary, target)
+    except BaseException:
+        os.unlink(temporary)
+        raise
 
 
 def find_program(name: str, forbidden: Path) -> str | None:
@@ -177,19 +208,55 @@ def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
 
 
 def git_tracked_files(root: Path) -> frozenset[str] | None:
-    """List tracked files without running anything the repo's Git config names."""
+    """List the files Git tracks under root. None means we could not find out.
+
+    A repo's Git config can make Git run commands or open network paths. So Git never
+    runs in the scanned repo: we copy only its index, the list of tracked files, into
+    an empty Git folder of our own.
+    """
     git = find_program("git", root)
+    top = next((p for p in [root, *root.parents] if (p / ".git").exists()), None)
+    if top is None:
+        return frozenset()  # not a Git repo, so nothing is tracked
     if git is None:
         return None
+    dot_git = top / ".git"
+    index, config = dot_git / "index", dot_git / "config"
+    # A .git file, instead of a folder, can point anywhere, even to another computer.
+    if not dot_git.is_dir() or any(_is_link(p) for p in (dot_git, index, config)):
+        return None
+    try:
+        if config.is_file() and b"sha256" in _read_limited(config, MAX_FILE_BYTES).lower():
+            return None  # this kind of index needs different settings to read
+        data = _read_limited(index, MAX_INDEX_BYTES) if index.exists() else b""
+    except (OSError, ValueError):
+        return None
+    if not data:
+        return frozenset()  # a new repo, in which nothing was added yet
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env |= {"GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
-    with tempfile.TemporaryDirectory() as empty:
-        cmd = [git, "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={empty}"]
-        cmd += ["-C", str(root), "ls-files", "-z"]
+    env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"}
+    with tempfile.TemporaryDirectory(prefix="breaksec-") as tmp:
+        ours = Path(tmp) / ".git"
+        (ours / "objects").mkdir(parents=True)
+        (ours / "refs").mkdir()
+        (ours / "HEAD").write_text("ref: refs/heads/main\n")
+        (ours / "index").write_bytes(data)
+        cmd = [git, "-c", "core.fsmonitor=false", f"--git-dir={ours}", f"--work-tree={tmp}"]
         try:
-            code, out, _ = run_program(cmd, Path(empty), timeout=30, env=env)
+            code, out, err = run_program([*cmd, "ls-files", "-z"], Path(tmp), 30, env)
         except (OSError, subprocess.TimeoutExpired):
             return None
-    if code != 0:
+    # Git can print an error, leave files out, and still report success.
+    if code != 0 or err:
         return None
-    return frozenset(p for p in out.decode("utf-8", "replace").split("\0") if p)
+    prefix = "" if root == top else root.relative_to(top).as_posix() + "/"
+    paths = out.decode("utf-8", "replace").split("\0")
+    return frozenset(p.removeprefix(prefix) for p in paths if p and p.startswith(prefix))
+
+
+def _read_limited(path: Path, limit: int) -> bytes:
+    with open(path, "rb") as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"too large: {path}")
+    return data

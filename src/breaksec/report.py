@@ -24,10 +24,16 @@ def finding_text(f: Finding) -> str:
 
 
 def as_text(result: ScanResult) -> str:
-    parts = [finding_text(f) for f in result.findings]
-    parts += [f"warning: {printable_name(w)}" for w in result.warnings]
-    parts.append(f"{len(result.findings)} finding(s). {DISCLAIMER}")
-    return "\n".join(parts)
+    return "\n".join([*(finding_text(f) for f in result.findings), footer(result)])
+
+
+def footer(result: ScanResult) -> str:
+    """Warnings and the total. Every command prints this, so nothing is skipped silently."""
+    lines = [f"warning: {printable_name(w)}" for w in result.warnings]
+    if result.warnings:
+        lines.append("INCOMPLETE: some things were not checked. See the warnings above.")
+    lines.append(f"{len(result.findings)} finding(s). {DISCLAIMER}")
+    return "\n".join(lines)
 
 
 def as_json(result: ScanResult) -> str:

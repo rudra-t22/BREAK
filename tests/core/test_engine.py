@@ -128,8 +128,41 @@ def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsy
 
 def test_unparsable_code_gives_a_warning(fixer, app, capsys):
     (app / "a.js").write_text("const x = = ((;\n")
-    cli.main(["scan", str(app)])
+    assert cli.main(["scan", str(app)]) == 2
     assert "not fully analysed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra", [[], ["--patch-out", "p.patch"]])
+def test_fix_says_so_when_a_file_was_not_checked(fixer, app, tmp_path, monkeypatch, capsys, extra):
+    monkeypatch.chdir(tmp_path)
+    (app / "a.js").write_bytes(b"bad(); // \xff\n")
+    assert cli.main(["fix", str(app), *extra]) == 2
+    assert "INCOMPLETE" in capsys.readouterr().out
+
+
+def test_a_refused_fix_is_not_offered_again(fixer, app, monkeypatch):
+    """Each approved fix adds a line at the top, so every line number changes."""
+    (app / "a.js").write_text("bad(1);\nbad(2);\nbad(3);\nbad(4);\n")
+
+    def fix(repo, f):
+        text = repo.files[f.path]
+        call = text[f.start : f.end]
+        new = text[: f.start] + call.replace("bad", "good") + text[f.end :]
+        return Fix(f.path, 'import "x";\n' + new, call)
+
+    rule = semgrep_runner.RULES_DIR / "r.yaml"
+    rule.write_text(rule.read_text().replace("bad()", "bad(...)"))
+    fixer.fix = fix
+    asked = []
+
+    def answer(question):
+        asked.append(question.split()[0])
+        return "n" if len(asked) in (1, 3) else "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert cli.main(["fix", str(app)]) == 1
+    assert asked == ["bad(1)", "bad(2)", "bad(3)", "bad(4)"]
+    assert (app / "a.js").read_text().endswith("bad(1);\ngood(2);\nbad(3);\ngood(4);\n")
 
 
 def test_diff_can_create_a_file(tmp_path):

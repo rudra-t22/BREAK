@@ -1,19 +1,21 @@
 """The command line: `breaksec scan <repo>` and `breaksec fix <repo>`.
 
-Exit codes: 0 = no findings left, 1 = findings left, 2 = BREAK could not finish.
+Exit codes: 0 = everything was checked and nothing found, 1 = findings left,
+2 = BREAK failed, or found nothing but could not check everything (see the warnings).
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
 from breaksec.diff import unified_diff
 from breaksec.engine import propose, scan, verify
-from breaksec.models import Repo, ScanResult
-from breaksec.report import as_json, as_text, finding_text
+from breaksec.models import Finding, Repo, ScanResult
+from breaksec.report import as_json, as_text, finding_text, footer
 from breaksec.safety import UnsafePathError, load_repo, printable, printable_name, write_file
 from breaksec.semgrep_runner import SemgrepError
 
@@ -28,14 +30,15 @@ def ask(question: str) -> bool:
 def fix_repo(repo: Repo, approve: Callable[[str], bool], write: bool) -> tuple[Repo, ScanResult]:
     """Offer each verified fix. Returns the repo with the approved fixes, and its scan."""
     result = scan(repo)
-    refused = set()
+    # Findings we are done with, per rule and file. We count them, because their line
+    # numbers move when a fix is applied. Findings are always handled from top to bottom.
+    done: Counter[tuple[str, str]] = Counter()
     while True:
-        # Re-read the findings after every fix, because positions have moved.
-        todo = [f for f in result.findings if f not in refused]
-        if not todo:
+        finding = _next_finding(result, done)
+        if finding is None:
             return repo, result
-        finding = todo[0]
-        refused.add(finding)
+        key = (finding.rule_id, finding.path)
+        done[key] += 1
         print("\n" + finding_text(finding))
         fix = propose(repo, finding)
         if fix is None:
@@ -45,7 +48,8 @@ def fix_repo(repo: Repo, approve: Callable[[str], bool], write: bool) -> tuple[R
         if problem:
             print(f"    Fix not verified, so not offered: {problem}.")
             continue
-        print(printable(unified_diff(repo, fix.path, fix.new_text)))
+        if write:
+            print(printable(unified_diff(repo, fix.path, fix.new_text)))
         if not approve(f"{fix.summary} Apply to {printable_name(fix.path)}? [y/N] "):
             continue
         if write:
@@ -55,6 +59,17 @@ def fix_repo(repo: Repo, approve: Callable[[str], bool], write: bool) -> tuple[R
                 print(f"    Not written: {printable_name(str(error))}")
                 continue
         repo, result = repo.with_file(fix.path, fix.new_text), after
+        done[key] -= 1  # it is gone from the results, so there is nothing to skip
+
+
+def _next_finding(result: ScanResult, done: Counter[tuple[str, str]]) -> Finding | None:
+    seen: Counter[tuple[str, str]] = Counter()
+    for finding in result.findings:
+        key = (finding.rule_id, finding.path)
+        seen[key] += 1
+        if seen[key] > done[key]:
+            return finding
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,12 +95,16 @@ def main(argv: list[str] | None = None) -> int:
             patch = "".join(unified_diff(original, p, fixed.files[p]) for p in changed)
             with open(args.patch_out, "xb") as fh:  # "x" refuses to overwrite a file
                 fh.write(patch.encode())
-            print(f"Wrote fixes for {len(changed)} file(s) to {args.patch_out}")
+            print(f"Wrote fixes for {len(changed)} file(s) to {args.patch_out}.")
+            print("The patch may show secrets that are near a fix, so check before sharing it.")
             result = scan(original)
+            print(footer(result))
         else:
             _, result = fix_repo(original, approve=ask, write=True)
-            print(f"\n{len(result.findings)} finding(s) left. Now run your own tests.")
+            print("\n" + footer(result) + "\nNow run your own tests.")
     except (SemgrepError, OSError) as error:
         print(f"breaksec: {printable(str(error))}", file=sys.stderr)
         return 2
-    return 1 if result.findings else 0
+    if result.findings:
+        return 1
+    return 2 if result.warnings else 0

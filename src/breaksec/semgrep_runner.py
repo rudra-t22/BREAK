@@ -58,7 +58,8 @@ def _run(work: Path) -> dict[str, Any]:
     cmd = [_semgrep_path(), "scan", "--config", str(RULES_DIR), "--json", "--quiet"]
     cmd += ["--metrics=off", "--disable-version-check"]  # no network use
     cmd += ["--disable-nosem"]  # a comment in the repo must not hide a finding
-    cmd += ["--no-git-ignore", "--no-rewrite-rule-ids", "--max-target-bytes=0", "src"]
+    cmd += ["--no-git-ignore", "--no-rewrite-rule-ids", "--max-target-bytes=0"]
+    cmd += ["--max-memory=2000", "src"]  # megabytes
     env = {k: v for k, v in os.environ.items() if not k.startswith("SEMGREP_")}
     env |= {"SEMGREP_SETTINGS_FILE": str(work / "settings.yml"), "PYTHONUTF8": "1"}
     try:
@@ -95,5 +96,8 @@ def parse_output(data: dict[str, Any], repo: Repo, real_path: dict[str, str]) ->
             )
         )
     unparsed = frozenset(original(e["path"]) for e in data["errors"] if e.get("path"))
-    warnings = [f"not fully analysed (syntax error or timeout): {p}" for p in sorted(unparsed)]
-    return ScanResult(findings, warnings, unparsed)
+    return ScanResult(findings, parse_warnings(unparsed), unparsed, tuple(findings))
+
+
+def parse_warnings(unparsed: frozenset[str]) -> list[str]:
+    return [f"not fully analysed (syntax error or limit): {p}" for p in sorted(unparsed)]

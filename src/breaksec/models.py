@@ -55,6 +55,7 @@ class Fix:
 
 @dataclass(frozen=True)
 class ScanResult:
-    findings: list[Finding]
+    findings: list[Finding]  # everything, in the order it is shown
     warnings: list[str] = field(default_factory=list)
     unparsed: frozenset[str] = frozenset()  # files Semgrep could not fully parse
+    code_findings: tuple[Finding, ...] = ()  # the part that came from Semgrep
