@@ -4,8 +4,8 @@ Written after reading the rules, to break them. So the score here is low on purp
 says nothing about real repos: `python tests/core/score.py tests/breaker/adversarial`.
 Every value is made up. The case format is described in `tests/core/cases.py`.
 
-- `bad-fixes/`: inputs for which BREAK offers a fix that is wrong. Each `note.md` says why.
-  Try one with `python -m breaksec fix <folder> --patch-out <new file>`.
+- `bad-fixes/`: inputs for which BREAK offered a wrong fix. All are refused since Phase 1 round two. Each `note.md` says why.
+  Try one with `python -P -m breaksec fix <folder> --patch-out <new file>`.
 - `t09/`, `t11/`, `t13/`: false alarms (in `safe/`) and missed bugs (in `vulnerable/`).
 
 A multi-line `{ __html: ... }` is expected at the line of its opening brace.
