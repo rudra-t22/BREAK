@@ -1,0 +1,224 @@
+# Threat 9: guessable login codes. Random numbers and the time have many harmless uses
+# (animations, shuffles, React keys), so every rule also needs a name that shows a security
+# purpose. The rules share one file so that they can share that list of names (*security-name).
+rules:
+  - id: breaksec.t09.math-random-code
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This code or token comes from Math.random(). Its output is predictable, so an attacker
+      who has seen a few values can work out the next ones and log in as someone else.
+    metadata:
+      label: auto-fix
+      cwe: "CWE-338: Use of Cryptographically Weak Pseudo-Random Number Generator (PRNG)"
+      owasp: "A07:2025 Authentication Failures"
+      guidance: >-
+        On the server, use randomInt(100000, 1000000) from node:crypto for a 6-digit code,
+        or randomBytes(32).toString("hex") for a token. Never make login codes in the
+        browser. Also check two things that BREAK can't: codes must expire within minutes,
+        and wrong guesses must be limited (for example 5 tries per code). Without a limit,
+        an attacker can simply try all the 6-digit codes.
+    patterns:
+      - pattern-either:
+          - pattern: Math.random()
+          - pattern: _.random(...) # lodash uses Math.random() inside
+      # A yes/no choice or a waiting time is not a code.
+      - pattern-not-inside: Math.random() < $LIMIT
+      - pattern-not-inside: Math.random() > $LIMIT
+      - pattern-not-inside: Math.random() <= $LIMIT
+      - pattern-not-inside: Math.random() >= $LIMIT
+      - pattern-not-inside: setTimeout($CALLBACK, <... Math.random() ...>)
+      - pattern-not-inside: sleep(...)
+      - pattern-not-inside: delay(...)
+      - pattern-not-inside: wait(...)
+      - pattern-either:
+          # 1. The value is stored under a security name.
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: $NAME = $VALUE
+                  - pattern-inside: $NAME += $VALUE
+                  - pattern-inside: "[$NAME, ...] = $VALUE" # const [otp, setOtp] = useState(...)
+                  - pattern-inside: $OBJECT.$NAME = $VALUE
+                  - pattern-inside: $OBJECT.$NAME += $VALUE
+                  - pattern-inside: "({..., $NAME: $VALUE, ...})"
+                  - patterns: # React state: setOtp(...)
+                      - pattern-inside: $NAME($VALUE)
+                      - metavariable-regex: { metavariable: $NAME, regex: "^set" }
+              - metavariable-regex: &security-name
+                  metavariable: $NAME
+                  # (?x) allows spaces and comments; (?i) ignores upper and lower case.
+                  regex: |
+                    (?xi) ^
+                    # Design tokens, LLM tokens and map pins are not secrets.
+                    (?! .* (colou?r|design|theme|prompt|next|page|mask|cancel) _?token )
+                    (?! .* (map|drop) _?pin )
+                    (
+                      .* ( password | passcode | passwd | pwd | secret | api_?key | token )
+                    | .* session_?id
+                    | .* (magic|reset|invite) _?(link|url)
+                    # "code" needs a security word, so statusCode and zipCode don't match...
+                    | .* ( login | sign_?(in|up) | auth(entication|orization)? | access
+                         | verif(y|ication) | confirm(ation)? | reset | recovery | backup
+                         | invit(e|ation) | security | secret | magic | pass | pin | otp
+                         | [2m]fa | two_?factor | one_?time | email | sms ) _?codes?
+                    # ...or only neutral words around it: code, newCode, generateRandomCode.
+                    | ( _ | \d | set | new | my | raw | plain | temp | user | unique | secure
+                      | random | gen(erated?)? | create | make | issue | numeric
+                      | four | five | six | eight | digits? )*+ code
+                    # Short words must stand alone, so that "spin" doesn't match.
+                    | (?-i: (.*_)? (otp|pin|sid) | (.*[a-z0-9_])? (Otp|OTP|Pin|PIN) )
+                    )
+                    ( _?(value|str|string|hash|text|digits?|\d+) )? $
+              # `resetPassword = () => {...}` is a function, not a password: see 2.
+              - pattern-not-inside: $NAME = (...) => $BODY
+              - pattern-not-inside: $NAME = function (...) { ... }
+              - pattern-not-inside: "({..., $NAME: (...) => $BODY, ...})"
+              # Only the nearest property counts: `pin: { x: Math.random() }` is a position.
+              - pattern-not-inside: "$NAME = <... {..., $KEY: <... Math.random() ...>, ...} ...>"
+              - pattern-not-inside: "({..., $NAME: <... {..., $KEY: <... Math.random() ...>, ...} ...>, ...})"
+              - pattern-not-inside: "$NAME({..., $KEY: <... Math.random() ...>, ...})"
+              # Picking an item from a list: `token = words[...]`.
+              - pattern-not-inside: $NAME = $LIST[<... Math.random() ...>]
+          # 2. The value is made inside a function that generates a code or token.
+          - patterns:
+              - pattern-either: &inside-function
+                  - pattern-inside: function $NAME(...) { ... }
+                  - pattern-inside: $NAME = (...) => $BODY
+                  - pattern-inside: $NAME = function (...) { ... }
+                  - pattern-inside: "({..., $NAME: (...) => $BODY, ...})"
+                  - pattern-inside: "({..., $NAME(...) { ... }, ...})"
+                  - pattern-inside: "class $CLASS { ... $NAME(...) { ... } ... }"
+              - metavariable-regex: *security-name
+              - metavariable-regex: &generator-name
+                  metavariable: $NAME
+                  regex: (?i)^_*(gen|create|make|new|build|issue|(get_?)?random)
+          # 3. The value gets a neutral name first and is stored under a security name later:
+          #    `const random = Math.random(); save({ code: random.toString() });`
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      $VAR = <... Math.random() ...>;
+                      ...
+                      <... {..., $NAME: $STORED, ...} ...>;
+                  - pattern-inside: |
+                      $VAR = <... Math.random() ...>;
+                      ...
+                      return <... {..., $NAME: $STORED, ...} ...>;
+                  # Built up in a loop, starting from an empty text.
+                  - patterns:
+                      - pattern-inside: $VAR += $VALUE
+                      - pattern-either:
+                          - pattern-inside: |
+                              $VAR = "";
+                              ...
+                              <... {..., $NAME: $STORED, ...} ...>;
+                          - pattern-inside: |
+                              $VAR = "";
+                              ...
+                              return <... {..., $NAME: $STORED, ...} ...>;
+              - metavariable-regex: *security-name
+              # $STORED must use $VAR, but not as a position: `pin: { x: random }`.
+              - metavariable-pattern: { metavariable: $STORED, pattern: $VAR }
+              - metavariable-regex: { metavariable: $STORED, regex: "^[^{]" }
+
+  - id: breaksec.t09.short-code
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      This code has fewer possible values than a 6-digit code, so an attacker can try them all.
+    metadata:
+      label: detect-only
+      cwe: "CWE-334: Small Space of Random Values"
+      owasp: "A07:2025 Authentication Failures"
+      guidance: >-
+        Use at least 6 digits: randomInt(100000, 1000000) from node:crypto. Update any form,
+        email or database column that expects the shorter code. Also check two things that
+        BREAK can't: codes must expire within minutes, and wrong guesses must be limited
+        (for example 5 tries per code).
+    patterns:
+      # The upper limit of randomInt is exclusive: randomInt(100000) gives at most 99999.
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: randomInt($MAX)
+                  - pattern: randomInt($MIN, $MAX)
+                  - pattern: $CRYPTO.randomInt($MAX)
+                  - pattern: $CRYPTO.randomInt($MIN, $MAX)
+              - metavariable-comparison: { metavariable: $MAX, comparison: $MAX <= 100000 }
+          # Two random bytes have only 65,536 possible values.
+          - patterns:
+              - pattern-either:
+                  - pattern: randomBytes($BYTES)
+                  - pattern: $CRYPTO.randomBytes($BYTES)
+              - metavariable-comparison: { metavariable: $BYTES, comparison: $BYTES <= 2 }
+          # nanoid uses 64 different characters, so 3 of them give 262,144 values.
+          - patterns:
+              - pattern: nanoid($LENGTH)
+              - metavariable-comparison: { metavariable: $LENGTH, comparison: $LENGTH <= 3 }
+      # Skip a number that is only one part of a longer code.
+      - pattern-not-inside: $A + $B
+      - pattern-not-inside: $CODE += $PART
+      - pattern-not-inside: $LIST[...]
+      - pattern-not-inside: $TEXT.charAt(...)
+      - pattern-not-inside: Array.from(...)
+      - pattern-not-inside: $LIST.map(...)
+      - pattern-not-inside: $LIST.push(...)
+      - pattern-not-inside: $TEXT.replace(...)
+      - pattern-not-inside: "[..., $A, $B, ...]"
+      - pattern-not-inside: "`...${$A}...${$B}...`"
+      - pattern-either:
+          # 1. The value is stored under a security name.
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: $NAME = $VALUE
+                  - pattern-inside: $OBJECT.$NAME = $VALUE
+                  - pattern-inside: "({..., $NAME: $VALUE, ...})"
+                  - pattern-inside: $NAME($VALUE)
+              - metavariable-regex: *security-name
+              - pattern-not-inside: $NAME = (...) => $BODY
+              - pattern-not-inside: $NAME = function (...) { ... }
+              - pattern-not-inside: "({..., $NAME: (...) => $BODY, ...})"
+              - pattern-not-inside: "$NAME = <... {..., $KEY: <... $CALL(...) ...>, ...} ...>"
+          # 2. The value is returned by a function that generates a code.
+          - patterns:
+              - pattern-either: *inside-function
+              - pattern-either:
+                  - pattern-inside: return $RESULT;
+                  - pattern-inside: (...) => $RESULT
+              - metavariable-regex: *security-name
+              - metavariable-regex: *generator-name
+
+  - id: breaksec.t09.clock-code
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This code or token is just the current time, so an attacker who knows roughly when it
+      was made can guess it.
+    metadata:
+      label: detect-only
+      cwe: "CWE-341: Predictable from Observable State"
+      owasp: "A07:2025 Authentication Failures"
+      guidance: >-
+        On the server, use randomInt(100000, 1000000) from node:crypto for a 6-digit code,
+        or randomBytes(32).toString("hex") for a token. Also check two things that BREAK
+        can't: codes must expire within minutes, and wrong guesses must be limited (for
+        example 5 tries per code).
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: $NAME = $VALUE
+                  - pattern: $OBJECT.$NAME = $VALUE
+                  - pattern: "({..., $NAME: $VALUE, ...})"
+              - metavariable-regex: *security-name
+          - patterns:
+              - pattern: return $VALUE;
+              - pattern-either: *inside-function
+              - metavariable-regex: *security-name
+              - metavariable-regex: *generator-name
+      # The value must be only the time: Date.now().toString().slice(-6). Real one-time-code
+      # functions also take the time, as in totp(secret, Date.now()).
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: ^(String\()?Date\.now\(\)\)?(\.\w+\([^()]*\))*$
+      - focus-metavariable: $VALUE
