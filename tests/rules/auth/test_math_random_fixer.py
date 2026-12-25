@@ -1,5 +1,6 @@
 """Fast checks of when the fixer patches, and when it must refuse. No Semgrep needed."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -8,11 +9,14 @@ from breaksec.fixers.auth.math_random_code import RULES, fix
 from breaksec.models import Finding, Label, Repo
 
 FLOOR = "Math.floor(100000 + Math.random() * 900000)"
+NEXT = '{"dependencies": {"next": "16.0.0"}}'
 IMPORT = 'import { randomInt } from "node:crypto";\n'
 
 
 def run(text, path="lib/otp.ts", **others):
-    files = {path: text} | {k.replace("__", "/") + ".ts": v for k, v in others.items()}
+    files = {path: text, "package.json": NEXT} | {
+        k.replace("__", "/") + ".ts": v for k, v in others.items()
+    }
     at = text.index("Math.random()")
     finding = Finding(RULES[0], path, 1, "", "", Label.AUTO_FIX, "", "", at, at + 13)
     result = fix(Repo(Path(), files), finding)
@@ -83,6 +87,7 @@ def test_reuses_an_existing_import():
     [
         f'"use client";\nexport const otp = {FLOOR};',
         f'export const runtime = "edge";\nexport const otp = {FLOOR};',
+        f'export const runtime: ServerRuntime = "edge";\nexport const otp = {FLOOR};',
         f"module.exports.otp = {FLOOR};",
         f"export const randomInt = 1, otp = {FLOOR};",
         f'import {{ randomInt as r }} from "crypto";\nexport const otp = {FLOOR};',
@@ -111,9 +116,74 @@ def test_refuses_code_that_reaches_the_browser_or_edge():
     assert run(text, path="pages/api/otp.ts")
 
 
-def test_refuses_apps_without_nextjs():
+@pytest.mark.parametrize(
+    "packages",
+    [
+        {},
+        {"package.json": '{"dependencies": {"vite": "8.0.0"}}'},
+        {"package.json": "not JSON"},
+        {"package.json": "[" * 100_000},
+        # The nearest package.json decides.
+        {"package.json": NEXT, "lib/package.json": '{"name": "shared"}'},
+        {"package.json": NEXT, "lib/package.json": '{"peerDependencies": {"next": "*"}}'},
+    ],
+)
+def test_refuses_code_outside_a_nextjs_app(packages):
     text = f"export const otp = {FLOOR};\n"
     at = text.index("Math.random()")
-    finding = Finding(RULES[0], "a.ts", 1, "", "", Label.AUTO_FIX, "", "", at, at + 13)
-    vite = {"a.ts": text, "package.json": '{"dependencies": {"vite": "8.0.0"}}'}
-    assert fix(Repo(Path(), vite), finding) is None
+    finding = Finding(RULES[0], "lib/a.ts", 1, "", "", Label.AUTO_FIX, "", "", at, at + 13)
+    assert fix(Repo(Path(), {"lib/a.ts": text} | packages), finding) is None
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        "import(`../lib/otp`)",
+        'import("../lib/otp")',
+        "import(`../lib/${name}`)",
+        "import(path)",
+        'import("../lib/" + name)',
+        'import(/* webpackChunkName: "a" */ "../lib/otp")',
+    ],
+)
+def test_notices_dynamic_imports_in_the_browser(load):
+    text = f"export const otp = () => {FLOOR};\n"
+    assert run(text, app__page=f'"use client";\nconst otp = await {load};') is None
+    assert run(text, app__page='"use client";\nconst x = await import("./other");')
+
+
+def test_refuses_huge_files():
+    assert run(f"export const otp = {FLOOR};\n" + " " * 200_000) is None
+
+
+# Each of these makes some regular expression try again and again if it is ambiguous.
+@pytest.mark.parametrize(
+    ("start", "piece"),
+    [
+        ("import {", "randomInt,"),  # took over a minute before
+        ("import {", "randomInt "),
+        ("", "import {"),
+        ("", "import {randomInt,"),
+        ("", "import("),
+        ("import(", " "),
+        ("", "from "),
+        ("", " "),
+        ("", "\n"),
+        ("", "/*"),
+        ("", "//\n"),
+        ("", "'use x'"),
+        ("", "Math.floor("),
+        ("Math.floor(", "9"),
+        ("Math.floor(1", "_1"),
+        ("Math.floor(Math.random() * (1", " "),
+    ],
+)
+def test_hostile_files_are_not_slow(start, piece):
+    def hostile(size):
+        return start + piece * (size // len(piece))
+
+    began = time.perf_counter()
+    run(f"{hostile(190_000)}\nMath.floor(1 + Math.random() * 1000000)")
+    run(f"export const a = {FLOOR};\n{hostile(190_000)}")
+    run(f"export const a = {FLOOR};", app__page=f'"use client";{hostile(1_000_000)}')
+    assert time.perf_counter() - began < 5
