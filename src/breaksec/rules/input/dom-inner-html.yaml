@@ -19,6 +19,10 @@ rules:
       - metavariable-regex:
           metavariable: $PROPERTY
           regex: ^(innerHTML|outerHTML)$
+      # A textarea holds only text, so this is a safe way to decode "&amp;".
+      - pattern-not-inside: |
+          const $ELEMENT = document.createElement("textarea");
+          ...
       # Constant text, including a constant defined earlier in the file.
       - pattern-not: $ELEMENT.$PROPERTY = '...'
       - pattern-not: $ELEMENT.$PROPERTY += '...'

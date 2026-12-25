@@ -1,0 +1,55 @@
+rules:
+  # The other rules trust a function by its name, such as sanitizeHtml. This rule checks
+  # that trust when the function is written in the same file.
+  - id: breaksec.t11.weak-sanitizer
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This value is used as raw HTML after a cleaning function from this file that does
+      not escape every "<". Removing only some tags, such as script, is not enough:
+      <img onerror=...> also runs code.
+    metadata:
+      label: detect-only
+      cwe: "CWE-79: Cross-site Scripting"
+      owasp: "A05:2025 Injection"
+      guidance: >-
+        Show plain text as text, without raw HTML. If it has to be HTML, replace this
+        function with a maintained sanitizer such as DOMPurify.sanitize(value).
+    patterns:
+      - pattern-either:
+          - pattern: "({..., __html: $CLEAN(...), ...})"
+          - pattern: $ELEMENT.innerHTML = $CLEAN(...)
+          - pattern: $ELEMENT.insertAdjacentHTML($POSITION, $CLEAN(...))
+          - patterns:
+              - pattern-either:
+                  - pattern: "({..., __html: $X, ...})"
+                  - pattern: $ELEMENT.innerHTML = $X
+                  - pattern: $ELEMENT.insertAdjacentHTML($POSITION, $X)
+              - pattern-inside: |
+                  const $X = $CLEAN(...);
+                  ...
+      - metavariable-regex:
+          metavariable: $CLEAN
+          regex: (?i)^(sanitize|sanitize_?html|escape_?html|xss|filterxss)$
+      # The function may stand before or after the code that calls it.
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      function $CLEAN(...) { $...BODY }
+                      ...
+                  - pattern-inside: |
+                      ...
+                      function $CLEAN(...) { $...BODY }
+              - metavariable-regex:
+                  metavariable: $...BODY
+                  # Not: escapes or removes every "<", or calls a real sanitizer.
+                  regex: &does-not-escape >-
+                    (?s)^(?!.*(/<|\[[^\]^]{0,20}<[^\]]{0,20}\])/g|.*replaceAll\(["']<["']|.*\.sanitize\()
+          - patterns:
+              - pattern-inside: |
+                  const $CLEAN = $FUNCTION;
+                  ...
+              - metavariable-regex:
+                  metavariable: $FUNCTION
+                  regex: *does-not-escape
