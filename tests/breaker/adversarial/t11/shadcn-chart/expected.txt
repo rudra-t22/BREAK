@@ -1,0 +1,1 @@
+components/banner.tsx:2 t11
