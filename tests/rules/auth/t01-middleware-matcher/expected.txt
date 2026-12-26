@@ -1,0 +1,2 @@
+app/admin/page.tsx:1 t01
+app/admin/users/[id]/page.tsx:1 t01
