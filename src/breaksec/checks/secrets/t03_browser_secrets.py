@@ -203,7 +203,8 @@ def _check_code_line(path: str, number: int, line: str) -> list[Finding]:
     if provider:
         message = (
             f"A secret key or password ({provider}) is written in the code, so everyone "
-            "who can read the repo has it. In code that runs in the browser it is worse: every visitor has it."
+            "who can read the repo has it. In code that runs in the browser it is worse: "
+            "every visitor has it."
         )
         findings.append(finding(KEY_IN_CODE, path, number, message))
     return findings
