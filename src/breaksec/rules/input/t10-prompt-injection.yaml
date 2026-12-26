@@ -216,13 +216,18 @@ rules:
         requires: ANSWER
         by-side-effect: true
         patterns: *checked-against-list
-    pattern-sanitizers: &checked-answer
-      - pattern: $ANSWER.length
-      - pattern: Number(...)
-      - pattern: parseInt(...)
-      - pattern: parseFloat(...)
+    pattern-sanitizers:
+      - &length
+        pattern: $ANSWER.length
+      - &number
+        pattern: Number(...)
+      - &integer
+        pattern: parseInt(...)
+      - &decimal
+        pattern: parseFloat(...)
       # Looked up in a fixed list: ACTIONS[answer].
-      - patterns:
+      - &looked-up
+        patterns:
           - pattern-either:
               - pattern: $LIST[$KEY]
               - pattern: $LIST.get($KEY)
@@ -262,8 +267,13 @@ rules:
         There is no complete fix for prompt injection, so assume that the answer is hostile.
     mode: taint
     pattern-sources: *model-output
-    # A value inside sql`...` is sent apart from the SQL text, so it is safe.
     pattern-sanitizers:
+      - *length
+      - *number
+      - *integer
+      - *decimal
+      - *looked-up
+      # A value inside sql`...` is sent apart from the SQL text, so it is safe.
       - patterns:
           - pattern: sql`...`
           - pattern-not-regex: sql\.raw

@@ -54,3 +54,10 @@ export async function write(req: Request) {
   const { mood } = z.object({ mood: z.enum(["calm", "lively"]) }).parse(await req.json());
   return streamText({ model, system: `Write in a ${mood} mood.`, prompt: "Hi" });
 }
+
+const QUERIES: Record<string, string> = { newest: "select title from posts order by id desc" };
+
+export async function report() {
+  const { text } = await generateText({ model, prompt: "Pick a report." });
+  return pool.query(QUERIES[text]); // The answer only picks one of our own queries.
+}
