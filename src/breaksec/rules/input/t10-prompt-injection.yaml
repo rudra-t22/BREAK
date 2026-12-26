@@ -1,0 +1,345 @@
+# Threat 10: prompt injection. A language model can't reliably tell instructions from data,
+# so no rule can prove that a prompt is safe, and no fix is complete. These rules point at
+# the two places where the damage starts: user text among the instructions, and code that
+# trusts the model's answer.
+#
+# User text in an ordinary user message is normal, so the rules stay quiet about it.
+rules:
+  - id: breaksec.t10.user-text-in-system-prompt
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Text from the request goes into the system prompt. The model trusts those instructions
+      most, so a user can write "ignore your rules" there and change what the AI does.
+    metadata: &prompt-metadata
+      label: manual-check
+      cwe: "CWE-1427: Improper Neutralization of Input Used for LLM Prompting"
+      owasp: "LLM01:2025 Prompt Injection"
+      guidance: >-
+        Keep the system prompt fixed and send user text as a separate user message. If users
+        may choose something, such as a tone, let them pick from a fixed list. This makes
+        attacks harder, but there is no complete fix: a user message can still mislead the
+        model. So put no secrets in any prompt, give the model only the data and tools that
+        this user may use, and treat its answer as untrusted text.
+    mode: taint
+    # Labels. USER: it came with the request. MAYBE: BREAK can't tell who wrote it.
+    pattern-sources: &prompt-sources
+      - label: USER
+        pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: $REQUEST.json()
+                  - pattern: $REQUEST.text()
+                  - pattern: $REQUEST.formData()
+                  - pattern: $REQUEST.body
+                  - pattern: $REQUEST.query
+                  - pattern: $REQUEST.url
+                  - pattern: $REQUEST.nextUrl
+              - metavariable-regex: { metavariable: $REQUEST, regex: ^(req|request|_req|c\.req)$ }
+          - pattern: $FORM.formData()
+          - pattern: useSearchParams()
+          - patterns:
+              - pattern: $PAGE_INPUT
+              - metavariable-regex: { metavariable: $PAGE_INPUT, regex: ^(params|searchParams)$ }
+          # The arguments of a server action come from the browser.
+          - patterns:
+              - pattern-inside: |
+                  "use server";
+                  ...
+              - &parameter
+                pattern-either:
+                  - patterns:
+                      - pattern-either:
+                          - pattern-inside: function $FUNCTION(..., $PARAM, ...) { ... }
+                          - pattern-inside: const $FUNCTION = (..., $PARAM, ...) => $BODY
+                      - focus-metavariable: $PARAM
+                      # These types hold no free text.
+                      - pattern-not-inside: "function $FUNCTION(..., $PARAM: number, ...) { ... }"
+                      - pattern-not-inside: "function $FUNCTION(..., $PARAM: boolean, ...) { ... }"
+                      - pattern-not-inside: "function $FUNCTION(..., $PARAM: Date, ...) { ... }"
+                  - patterns:
+                      - pattern: $PARAM
+                      - pattern-either:
+                          - pattern-inside: function $FUNCTION({..., $PARAM, ...}) { ... }
+                          - pattern-inside: "function $FUNCTION({..., $PARAM, ...}: $TYPE) { ... }"
+                          - pattern-inside: const $FUNCTION = ({..., $PARAM, ...}) => $BODY
+                          - pattern-inside: "const $FUNCTION = ({..., $PARAM, ...}: $TYPE) => $BODY"
+      - label: MAYBE
+        pattern-either:
+          - patterns:
+              - *parameter
+              - metavariable-regex:
+                  metavariable: $PARAM
+                  regex: (?i)^(?!.*(locale|lang|language|date|today|now|time|count|limit|max|model)$)
+          # Fields in which people usually write what they like.
+          - patterns:
+              - pattern: $RECORD.$FIELD
+              - metavariable-regex:
+                  metavariable: $FIELD
+                  regex: (?i)^(bio|about|notes?|comments?|reviews?|feedback|(custom_?)?instructions|preferences)$
+      # Checked against a fixed list: if (!TONES.includes(tone)) return ...
+      - label: CHECKED
+        requires: USER or MAYBE
+        by-side-effect: true
+        patterns: &checked-against-list
+          - pattern-either:
+              - pattern: $LIST.includes($TEXT)
+              - pattern: $LIST.has($TEXT)
+          - focus-metavariable: $TEXT
+    pattern-sanitizers: &prompt-sanitizers
+      - pattern: $TEXT.length
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      # Text looked up in a fixed list: TONES[tone].
+      - patterns:
+          - pattern: $LIST[$KEY]
+          - metavariable-regex: { metavariable: $LIST, regex: "^[A-Z][A-Z0-9_]*$" }
+    pattern-sinks:
+      - requires: USER and not CHECKED
+        patterns: &system-prompt
+          - pattern-either:
+              # The piece of user text inside a template: `You are ${persona}`...
+              - patterns:
+                  - pattern: $TEXT
+                  - pattern-inside: "`...${$TEXT}...`"
+                  # Only the innermost template counts: ${tone ? `Tone: ${tone}` : ""}.
+                  - pattern-not: "`...${$INNER}...`"
+                  # One of a fixed list of values, checked by zod.
+                  - pattern-not-inside: |
+                      const $SCHEMA = z.object({..., $TEXT: z.enum(...), ...});
+                      ...
+              # ...or, without a template, the whole prompt.
+              - patterns:
+                  - pattern: $PROMPT
+                  - pattern-not: "<... `...${$INNER}...` ...>"
+          - pattern-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: "({..., role: 'system', content: $PROMPT, ...})"
+                    - pattern: "({..., role: 'developer', content: $PROMPT, ...})"
+                    - pattern: "({..., model: $MODEL, system: $PROMPT, ...})"
+                    - pattern: "({..., model: $MODEL, instructions: $PROMPT, ...})"
+                    - pattern: "({..., systemInstruction: $PROMPT, ...})"
+                    - pattern: new SystemMessage($PROMPT)
+                    # The prompt gets a name first: const systemPrompt = `...`.
+                    - patterns:
+                        - pattern-either:
+                            - pattern: $NAME = $PROMPT
+                            - pattern: $NAME += $PROMPT
+                            - pattern: "function $NAME(...) { ... return $PROMPT; }"
+                            - pattern: $NAME = (...) => $PROMPT
+                        - metavariable-regex: &prompt-name
+                            metavariable: $NAME
+                            regex: (?i)^\w*(system_?(prompt|message|instructions?|content)|^system|^instructions)$
+                - focus-metavariable: $PROMPT
+          # A prompt built under such a name was already reported there.
+          - pattern-not:
+              patterns:
+                - pattern: $NAME
+                - metavariable-regex: *prompt-name
+                - pattern-inside: |
+                    $NAME = $VALUE;
+                    ...
+          - pattern-not:
+              patterns:
+                - pattern: $NAME(...)
+                - metavariable-regex: *prompt-name
+
+  - id: breaksec.t10.unknown-text-in-system-prompt
+    languages: [javascript, typescript]
+    severity: INFO
+    message: >-
+      This puts a value into the system prompt, and BREAK can't tell who wrote it. If a user
+      or a web page did, they can change what the AI does.
+    metadata: *prompt-metadata
+    mode: taint
+    pattern-sources: *prompt-sources
+    pattern-sanitizers: *prompt-sanitizers
+    pattern-sinks:
+      - requires: MAYBE and not USER and not CHECKED
+        patterns: *system-prompt
+
+  # The next three rules follow the model's answer to code that acts on it.
+  - id: breaksec.t10.model-output-run-as-code
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This runs text that a language model wrote as code or as a command. Anyone who can get
+      text into the prompt, even through a document or web page, can run their own code here.
+    metadata:
+      label: manual-check
+      cwe: &cwe "CWE-1427: Improper Neutralization of Input Used for LLM Prompting"
+      owasp: &owasp "LLM01:2025 Prompt Injection"
+      guidance: >-
+        Don't run what a model writes. Let it choose from a fixed list of actions and call
+        your own function for each one, or parse numbers and dates with your own code. If it
+        must write code, run that in a separate sandbox without your keys, files or network.
+        There is no complete fix for prompt injection, so assume that the answer is hostile.
+    mode: taint
+    pattern-sources: &model-output
+      - label: ANSWER
+        pattern-either:
+          - pattern: $ANSWER.choices
+          - pattern: $ANSWER.output_text
+          - patterns:
+              - pattern: $GENERATE(...)
+              - metavariable-regex:
+                  metavariable: $GENERATE
+                  regex: ^(generateText|streamText|generateObject|streamObject|useChat|useCompletion|useObject)$
+          # Twilio and others also have messages.create, but only an AI call names a model.
+          - pattern: "$CLIENT.create({..., model: $MODEL, ...})"
+          - pattern: "$CLIENT.stream({..., model: $MODEL, ...})"
+          - pattern: $MODEL.generateContent(...)
+          - patterns:
+              - pattern: fetch($URL, ...)
+              - metavariable-regex:
+                  metavariable: $URL
+                  regex: .{0,20}\b(api\.openai\.com|api\.anthropic\.com|openrouter\.ai|api\.groq\.com|generativelanguage\.googleapis\.com|api\.mistral\.ai)
+          # A helper named after what it does: askAI, callClaude, getGptAnswer.
+          - patterns:
+              - pattern: $HELPER(...)
+              - metavariable-regex:
+                  metavariable: $HELPER
+                  regex: ^(ask|call|query|run|prompt|get|fetch|generate)\w*?(AI|Ai|LLM|Llm|GPT|Gpt|Claude|Gemini|Anthropic|Model)(?![a-z])\w*$
+      - label: CHECKED
+        requires: ANSWER
+        by-side-effect: true
+        patterns: *checked-against-list
+    pattern-sanitizers: &checked-answer
+      - pattern: $ANSWER.length
+      - pattern: Number(...)
+      - pattern: parseInt(...)
+      - pattern: parseFloat(...)
+      # Looked up in a fixed list: ACTIONS[answer].
+      - patterns:
+          - pattern: $LIST[$KEY]
+          - metavariable-regex: { metavariable: $LIST, regex: "^[A-Z][A-Z0-9_]*$" }
+    pattern-sinks:
+      - requires: ANSWER and not CHECKED
+        pattern-either:
+          - pattern: eval(...)
+          - pattern: new Function(...)
+          - pattern: Function(...)
+          - patterns:
+              - pattern: $VM.$RUN(...)
+              - metavariable-regex: { metavariable: $RUN, regex: ^(runInNewContext|runInThisContext|runInContext)$ }
+          - pattern: new vm.Script(...)
+          - patterns:
+              - pattern: $RUN(...)
+              - metavariable-regex: { metavariable: $RUN, regex: ^(exec|execSync|execAsync|execPromise|spawn|spawnSync)$ }
+          # Not every exec: /[0-9]+/.exec(answer) only searches the text.
+          - patterns:
+              - pattern: $PROCESS.$RUN(...)
+              - metavariable-regex: { metavariable: $PROCESS, regex: ^(cp|child_process|childProcess)$ }
+
+  - id: breaksec.t10.model-output-as-sql
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This runs SQL that a language model wrote. Anyone who can get text into the prompt can
+      make it read other people's rows, or change and delete data.
+    metadata:
+      label: manual-check
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Let the model choose a query from a fixed list and fill in checked values. If it must
+        write SQL, use a database user that can only read, with row-level security for the
+        person who asks, and a time limit. Looking for words such as DELETE is not enough.
+        There is no complete fix for prompt injection, so assume that the answer is hostile.
+    mode: taint
+    pattern-sources: *model-output
+    pattern-sanitizers: *checked-answer
+    pattern-sinks:
+      # Only the SQL text itself. Values passed next to it are safe.
+      - requires: ANSWER and not CHECKED
+        patterns:
+          - pattern-either:
+              - pattern: $DB.query($SQL, ...)
+              - pattern: $DB.execute($SQL, ...)
+              - pattern: $DB.unsafe($SQL, ...)
+              - pattern: $DB.raw($SQL, ...)
+              - pattern: $DB.$queryRawUnsafe($SQL, ...)
+              - pattern: $DB.$executeRawUnsafe($SQL, ...)
+              - patterns:
+                  - pattern: $DB.$RUN($SQL, ...)
+                  - metavariable-regex: { metavariable: $DB, regex: (?i)^\w*(db|sqlite|database|pool)$ }
+                  - metavariable-regex: { metavariable: $RUN, regex: ^(exec|prepare|run|all|get)$ }
+              # A database function that runs any SQL it is given.
+              - patterns:
+                  - pattern: $DB.rpc($NAME, $SQL)
+                  - metavariable-regex: { metavariable: $NAME, regex: "(?i).{0,40}(sql|query)" }
+          - focus-metavariable: $SQL
+
+  - id: breaksec.t10.model-output-as-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This puts text that a language model wrote into the page as raw HTML. Anyone who can
+      get text into the prompt can make the answer contain code that runs in the browser.
+    metadata:
+      label: manual-check
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Show the answer as text, or as Markdown without raw HTML. If it has to be HTML, clean
+        it first with a maintained sanitizer such as DOMPurify.sanitize(answer). There is no
+        complete fix for prompt injection, so assume that the answer is hostile.
+    mode: taint
+    pattern-sources: *model-output
+    pattern-sanitizers:
+      - patterns:
+          - pattern: $CLEAN(...)
+          - metavariable-regex:
+              metavariable: $CLEAN
+              regex: (?i)^(.*\.)?(sanitize|sanitize_?html|escape_?html|xss|filterxss)$
+    # messages.map((message) => <div ... />)
+    pattern-propagators:
+      - pattern: $LIST.map(($ITEM, ...) => $BODY)
+        from: $LIST
+        to: $ITEM
+    pattern-sinks:
+      - requires: ANSWER
+        pattern-either:
+          - pattern: "({..., __html: $HTML, ...})"
+          - patterns:
+              - pattern-either:
+                  - pattern: $ELEMENT.innerHTML = $HTML
+                  - pattern: $ELEMENT.outerHTML = $HTML
+              - focus-metavariable: $HTML
+          - pattern: $ELEMENT.insertAdjacentHTML(...)
+          - pattern: document.write(...)
+          - patterns:
+              - pattern: "new $RESPONSE($HTML, {..., headers: $HEADERS, ...})"
+              - metavariable-regex: { metavariable: $HEADERS, regex: "(?is).*text/html" }
+
+  - id: breaksec.t10.tool-acts-without-asking
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      The AI can call this tool by itself, and it deletes something, sends something, moves
+      money or runs a command. Text hidden in a message or web page can make the AI do that.
+    metadata:
+      label: manual-check
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Ask the user to confirm before the action happens; the Vercel AI SDK has
+        needsApproval for this. Also check inside the tool that this user may do this to
+        this object. There is no complete fix for prompt injection: give the AI only tools
+        whose misuse you could live with.
+    patterns:
+      - pattern-inside: "tool({..., execute(...) { ... }, ...})"
+      - pattern-not-inside: "tool({..., needsApproval: $ASK, ...})"
+      - pattern-either:
+          - patterns:
+              - pattern: $OBJECT.$ACT(...)
+              - metavariable-regex: { metavariable: $ACT, regex: ^(delete|deleteMany|sendMail|unlink|rm)$ }
+          - pattern: $STRIPE.refunds.create(...)
+          - pattern: $STRIPE.transfers.create(...)
+          - pattern: $STRIPE.payouts.create(...)
+          - pattern: $STRIPE.paymentIntents.create(...)
+          - pattern: $MAIL.emails.send(...)
+          - patterns:
+              - pattern: $ACT(...)
+              - metavariable-regex: { metavariable: $ACT, regex: "^(send_?[eE]?[mM]ail|unlink|rm|exec|execSync|execAsync)$" }
