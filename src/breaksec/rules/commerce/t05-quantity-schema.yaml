@@ -1,0 +1,67 @@
+# Threat 5, the other half: a schema that says a quantity is a number, but not how low it may
+# be. Two rules, because only the first form can be fixed automatically.
+rules:
+  - id: breaksec.t05.order-quantity-schema
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: &message >-
+      This schema accepts any number as a quantity, also -5 or 0.001. With a negative quantity
+      the total goes down, so a customer can pay less or even get money back.
+    metadata:
+      label: auto-fix
+      cwe: &cwe "CWE-1284: Improper Validation of Specified Quantity in Input"
+      owasp: &owasp "A06:2025 Insecure Design"
+      guidance: &guidance >-
+        Add a lower limit: z.number().int().positive(). If 0 means "remove from the cart", use
+        .int().min(0). If you sell by weight or length, leave out .int(), and set the smallest
+        amount you sell with .min(). A highest amount (.max) is a good idea too.
+    patterns:
+      - &order-quantity
+        patterns:
+          - pattern: "$KEY: z.number()"
+          - metavariable-regex: { metavariable: $KEY, regex: ^(quantity|qty)$ }
+          # The name must say that this is an order, where 0 and -5 make no sense.
+          - pattern-inside: $SCHEMA = z.object(...)
+          - metavariable-regex:
+              metavariable: $SCHEMA
+              regex: (?i)^(?!.*(update|edit|cart|item|stock|inventory|refund|return|adjust))\w*(order|checkout|purchase)
+      - &checked-elsewhere # `if (quantity < 1)` later in the file is a limit too
+        pattern-not-inside:
+          patterns:
+            - pattern-either:
+                - pattern: |
+                    $ANY = <... z.object(...) ...>;
+                    ...
+                    function $HANDLER(...) { ... <... $CHECKED < $LOW ...>; ... }
+                - pattern: |
+                    $ANY = <... z.object(...) ...>;
+                    ...
+                    function $HANDLER(...) { ... <... $CHECKED <= $LOW ...>; ... }
+            - metavariable-regex: { metavariable: $CHECKED, regex: (?i).*(quantity|qty)$ }
+      - &checked-in-refine # z.object({...}).refine((order) => order.quantity > 0)
+        pattern-not-inside: $OBJECT.refine(($DATA) => <... $DATA.$KEY ...>, ...)
+
+  - id: breaksec.t05.quantity-schema
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: *message
+    metadata: { label: detect-only, cwe: *cwe, owasp: *owasp, guidance: *guidance }
+    patterns:
+      - pattern: "$KEY: $VALUE"
+      - metavariable-regex: { metavariable: $KEY, regex: (?i)^\w*(quantity|qty)$ }
+      - metavariable-regex: { metavariable: $VALUE, regex: (?s)^(z|yup|Yup|Joi)\s*\.(coerce\s*\.)?(number|int)\( }
+      # It has a lower limit, or a function that may check it.
+      - pattern-not:
+          patterns:
+            - pattern: "$KEY: $VALUE"
+            - metavariable-regex:
+                metavariable: $VALUE
+                regex: (?s).*\.\s*(min|positive|nonnegative|gte?|moreThan|greater|refine|superRefine|transform|pipe|test)\(
+      # The shop's own stock, not what a customer orders. A correction may be negative.
+      - pattern-not-inside:
+          patterns:
+            - pattern: $SCHEMA = $OBJECT
+            - metavariable-regex: { metavariable: $SCHEMA, regex: (?i)\w*(product|stock|inventory|warehouse|adjust) }
+      - pattern-not: *order-quantity
+      - *checked-elsewhere
+      - *checked-in-refine
