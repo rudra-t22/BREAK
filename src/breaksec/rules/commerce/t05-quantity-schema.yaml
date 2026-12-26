@@ -13,12 +13,13 @@ rules:
       cwe: "CWE-1284: Improper Validation of Specified Quantity in Input"
       owasp: "A06:2025 Insecure Design"
       guidance: >-
-        Add a lower limit: z.number().int().positive(). If 0 means "remove from the cart", use
-        .int().min(0). If you sell by weight or length, leave out .int(), and set the smallest
-        amount you sell with .min(). A highest amount (.max) is a good idea too.
+        Add a lower limit: z.number().int().positive(), or with yup or Joi
+        number().integer().positive(). If 0 means "remove from the cart", use min(0) instead of
+        positive(). If you sell by weight or length, don't ask for a whole number, and set the
+        smallest amount you sell with .min(). A highest amount (.max) is a good idea too.
     patterns:
       - pattern: "$KEY: $VALUE"
-      - metavariable-regex: { metavariable: $KEY, regex: (?i)^\w*(quantity|qty)$ }
+      - metavariable-regex: { metavariable: $KEY, regex: '(?i)^(?!max|total|available|remaining)\w*(quantity|qty|seats)$' }
       - metavariable-regex: { metavariable: $VALUE, regex: (?s)^(z|yup|Yup|Joi)\s*\.(coerce\s*\.)?(number|int)\( }
       # It has a lower limit, or a function that may check it.
       - pattern-not:

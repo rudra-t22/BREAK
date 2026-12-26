@@ -109,6 +109,21 @@ rules:
           - pattern: $USE
           - metavariable-comparison:
               comparison: str($USE) == str($NAME) or str($USE) == str($PRICE)
+      # line_items: items.map(toLineItem), where toLineItem is in the same file.
+      - label: CLIENT
+        patterns:
+          - pattern-inside: |
+              function $HELPER($ITEM) { ... }
+              ...
+              export async function $METHOD($REQUEST) {
+                ...
+                const {..., $LIST, ...} = await $REQUEST.json();
+                ...
+                const $RESULT = <... $LIST.map($HELPER) ...>;
+                ...
+              }
+          - pattern-inside: function $HELPER($ITEM) { ... }
+          - focus-metavariable: $ITEM
     pattern-propagators: &passes-the-value-on
       # Conversions and schema.parse(...) pass the client's value on.
       - patterns:
@@ -177,6 +192,8 @@ rules:
         patterns:
           - pattern: "({..., currency: $VALUE, ...})"
           - pattern-inside: $STRIPE.$API.create(...)
+          # The currency picks one of our own prices: unit_amount: product.prices[currency]
+          - pattern-not: "({..., currency: $VALUE, ..., unit_amount: $OURS[$VALUE], ...})"
           - pattern-not:
               patterns:
                 - pattern-either:
@@ -246,7 +263,7 @@ rules:
       guidance: >-
         Check it on the server before you use it, and refuse the request if it is wrong:
         if (!Number.isInteger(quantity) || quantity < 1) return an error. With zod:
-        z.number().int().positive(). A limit in the form (min="1") doesn't help, because
+        z.number().int().positive(). With yup or Joi: number().integer().positive(). A limit in the form (min="1") doesn't help, because
         anyone can send a request without your form.
     options:
       taint_assume_safe_functions: true
@@ -315,6 +332,11 @@ rules:
                   - pattern: $CHECK(..., $QUANTITY, ...)
                   - metavariable-regex: { metavariable: $CHECK, regex: (?i).*(valid|assert|positive|check) }
           - focus-metavariable: $QUANTITY
+      # Only the listed quantities pass: if (!ALLOWED.includes(quantity)) refuse
+      - by-side-effect: true
+        patterns:
+          - pattern: $ALLOWED.includes($QUANTITY)
+          - focus-metavariable: $QUANTITY
       - pattern: Math.max(...)
       - pattern: Math.abs(...)
       - patterns:
@@ -327,9 +349,16 @@ rules:
           - pattern-either:
               - pattern: $PRICE * $QUANTITY
               - pattern: $QUANTITY * $PRICE
-          - metavariable-regex: { metavariable: $PRICE, regex: '(?is).*(price|cost|amount|cents)\w{0,20}\W*$' }
+          - metavariable-regex: { metavariable: $PRICE, regex: '(?is).*(price|cost|amount|cents)\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\))?\W*$' }
           - metavariable-regex: { metavariable: $QUANTITY, regex: (?is)^(?!.*(price|cost|amount|cents|discount|percent|rate|tax)) }
           - focus-metavariable: $QUANTITY
+      # Handed to a database function: supabase.rpc("create_order", { p_quantity: quantity })
+      - patterns:
+          - pattern: "({..., $KEY: $VALUE, ...})"
+          - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
+          - pattern-inside: $DB.rpc("$FUNCTION", ...)
+          - metavariable-regex: { metavariable: $FUNCTION, regex: (?i)\w*(order|purchase|checkout|booking|book|reserv|cart) }
+          - focus-metavariable: $VALUE
       - patterns:
           - pattern: "({..., $KEY: $VALUE, ...})"
           - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }

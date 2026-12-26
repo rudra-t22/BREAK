@@ -4,3 +4,6 @@ app/api/orders/confirm/route.ts:27 t06
 app/api/orders/confirm/route.ts:7 t06
 app/success/page.tsx:9 t06
 components/pay-form.tsx:9 t06
+app/api/activate/route.ts:6 t06
+app/api/activate/route.ts:7 t06
+app/api/activate/route.ts:8 t06
