@@ -1,0 +1,5 @@
+components/Dropzone.tsx:10 t12
+app/api/avatar/route.ts:9 t12
+app/api/image/route.ts:8 t12
+app/api/upload-url/route.ts:8 t12
+app/api/replace/route.ts:7 t12
