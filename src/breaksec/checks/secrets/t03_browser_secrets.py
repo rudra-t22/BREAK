@@ -99,8 +99,8 @@ _KEYS = [
 # A login token has three parts: header.payload.signature. We only need the payload.
 _JWT = re.compile(r"(?<![\w-])eyJ[\w-]{8,1000}\.(eyJ[\w-]{8,4000})", re.ASCII)
 
-# Good enough without a parser. The :// in a URL does not start a comment.
-_COMMENT = re.compile(r"^\s*(?:\{?/\*|\*)|(?<!:)//")
+# Good enough without a parser. The // in "https://..." or "//api..." is not a comment.
+_COMMENT = re.compile(r"^\s*(?:\{?/\*|\*)|(?:^|(?<=[\s;,(){}]))//")
 
 _PLACEHOLDER = re.compile(
     r"your|x{4}|\*{3}|\.{3}|<|placeholder|change.?me|replace|example|insert|paste|_here|-here"

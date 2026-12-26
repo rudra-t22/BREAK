@@ -18,6 +18,7 @@ DISABLE = "disable row level security"
 VISITORS = {"anon", "authenticated"}  # the two roles behind Supabase's public key
 
 # Undo steps that some tools keep in the same file, below a comment such as this one.
+SUPABASE_FOLDER = "supabase/migrations/"
 _UNDO_STEPS = re.compile(
     r"^--[ \t]*(?:migrate:down|\+(?:goose|migrate) down|down(?: migration)?[ \t\r]*$)",
     re.IGNORECASE | re.MULTILINE,
@@ -111,6 +112,7 @@ class Database:
         self.schemas: dict[str, dict[str, Table]] = {}
         self.exposed = {"public"}  # schemas that visitors may use
         self.unclosed: list[Place] = []
+        self.undo_steps: list[Place] = []  # not replayed, although Supabase would run them
         self.since_loop: list[Table] = []  # tables left open since the last such loop
         self.any_blocked: list[Table] = []
         self.loop_chars = 0
@@ -121,7 +123,10 @@ class Database:
 
     def run_file(self, path: str, text: str) -> None:
         self.path, self.schema = path, "public"
-        text = _UNDO_STEPS.split(text, maxsplit=1)[0]
+        if undo := _UNDO_STEPS.search(text):
+            if SUPABASE_FOLDER in path:
+                self.undo_steps.append(Place(path, text.count("\n", 0, undo.start()) + 1))
+            text = text[: undo.start()]
         for statement in statements(text.removeprefix("\ufeff")):
             if isinstance(statement, Unclosed):
                 self.unclosed.append(Place(path, statement.line))
@@ -260,6 +265,8 @@ class Database:
             # was only a copy, and maybe an old one. Forget what it said.
             table = self.schemas[name.schema][name.table] = Table()
         if not table.created:
+            if is_migration(here.path):
+                table.blocked.clear()  # a loose file took access away, but did anyone run it?
             table.created = here
             table.has_rls |= self.automatic_rls
             self.since_loop.append(table)
@@ -270,7 +277,7 @@ class Database:
             self._move(name, Name(name.schema, self._name(words, pos + 2)[0].table))
         elif words[pos : pos + 2] == ["set", "schema"]:
             self._move(name, Name(self._name(words, pos + 2)[0].table, name.table))
-        elif _find(words, ENABLE) >= 0:
+        elif _find(words, ENABLE) > _find(words, DISABLE):
             self._enable(self._table(name))
         elif (at := _find(words, DISABLE)) >= 0:
             table = self._table(name)

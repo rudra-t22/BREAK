@@ -13,7 +13,14 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Iterator
 
-from breaksec.checks.secrets._t14_replay import VISITORS, Database, Place, Policy, is_migration
+from breaksec.checks.secrets._t14_replay import (
+    SUPABASE_FOLDER,
+    VISITORS,
+    Database,
+    Place,
+    Policy,
+    is_migration,
+)
 from breaksec.models import Finding, Label, Repo
 
 NO_RLS = "breaksec.t14.table-without-rls"
@@ -48,7 +55,11 @@ def uses_supabase(repo: Repo) -> bool:
 
 def _projects(paths: Iterable[str]) -> dict[str, list[str]]:
     """Group files by the folder that holds `supabase/`: a repo can have several apps."""
-    paths = [p for p in paths if p.lower().endswith(".sql") and not _NOT_REPLAYED.search(p)]
+    paths = [
+        p
+        for p in paths
+        if p.lower().endswith(".sql") and (SUPABASE_FOLDER in p or not _NOT_REPLAYED.search(p))
+    ]
     # Only with migrations in it. In many apps lib/supabase/ just holds helper code.
     marker = "/supabase/migrations/"
     roots = {p[: ("/" + p).index(marker)] for p in paths if marker in "/" + p}
@@ -191,11 +202,20 @@ def _report(db: Database) -> Iterator[Finding]:
             "`alter table ... enable row level security` per table is easier to check.",
             Label.MANUAL_CHECK,
         )
+    for place in db.undo_steps:
+        yield _finding(
+            NOT_CHECKED,
+            place,
+            "NOT CHECKED: this looks like undo steps. BREAK skipped them, but Supabase runs "
+            "every file in supabase/migrations completely, including this part.",
+            "If you use the Supabase CLI, move the undo steps out of supabase/migrations.",
+            Label.MANUAL_CHECK,
+        )
     for place in db.unclosed:
         yield _finding(
             NOT_CHECKED,
             place,
-            "NOT CHECKED: a quote or comment that starts here never ends, so BREAK could not "
+            "NOT CHECKED: a quote, comment or block of data here never ends, so BREAK could not "
             "read the rest of this SQL.",
             "Close the quote or comment and scan again.",
             Label.MANUAL_CHECK,
@@ -222,6 +242,9 @@ def check(repo: Repo) -> list[Finding]:
     for paths in projects.values():
         db = Database()
         for path in paths:
-            db.run_file(path, repo.files[path])
+            if _NOT_REPLAYED.search(path):
+                db.undo_steps.append(Place(path, 1))
+            else:
+                db.run_file(path, repo.files[path])
         findings += _report(db)
     return findings

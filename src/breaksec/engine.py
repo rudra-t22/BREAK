@@ -11,7 +11,9 @@ from types import ModuleType
 
 from breaksec import checks, fixers
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
-from breaksec.semgrep_runner import parse_warnings, run_semgrep
+from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
+
+MAX_FINDINGS = 1_000  # more than anyone reads; a hostile file can hold many thousands
 
 
 def _modules(package: ModuleType) -> Iterator[ModuleType]:
@@ -26,7 +28,11 @@ def _modules(package: ModuleType) -> Iterator[ModuleType]:
 
 def scan(repo: Repo) -> ScanResult:
     """Run the Semgrep rules and the repo checks."""
-    return _add_checks(repo, run_semgrep(repo))
+    try:
+        code = run_semgrep(repo)
+    except SemgrepError as error:  # still run the checks that don't need Semgrep
+        code = ScanResult([], [f"NOT CHECKED: the code rules did not finish: {error}"])
+    return _add_checks(repo, code)
 
 
 def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
@@ -39,6 +45,9 @@ def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
             name = module.__name__.rsplit(".", 1)[-1]
             warnings.append(f"NOT CHECKED: {name} crashed ({type(error).__name__})")
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
+    if len(findings) > MAX_FINDINGS:
+        warnings.append(f"showing the first {MAX_FINDINGS} of {len(findings)} findings")
+        findings = findings[:MAX_FINDINGS]
     return ScanResult(findings, warnings, code.unparsed, code.code_findings)
 
 
@@ -68,7 +77,14 @@ def propose(repo: Repo, finding: Finding) -> Fix | None:
 
 def verify(repo: Repo, before: ScanResult, finding: Finding, fix: Fix) -> tuple[ScanResult, str]:
     """Re-scan with the fix applied in memory. An empty string means it may be offered."""
-    after = _rescan(repo.with_file(fix.path, fix.new_text), before, fix.path)
+    try:
+        after = _rescan(repo.with_file(fix.path, fix.new_text), before, fix.path)
+    except SemgrepError:
+        return before, "the fixed file could not be checked"
+    if fix.path in after.unparsed:
+        return after, "the fixed file does not fully parse"
+    if set(after.warnings) - set(before.warnings):
+        return after, "the fixed repo could not be fully checked"
     # Count per rule and file, because a fix can move other findings to new lines.
     old = Counter((f.rule_id, f.path) for f in before.findings)
     new = Counter((f.rule_id, f.path) for f in after.findings)
@@ -77,6 +93,4 @@ def verify(repo: Repo, before: ScanResult, finding: Finding, fix: Fix) -> tuple[
         return after, "the finding is still there after the fix"
     if any(new[k] > old[k] for k in new):
         return after, "the fix causes a new finding"
-    if fix.path in after.unparsed:
-        return after, "the fixed file does not fully parse"
     return after, ""

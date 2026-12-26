@@ -23,7 +23,7 @@ class Token(NamedTuple):
 
 
 class Unclosed(NamedTuple):
-    """A quote or comment that never ends, so the rest of the file is unreadable."""
+    """A quote, comment or block of data that never ends, so the rest of the file is unreadable."""
 
     line: int
 
@@ -86,8 +86,10 @@ def statements(text: str, line: int = 1) -> Iterator[list[Token] | Unclosed]:
                 yield current
             # A database dump can have rows of data here, which are not SQL.
             if current and current[0].text == "copy" and current[-1].text == "stdin":
-                data_end = text.find("\n\\.", end)
-                end = data_end if data_end >= 0 else len(text)
+                end = text.find("\n\\.", end)
+                if end < 0:
+                    yield Unclosed(line)
+                    return
             current = []
         elif token is not None:
             current.append(Token(token, line))

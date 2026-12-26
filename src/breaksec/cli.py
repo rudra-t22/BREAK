@@ -17,7 +17,6 @@ from breaksec.engine import propose, scan, verify
 from breaksec.models import Finding, Repo, ScanResult
 from breaksec.report import as_json, as_text, finding_text, footer
 from breaksec.safety import UnsafePathError, load_repo, printable, printable_name, write_file
-from breaksec.semgrep_runner import SemgrepError
 
 
 def ask(question: str) -> bool:
@@ -102,8 +101,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             _, result = fix_repo(original, approve=ask, write=True)
             print("\n" + footer(result) + "\nNow run your own tests.")
-    except (SemgrepError, OSError) as error:
+    except OSError as error:
         print(f"breaksec: {printable(str(error))}", file=sys.stderr)
+        return 2
+    except Exception as error:  # Python would exit with 1, which means "findings left"
+        print(f"breaksec: internal error ({type(error).__name__})", file=sys.stderr)
         return 2
     if result.findings:
         return 1

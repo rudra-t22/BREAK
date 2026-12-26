@@ -75,7 +75,7 @@ def test_line_numbers():
         # Undo steps in the same file
         (
             "create table a (x int);\n-- migrate:down\ndrop table a;",
-            ["table-without-rls 1"],
+            ["table-without-rls 1", "sql-not-checked 2"],
         ),
         ("create table a (x int);\n'open", ["table-without-rls 1", "sql-not-checked 2"]),
         ("create policy p on a for all to authenticated using (true);", ["public-write-policy 1"]),
@@ -108,8 +108,11 @@ def test_scripts_outside_the_migrations():
     assert scan("", **{"rls.sql": enable, "schema.sql": create}) == []
     # A reset script or an undo step proves nothing about the real database.
     assert scan(create, **{"supabase/reset.sql": "drop table a;"}) == ["table-without-rls 1"]
-    for undo in (MIGRATIONS + "9.down.sql", "supabase/rollbacks/9_a.sql", "db/down/9.sql"):
+    for undo in ("supabase/rollbacks/9_a.sql", "db/down/9.sql"):
         assert scan(create, **{undo: "drop table a;"}) == ["table-without-rls 1"]
+    # In this folder Supabase would run it, so BREAK also says that it was skipped.
+    found = scan(create, **{MIGRATIONS + "9.down.sql": "drop table a;"})
+    assert sorted(found) == ["sql-not-checked 1", "table-without-rls 1"]
 
 
 CREATE = "create table a (x int);"

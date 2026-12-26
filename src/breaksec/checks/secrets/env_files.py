@@ -81,8 +81,13 @@ def too_big(files: Mapping[str, str]) -> bool:
             pieces += sum(1 + line.count("/") for line in lines)  # compared one by one
     # A path is compared once for the file and once for every folder above it.
     path_parts = sum(len(path.split("/")) for path in files if _has_env_name(path))
+    # Even without any pattern, every folder of every env file is looked up.
+    lookups = sum(len(path.split("/")) ** 2 for path in files if _has_env_name(path))
     return (
-        count > MAX_PATTERNS or chars > MAX_PATTERN_CHARS or pieces * path_parts > MAX_COMPARISONS
+        lookups > MAX_COMPARISONS
+        or count > MAX_PATTERNS
+        or chars > MAX_PATTERN_CHARS
+        or pieces * path_parts > MAX_COMPARISONS
     )
 
 
