@@ -116,14 +116,32 @@ def test_a_semgrep_failure_is_an_error_not_a_clean_result(fixer, app, tmp_path, 
     (app / "a.js").write_text("bad();\n")
     (tmp_path / "rules" / "r.yaml").write_text("rules: [{id: broken}]")
     assert cli.main(["scan", str(app)]) == 2
-    assert "0 finding" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "NOT CHECKED: the code rules did not finish" in out
+    assert "INCOMPLETE" in out
 
 
 def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsys):
     (app / "a.js").write_text("bad();\n")
     monkeypatch.setattr(semgrep_runner, "SCAN_TIMEOUT_SECONDS", 0.2)
     assert cli.main(["scan", str(app)]) == 2
-    assert "stopped after" in capsys.readouterr().err
+    assert "stopped after" in capsys.readouterr().out
+
+
+def test_a_crashing_check_does_not_hide_other_findings(fixer, app, monkeypatch, capsys):
+    def crash(_):
+        raise ValueError("text from the scanned repo")
+
+    crashing = SimpleNamespace(__name__="breaksec.checks.x.crashing", check=crash)
+    monkeypatch.setattr(engine, "_modules", lambda p: [crashing] if p is engine.checks else [])
+    (app / "a.js").write_text("good();\n")
+    assert cli.main(["scan", str(app)]) == 2
+    (app / "a.js").write_text("bad();\n")
+    assert cli.main(["scan", str(app)]) == 1
+    out = capsys.readouterr().out
+    assert out.count("NOT CHECKED: crashing crashed (ValueError)") == 2
+    assert "breaksec.t99.test-rule" in out
+    assert "text from the scanned repo" not in out
 
 
 def test_unparsable_code_gives_a_warning(fixer, app, capsys):
@@ -168,3 +186,18 @@ def test_a_refused_fix_is_not_offered_again(fixer, app, monkeypatch):
 def test_diff_can_create_a_file(tmp_path):
     diff = unified_diff(Repo(tmp_path, {}), ".gitignore", ".env\n")
     assert diff == "--- /dev/null\n+++ b/.gitignore\n@@ -0,0 +1 @@\n+.env\n"
+
+
+def test_deeply_nested_code_does_not_stop_the_scan(fixer, app, capsys):
+    (app / "a.js").write_text("[" * 90_000 + "]" * 90_000)
+    (app / "b.js").write_text("bad();\n")
+    assert cli.main(["scan", str(app)]) == 1
+    out = capsys.readouterr().out
+    assert "b.js:1" in out
+    assert "not fully analysed (syntax error or limit): a.js" in out
+
+
+def test_an_internal_error_is_not_mistaken_for_findings(app, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "scan", lambda _: 1 / 0)
+    assert cli.main(["scan", str(app)]) == 2
+    assert "internal error" in capsys.readouterr().err

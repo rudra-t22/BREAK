@@ -10,3 +10,4 @@ node_modules/
 .worktrees/
 demo/.after/
 next-env.d.ts
+.tools/

@@ -6,7 +6,9 @@ means there is one place to audit.
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -20,8 +22,9 @@ from breaksec.models import Repo
 
 MAX_FILE_BYTES = 200_000  # a larger minified file can keep Semgrep busy for minutes
 MAX_INDEX_BYTES = 50_000_000
-MAX_TOTAL_BYTES = 200_000_000
+MAX_TOTAL_BYTES = 20_000_000
 MAX_FILES = 20_000
+MAX_PATH_CHARS = 4_096
 SKIP_DIRS = {".git", "node_modules", ".next", ".venv"}
 # Usually generated, but app/build/page.tsx is a real Next.js page. So these are
 # skipped only if Git tracks other files but nothing in them.
@@ -81,6 +84,8 @@ def _walk(
                 warnings.append(f"skipped link: {rel}")
             elif entry.is_dir(follow_symlinks=False):
                 generated = entry.name in GENERATED_DIRS and bool(tracked)
+                # Below app/ or pages/, a folder called build is a page, even if untracked.
+                generated = generated and not {"app", "pages"} & set(rel.split("/"))
                 if entry.name not in SKIP_DIRS and not (generated and rel not in parents):
                     folders.append(Path(entry.path))
             elif entry.is_file(follow_symlinks=False):
@@ -97,6 +102,11 @@ def _wanted(name: str) -> bool:
     )
 
 
+def _is_skipped_code(path: str) -> bool:
+    parts = PurePosixPath(path)
+    return parts.suffix.lower() in CODE_SUFFIXES and not SKIP_DIRS.isdisjoint(parts.parts)
+
+
 def load_repo(path: Path) -> Repo:
     """Read the repo into memory, within fixed limits and without following links."""
     root = path.resolve(strict=True)
@@ -107,6 +117,9 @@ def load_repo(path: Path) -> Repo:
     tracked = git_tracked_files(root)
     if tracked is None:
         warnings.append("could not read which files Git tracks, so that was not checked")
+    if any(_is_skipped_code(p) for p in tracked or ()):
+        names = ", ".join(sorted(SKIP_DIRS - {".git"}))
+        warnings.append(f"Git tracks code in a folder that BREAK skips ({names})")
     total = 0
     for rel, entry in _walk(root, tracked, warnings):
         if not _wanted(entry.name):
@@ -122,6 +135,9 @@ def load_repo(path: Path) -> Repo:
                 continue
             files[rel] = data.decode("utf-8")
             total += len(data)
+            if re.search(rb"\r(?!\n)", data):
+                # Some programs end a line here and others don't, which can hide code from us.
+                warnings.append(f"not fully checked, unusual line breaks: {rel}")
         except (OSError, UnicodeDecodeError):
             warnings.append(f"skipped, not readable as UTF-8 text: {rel}")
     return Repo(root, files, tracked, tuple(warnings))
@@ -154,6 +170,7 @@ def write_file(repo: Repo, path: str, new_text: str) -> None:
             shutil.copymode(target, temporary)
         os.replace(temporary, target)
     except BaseException:
+        os.chmod(temporary, 0o600)  # Windows can't delete a read-only file
         os.unlink(temporary)
         raise
 
@@ -215,24 +232,31 @@ def git_tracked_files(root: Path) -> frozenset[str] | None:
     an empty Git folder of our own.
     """
     git = find_program("git", root)
-    top = next((p for p in [root, *root.parents] if (p / ".git").exists()), None)
+    top = next((p for p in [root, *root.parents] if os.path.lexists(p / ".git")), None)
     if top is None:
         return frozenset()  # not a Git repo, so nothing is tracked
     if git is None:
         return None
     dot_git = top / ".git"
-    index, config = dot_git / "index", dot_git / "config"
-    # A .git file, instead of a folder, can point anywhere, even to another computer.
-    if not dot_git.is_dir() or any(_is_link(p) for p in (dot_git, index, config)):
+    index = dot_git / "index"
+    # A link, or a .git file instead of a folder, can point anywhere, even to another
+    # computer. So check for a link before anything that would follow it.
+    if _is_link(dot_git) or not dot_git.is_dir() or _is_link(index):
         return None
+    if not index.is_file():
+        heads = dot_git / "refs" / "heads"
+        has_commits = (dot_git / "packed-refs").exists() or any(heads.rglob("*"))
+        return None if has_commits else frozenset()  # empty: a new repo, nothing added yet
     try:
-        if config.is_file() and b"sha256" in _read_limited(config, MAX_FILE_BYTES).lower():
-            return None  # this kind of index needs different settings to read
-        data = _read_limited(index, MAX_INDEX_BYTES) if index.exists() else b""
+        data = _read_limited(index, MAX_INDEX_BYTES)
     except (OSError, ValueError):
         return None
-    if not data:
-        return frozenset()  # a new repo, in which nothing was added yet
+    # An ordinary index ends with a SHA-1 of the rest. In a SHA-256 repo it doesn't, and Git
+    # would read nonsense. Version 4 is compressed: a tiny file could fill our memory.
+    version = int.from_bytes(data[4:8], "big")
+    checksum = hashlib.sha1(data[:-20], usedforsecurity=False).digest()
+    if version not in (2, 3) or checksum != data[-20:]:
+        return None
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"}
     with tempfile.TemporaryDirectory(prefix="breaksec-") as tmp:
@@ -251,6 +275,8 @@ def git_tracked_files(root: Path) -> frozenset[str] | None:
         return None
     prefix = "" if root == top else root.relative_to(top).as_posix() + "/"
     paths = out.decode("utf-8", "replace").split("\0")
+    if any(len(p) > MAX_PATH_CHARS for p in paths):
+        return None
     return frozenset(p.removeprefix(prefix) for p in paths if p and p.startswith(prefix))
 
 

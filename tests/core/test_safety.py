@@ -259,3 +259,67 @@ def test_a_page_called_build_is_scanned_but_build_output_is_not(repo_dir):
 def test_upper_case_env_files_are_read(repo_dir):
     (repo_dir / ".ENV").touch()
     assert set(load_repo(repo_dir).files) == {".ENV"}
+
+
+def test_a_sha256_repo_is_reported_as_not_checked(repo_dir):
+    """Finding 2-M2: read with the wrong settings, its index gives nonsense names."""
+    git(repo_dir, "init", "--object-format=sha256")
+    (repo_dir / ".env").write_text("A=1")
+    git(repo_dir, "add", ".env")
+    assert load_repo(repo_dir).tracked is None
+
+
+def test_a_compressed_index_is_reported_as_not_checked(repo_dir):
+    """Finding 2-M4: version 4 of the format can unpack to gigabytes."""
+    git(repo_dir, "init")
+    (repo_dir / "a.ts").touch()
+    git(repo_dir, "add", "a.ts")
+    git(repo_dir, "update-index", "--index-version", "4")
+    assert load_repo(repo_dir).tracked is None
+
+
+def test_a_deleted_index_is_reported_as_not_checked(repo_dir):
+    git(repo_dir, "init")
+    assert load_repo(repo_dir).tracked == frozenset()  # new repo
+    (repo_dir / "a.ts").touch()
+    git(repo_dir, "add", "a.ts")
+    git(repo_dir, "-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-m", "x")
+    (repo_dir / ".git" / "index").unlink()
+    assert load_repo(repo_dir).tracked is None
+
+
+def test_tracked_code_in_a_skipped_folder_gives_a_warning(repo_dir):
+    (repo_dir / ".venv").mkdir()
+    (repo_dir / ".venv" / "x.tsx").touch()
+    git(repo_dir, "init")
+    git(repo_dir, "add", "-f", ".")
+    assert any("folder that BREAK skips" in w for w in load_repo(repo_dir).warnings)
+
+
+def test_an_untracked_page_called_build_is_scanned(repo_dir):
+    (repo_dir / "app" / "build").mkdir(parents=True)
+    (repo_dir / "a.ts").touch()
+    git(repo_dir, "init")
+    git(repo_dir, "add", "a.ts")
+    (repo_dir / "app" / "build" / "page.tsx").touch()
+    assert "app/build/page.tsx" in load_repo(repo_dir).files
+
+
+def test_lone_carriage_returns_give_a_warning(repo_dir):
+    """Finding 2-H2: a comment can end there for the database, but not for us."""
+    (repo_dir / "a.sql").write_bytes(b"-- hi\rcreate table notes (id int);\r\n")
+    (repo_dir / "b.sql").write_bytes(b"select 1;\r\n")
+    warnings = load_repo(repo_dir).warnings
+    assert [w for w in warnings if "line breaks" in w] == [
+        "not fully checked, unusual line breaks: a.sql"
+    ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses this")
+def test_a_refused_write_leaves_nothing_behind(repo_dir):
+    (repo_dir / "a.ts").write_text("old")
+    (repo_dir / "a.ts").chmod(0o444)
+    with pytest.raises(OSError):
+        write_file(load_repo(repo_dir), "a.ts", "new")
+    assert [p.name for p in repo_dir.iterdir()] == ["a.ts"]
+    (repo_dir / "a.ts").chmod(0o666)

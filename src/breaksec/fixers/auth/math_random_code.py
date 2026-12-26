@@ -21,7 +21,7 @@ SMALLEST_RANGE = 899_999
 
 MAX_FILE_CHARS = 200_000  # no fixes in huge files, which are rarely written by hand
 
-_NUMBER = r"(?:0|[1-9]\d*(?:_\d+)*(?:e\d)?)"  # 0, 900000, 900_000 or 9e5
+_NUMBER = r"(?:0|[1-9]\d{0,15}(?:_\d{3}){0,5}(?:e\d)?)"  # 0, 900000, 900_000 or 9e5
 _SHAPE = re.compile(
     rf"""(?<![\w$.]) Math\.floor\( \s*
     (?: (?P<min_before>{_NUMBER}) \s*\+\s* )?

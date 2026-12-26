@@ -45,7 +45,7 @@ rules:
                   metavariable: $...BODY
                   # Not: escapes or removes every "<", or calls a real sanitizer.
                   regex: &does-not-escape >-
-                    (?s)^(?!.*(/<|\[[^\]^]{0,20}<[^\]]{0,20}\])/g|.*replaceAll\(["']<["']|.*\.sanitize\()
+                    (?s)^(?!.*(/<|\[[^][^<]{0,20}<[^\]]{0,20}\])/g|.*replaceAll\(["']<["']|.*\.sanitize\()
           - patterns:
               - pattern-inside: |
                   const $CLEAN = $FUNCTION;

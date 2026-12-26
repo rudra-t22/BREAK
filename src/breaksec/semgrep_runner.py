@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -20,6 +22,7 @@ from breaksec.safety import CODE_SUFFIXES, run_program
 
 RULES_DIR = Path(__file__).parent / "rules"
 SCAN_TIMEOUT_SECONDS = 300
+MAX_NESTING = 1_000
 
 
 class SemgrepError(RuntimeError):
@@ -37,8 +40,11 @@ def _semgrep_path() -> str:
 
 def run_semgrep(repo: Repo) -> ScanResult:
     code = [p for p in repo.files if PurePosixPath(p).suffix.lower() in CODE_SUFFIXES]
+    # Thousands of brackets inside each other would keep Semgrep busy until the time limit.
+    too_deep = frozenset(p for p in code if _is_too_deep(repo.files[p]))
+    code = [p for p in code if p not in too_deep]
     if not code:
-        return ScanResult([])
+        return ScanResult([], parse_warnings(too_deep), too_deep)
     with tempfile.TemporaryDirectory(prefix="breaksec-") as tmp:
         work = Path(tmp)
         src = work / "src"
@@ -51,7 +57,19 @@ def run_semgrep(repo: Repo) -> ScanResult:
             (src / name).write_bytes(repo.files[path].encode())
             real_path[name] = path
         data = _run(work)
-    return parse_output(data, repo, real_path)
+    result = parse_output(data, repo, real_path)
+    unparsed = result.unparsed | too_deep
+    extra = [w for w in result.warnings if w not in parse_warnings(result.unparsed)]
+    return replace(result, unparsed=unparsed, warnings=[*parse_warnings(unparsed), *extra])
+
+
+def _is_too_deep(text: str) -> bool:
+    depth = 0
+    for bracket in re.finditer(r"[(\[{]|[)\]}]", text):
+        depth += 1 if bracket[0] in "([{" else -1
+        if depth > MAX_NESTING:
+            return True
+    return False
 
 
 def _run(work: Path) -> dict[str, Any]:
@@ -96,7 +114,10 @@ def parse_output(data: dict[str, Any], repo: Repo, real_path: dict[str, str]) ->
             )
         )
     unparsed = frozenset(original(e["path"]) for e in data["errors"] if e.get("path"))
-    return ScanResult(findings, parse_warnings(unparsed), unparsed, tuple(findings))
+    warnings = parse_warnings(unparsed)
+    if any(not e.get("path") for e in data["errors"]):
+        warnings.append("Semgrep reported a problem without saying in which file")
+    return ScanResult(findings, warnings, unparsed, tuple(findings))
 
 
 def parse_warnings(unparsed: frozenset[str]) -> list[str]:
