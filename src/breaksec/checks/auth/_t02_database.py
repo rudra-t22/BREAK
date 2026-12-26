@@ -50,7 +50,7 @@ class Query:
 
 def entries(source: Source, start: int, end: int) -> Iterator[tuple[str, int, int]]:
     """(name, where the name starts, where the value starts) for `{ name: value, name }`."""
-    for match in _ENTRY.finditer(source.code, start, end):
+    for match in _ENTRY.finditer(source.code, start, end + 1):
         short = not match[0].endswith(":")  # { id } means { id: id }
         yield match[1], match.start(1), match.start(1) if short else match.end()
 
@@ -60,7 +60,7 @@ def _prisma_data(source: Source, opener: int) -> Iterator[int]:
 
     Brackets inside are jumped over, because `create:` deeper down is for another table.
     """
-    position, end = opener + 1, source.pairs.get(opener, opener)
+    position, end = opener + 1, source.pairs.get(opener, opener) + 1
     while match := _ENTRY_OR_BRACKET.search(source.bare, position, end):
         position = match.end()
         if not match[1]:

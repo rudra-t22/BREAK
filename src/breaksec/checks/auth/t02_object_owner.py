@@ -14,8 +14,8 @@ import re
 
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import Piece, Source, imported_file, is_code, parse
+from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import Query, queries
-from breaksec.checks.auth._t02_request import Request
 from breaksec.checks.auth.t01_admin import is_admin_path
 from breaksec.models import Finding, Label, Repo
 
@@ -122,7 +122,7 @@ def _check_file(access: Access, path: str, protected: set[str]) -> list[Finding]
         calls = queries(source, piece.start, piece.end)
         if not calls:
             continue
-        request = Request(source, piece)
+        request = Request(source, piece.start, piece.end)
         risky = []
         for query in calls:
             by_id = any(

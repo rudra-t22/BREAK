@@ -43,6 +43,10 @@ _PIECE = re.compile(
 )
 _WORD_BEFORE = re.compile(r"[\w$.?!]+\Z")
 _IMPORT = re.compile(r"^import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,300})", re.M)
+_ASSIGN = re.compile(
+    r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}=]|\{[^{}=]{0,200}\}){0,500}\}|\[[^\[\]=]{0,200}\])"
+    r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*"
+)
 _ENDINGS = ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
 
 
@@ -196,3 +200,15 @@ def find_declaration(repo: Repo, path: str, name: str) -> tuple[str, Piece] | No
         if piece.default if original == "default" else piece.name == original:
             return file, piece
     return None
+
+
+def bound_names(target: str) -> list[str]:
+    """The names that `a`, `{ a, b: { c }, ...rest }` or `[a, b]` creates."""
+    parts = (part.split("=")[0].split(":")[-1] for part in target.split(","))
+    names = (part.strip(" .{}[]\r\n\t") for part in parts)
+    return [name for name in names if name]
+
+
+def assignments(source: Source, start: int, end: int) -> list[tuple[str, int]]:
+    """(what is on the left, where the right side starts) for each const, let and var."""
+    return [(m[1], m.end()) for m in _ASSIGN.finditer(source.code, start, end)]

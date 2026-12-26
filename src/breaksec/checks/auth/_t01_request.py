@@ -1,4 +1,4 @@
-"""Which values in a function come from the visitor's request? Used by threats 2 and 8.
+"""Which values in a function come from the visitor's request? Used by threats 1, 2 and 8.
 
 Follows simple steps only: `const { id } = await params`, `const body = await req.json()`,
 `const orderId = Number(body.orderId)`. A value that went through any other call is not
@@ -10,8 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from breaksec.checks.auth._t01_access import assignments, bound_names
-from breaksec.checks.auth._t01_code import Piece, Source
+from breaksec.checks.auth._t01_code import Source, assignments, bound_names
 
 # Names that Next.js apps use for request data.
 _ALWAYS = {"params", "searchParams", "formData"}
@@ -43,30 +42,34 @@ class Request:
     """
 
     def __init__(
-        self, source: Source, piece: Piece, keeps_input: Callable[[str], bool] = lambda _: True
+        self,
+        source: Source,
+        start: int,
+        end: int,
+        keeps_input: Callable[[str], bool] = lambda _: True,
     ) -> None:
         self.source = source
         self.names = set(_ALWAYS)
         self._keeps_input = keeps_input
-        self._add_parameters(piece)
-        for target, at in assignments(source, piece.start, piece.end):
+        self._add_parameters(start, end)
+        for target, at in assignments(source, start, end):
             if self.has(at):
                 self.names.update(bound_names(target))
             else:  # the same name can be used again, for something harmless
                 self.names.difference_update(set(bound_names(target)) - _ALWAYS)
 
-    def _add_parameters(self, piece: Piece) -> None:
+    def _add_parameters(self, start: int, end: int) -> None:
         code = self.source.code
-        start = _PARAMETERS.search(code, piece.start, piece.end)
-        if start:
-            opener = start.end() - 1
+        first = _PARAMETERS.search(code, start, end)
+        if first:
+            opener = first.end() - 1
             parameters = code[opener : self.source.pairs.get(opener, opener) + 1]
             for match in _PARAMS_PATTERN.finditer(parameters):
                 self.names.update(bound_names(match[1]))
             # Anyone can call a server action with any arguments.
-            if self.source.is_server_actions and piece.exported:
+            if self.source.is_server_actions and code.startswith("export", start):
                 self.names.update(_PARAMETER.findall(parameters))
-        for match in _INLINE_ACTION.finditer(code, piece.start, piece.end):
+        for match in _INLINE_ACTION.finditer(code, start, end):
             self.names.update(_PARAMETER.findall(match[1] + ")"))
 
     def has(self, position: int) -> bool:

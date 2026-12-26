@@ -10,7 +10,14 @@ from __future__ import annotations
 import re
 from enum import IntEnum
 
-from breaksec.checks.auth._t01_code import Source, find_declaration, parse
+from breaksec.checks.auth._t01_code import (
+    Source,
+    assignments,
+    bound_names,
+    find_declaration,
+    parse,
+)
+from breaksec.checks.auth._t01_request import Request
 from breaksec.models import Repo
 
 
@@ -67,28 +74,12 @@ _UNKNOWN_GUARD = re.compile(
 _IF = re.compile(r"\bif\s?(?=\()")
 _CALL = re.compile(r"\b([A-Za-z_]\w{0,80})\s?(?=\()|<([A-Z]\w{0,80})")
 _NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w{0,80}")
-_ASSIGN = re.compile(
-    r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}=]|\{[^{}=]{0,200}\}){0,500}\}|\[[^\[\]=]{0,200}\])"
-    r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*"
-)
 # A helper such as isAllowed() may only answer yes or no: `return user?.role === "admin"`.
 _RETURNS_ROLE = re.compile(r"\breturn\s[^;(){}\n]{0,200}(?:[rR]ole|[aA]dmin)[^;(){}\n]{0,50}[!=]==")
 # <Panel /> or <Denied />: `return isAdmin ? ...`
 _CHOOSES = re.compile(
     r"\breturn\s*\(?\s*(?:[^;{}<\n?]|\?\.){0,100}(?:\.role|\b[iI]s_?[aA]dmin)\b[^;{}<]{0,60}\?"
 )
-
-
-def bound_names(target: str) -> list[str]:
-    """The names that `a`, `{ a, b: { c }, ...rest }` or `[a, b]` creates."""
-    parts = (part.split("=")[0].split(":")[-1] for part in target.split(","))
-    names = (part.strip(" .{}[]\r\n\t") for part in parts)
-    return [name for name in names if name]
-
-
-def assignments(source: Source, start: int, end: int) -> list[tuple[str, int]]:
-    """(what is on the left, where the right side starts) for each const, let and var."""
-    return [(m[1], m.end()) for m in _ASSIGN.finditer(source.code, start, end)]
 
 
 class Access:
@@ -121,13 +112,16 @@ class Access:
             Level.SIGNED_IN if _SIGN_IN_GUARD.search(text) else Level.NONE,
             Level.ADMIN if _ADMIN_WRAPPER.search(text) else Level.NONE,
         )
+        request = Request(source, start, end)
         for match in _IF.finditer(source.bare, start, end):
             if found is Level.ADMIN:
                 break
-            found = max(found, self._condition(source, match.end(), values))
+            found = max(found, self._condition(source, match.end(), values, request))
         return found
 
-    def _condition(self, source: Source, opener: int, values: dict[str, str]) -> Level:
+    def _condition(
+        self, source: Source, opener: int, values: dict[str, str], request: Request
+    ) -> Level:
         """Judge one `if (...)`."""
         closer = source.pairs.get(opener)
         if closer is None:
@@ -139,6 +133,9 @@ class Access:
         after = after or source.code[body : source.statement_end(body, 500)]
         if not _REFUSES.search(after) or _BAD_INPUT.search(after):
             return Level.NONE
+        about = set(_NAME.findall(source.bare[opener:closer][:1000]))
+        if about and about <= request.names | {"typeof", "undefined", "null"}:
+            return Level.NONE  # `if (!["admin", "user"].includes(role))` is about the input
         condition = _PATHS.sub(" ", source.code[opener:closer][:1000])
         if _ADMIN_WORD.search(condition):
             return Level.ADMIN

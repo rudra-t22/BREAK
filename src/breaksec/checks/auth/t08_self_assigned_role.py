@@ -9,10 +9,18 @@ from __future__ import annotations
 
 import re
 
-from breaksec.checks.auth._t01_access import Access, Level, assignments, bound_names
-from breaksec.checks.auth._t01_code import Piece, Source, find_declaration, is_code, parse
+from breaksec.checks.auth._t01_access import Access, Level
+from breaksec.checks.auth._t01_code import (
+    Piece,
+    Source,
+    assignments,
+    bound_names,
+    find_declaration,
+    is_code,
+    parse,
+)
+from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import entries, queries
-from breaksec.checks.auth._t02_request import Request
 from breaksec.checks.auth.t01_admin import is_admin_path
 from breaksec.models import Finding, Label, Repo
 
@@ -71,7 +79,7 @@ class _Checker:
             return
         if self.access.level(self.path, piece.start, piece.end) is Level.ADMIN:
             return
-        request = Request(source, piece, self.lets_role_through)
+        request = Request(source, piece.start, piece.end, self.lets_role_through)
         values = assignments(source, piece.start, piece.end)
         if source.is_client:  # there, a form's fields are kept in React state
             for target, at in values:
