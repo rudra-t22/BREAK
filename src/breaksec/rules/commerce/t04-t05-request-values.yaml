@@ -1,8 +1,10 @@
-# Threat 4: the browser decides the price. The rule follows values inside one function, from
-# the request (sources) to the charge or the saved order (sinks). It uses two labels:
-#   CLIENT = came from the request; PRICE = came from the request AND is named like a price.
-# Only PRICE is reported, because `total = product.price * quantity` is normal: the quantity
-# comes from the client, but the price doesn't.
+# Threats 4 and 5: a price or quantity from the request that the server believes. The rules
+# follow values inside one function, from the request (sources) to the price calculation, the
+# charge or the saved order (sinks). They share one file because they share those lists.
+#
+# Threat 4 uses two labels: CLIENT = came from the request; PRICE = came from the request AND
+# is named like a price. Only PRICE is reported, because `total = product.price * quantity` is
+# normal: the quantity comes from the client, but the price doesn't.
 rules:
   - id: breaksec.t04.client-price
     mode: taint
@@ -163,7 +165,7 @@ rules:
           - pattern-inside: $STRIPE.$API.$METHOD(...)
           - metavariable-regex: { metavariable: $API, regex: ^(.*\.)?(paymentIntents|charges|sessions|orders|payments)$ }
           - metavariable-regex: { metavariable: $METHOD, regex: ^(create|update)$ }
-          - pattern-not-inside: "({..., metadata: {...}, ...})"
+          - pattern-not-inside: "metadata: {...}" # only a note for the shop
           - *checked
           - *donation
           - focus-metavariable: $VALUE
@@ -186,6 +188,9 @@ rules:
                   metavariable: $TABLE
                   regex: (?i)^\w*(order|purchase|payment|booking|reservation|sale|checkout)(_?(item|line)s?)?s?$
           - *checked
+          - pattern-not-inside: | # the next rule reports that
+              "use client";
+              ...
           - focus-metavariable: $VALUE
 
   - id: breaksec.t04.price-saved-by-browser
