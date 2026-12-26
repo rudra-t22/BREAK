@@ -33,6 +33,7 @@ _ROLE = re.compile(
     r"(?i)^(?:(?:user|account|member)_?)?(?:roles?|role_?id|permissions?|access_?level)$"
     r"|^(?:is_?)?(?:super_?)?(?:admin|superuser|staff|moderator)$"
 )
+_WORD = re.compile(r"\s*(\w{0,80})")
 _SPREAD = re.compile(r"\.\.\.\s*")
 _SIGN_UP = re.compile(r"\.auth\s*\.\s*(?:admin\s*\.\s*)?(?:signUp|updateUser|createUser)\s*(?=\()")
 _METADATA = re.compile(r"\b(?:data|user_metadata|app_metadata)\s*:\s*(?=\{)")
@@ -98,12 +99,17 @@ class _Checker:
             if "..." in target and any(map(_ROLE.match, re.findall(r"\w+", target)))
             for name in bound_names(target)[-1:]
         }
+        # `const updates = { role }; ...update(updates)`
+        objects = {n: at for t, at in values if code[at : at + 1] == "{" for n in bound_names(t)}
         for query in users:
             for at in query.stored:
-                self.check_stored(at, request, checked, without_role)
+                name = _WORD.match(code, at)
+                self.check_stored(objects.get(name[1], at), request, checked, without_role)
         constants = {n for t, at in values if _CONSTANT.match(code, at) for n in bound_names(t)}
         for match in sign_ups:
-            self.check_sign_up(match.end(), constants | checked)
+            name = _WORD.match(code, match.end() + 1)
+            opener = objects.get(name[1], match.end())
+            self.check_sign_up(opener, constants | checked, request)
 
     def check_stored(
         self, at: int, request: Request, checked: set[str], without_role: set[str]
@@ -138,7 +144,7 @@ class _Checker:
             if request.has(spread.end()):
                 self.report(spread.start(), WHOLE, whole)
 
-    def check_sign_up(self, opener: int, harmless: set[str]) -> None:
+    def check_sign_up(self, opener: int, harmless: set[str], request: Request) -> None:
         source, code = self.source, self.source.code
         for block in _METADATA.finditer(code, opener, source.pairs.get(opener, opener)):
             for name, start, value in entries(
@@ -147,7 +153,8 @@ class _Checker:
                 if not _ROLE.match(name) or _CONSTANT.match(code, value):
                     continue
                 last = re.findall(r"\w+", code[value : value + 100].split(",")[0].split("\n")[0])
-                if _PLAIN_VALUE.match(code, value) and not harmless.intersection(last):
+                plain = _PLAIN_VALUE.match(code, value) or request.has(value)
+                if plain and not harmless.intersection(last):
                     message = (
                         "The sign-up form decides this role. A visitor can change the form's "
                         "values, and also their own user_metadata later, so they can choose any "

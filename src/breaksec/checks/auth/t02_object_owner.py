@@ -40,8 +40,10 @@ _HELPER = re.compile(
 )
 # order.userId !== user.id
 _COMPARISON = re.compile(r"(?<![\w.?!$])([\w.?!$]{1,100})\s*[!=]==?\s*([A-Za-z_$][\w.?!$]{0,100})")
+_ROOT = re.compile(r"\w*")
 _VISITOR = re.compile(r"(?i)user|session|auth|\bme\b|profile|viewer|account|member|customer")
 _SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
+_CLIENT = re.compile(r"[\s(]*(?:await\s+)?(\w{1,80})")
 _POLICY = re.compile(r"(?is)\bcreate\s+policy\b.{0,300}?\son\s+(?:\"?public\"?\.)?\"?(\w+)")
 
 
@@ -55,11 +57,12 @@ def _tied_to_visitor(source: Source, piece: Piece, request: Request, calls: list
                 return True
     for match in _COMPARISON.finditer(source.code, piece.start, piece.end):
         sides = [match[1], match[2]]
-        if any(re.split(r"\W", side)[0] in request.names for side in sides):
-            continue
-        fields = [side.rsplit(".", 1)[-1] for side in sides if "." in side]
-        if any(map(_OWNER.match, fields)) and any(map(_VISITOR.search, sides)):
-            return True
+        ours = [side for side in sides if _ROOT.match(side)[0] not in request.names]
+        if len(ours) == 1 and _VISITOR.search(_ROOT.match(ours[0])[0]):
+            return True  # params.id !== session.user.id
+        fields = [side.rsplit(".", 1)[-1] for side in ours if "." in side]
+        if len(ours) == 2 and any(map(_OWNER.match, fields)) and any(map(_VISITOR.search, ours)):
+            return True  # order.userId !== user.id
     return False
 
 
@@ -75,14 +78,14 @@ def _tables_with_policies(repo: Repo) -> set[str]:
     return tables
 
 
-def _skips_rls(repo: Repo, path: str, source: Source, query: Query) -> bool:
-    """Is this Supabase's secret key, which ignores row-level security?"""
-    receiver = re.match(r"[\s(]*(?:await\s+)?(\w+)", source.code[query.start : query.start + 200])
-    if _SKIPS_RLS.search(source.code):
-        return True
-    origin = source.imports.get(receiver[1]) if receiver else None
-    file = imported_file(repo, path, origin[1]) if origin else None
-    return bool(file and _SKIPS_RLS.search(parse(repo.files[file]).code))
+def _secret_clients(repo: Repo, path: str, source: Source) -> set[str]:
+    """Imported names from files that use Supabase's secret key, which ignores RLS."""
+    names = set()
+    for name, (_, origin) in source.imports.items():
+        file = imported_file(repo, path, origin)
+        if file and _SKIPS_RLS.search(parse(repo.files[file]).code):
+            names.add(name)
+    return names
 
 
 def _finding(path: str, line: int, writes: bool, supabase: bool, skips_rls: bool) -> Finding:
@@ -117,6 +120,7 @@ def _finding(path: str, line: int, writes: bool, supabase: bool, skips_rls: bool
 def _check_file(access: Access, path: str, protected: set[str]) -> list[Finding]:
     repo = access.repo
     source = parse(repo.files[path])
+    secret_here = bool(_SKIPS_RLS.search(source.code))
     findings = []
     for piece in source.pieces if not source.is_client else ():
         calls = queries(source, piece.start, piece.end)
@@ -125,19 +129,24 @@ def _check_file(access: Access, path: str, protected: set[str]) -> list[Finding]
         request = Request(source, piece.start, piece.end)
         risky = []
         for query in calls:
-            by_id = any(
-                _ID.search(column) and not _NOT_AN_ID.search(column) and request.has(value)
+            ids = [
+                request.has(value)
                 for column, value in query.filters
-            )
+                if _ID.search(column) and not _NOT_AN_ID.search(column)
+            ]
+            # { id: itemId, cartId: cart.id } only finds items in the visitor's own cart.
+            by_id = bool(ids) and all(ids)
             if by_id and (query.writes or not _PUBLIC.search(query.table)):
                 risky.append(query)
         if not risky or _tied_to_visitor(source, piece, request, calls):
             continue
         if access.level(path, piece.start, piece.end) is Level.ADMIN:
             continue
+        secret_clients = _secret_clients(repo, path, source)
         for query in risky:
             supabase = ".from(" in source.code[query.start : query.start + 300]
-            skips_rls = supabase and _skips_rls(repo, path, source, query)
+            client = _CLIENT.match(source.code, query.start)
+            skips_rls = supabase and (secret_here or bool(client) and client[1] in secret_clients)
             if supabase and not skips_rls and query.table.lower() in protected:
                 continue  # the database itself checks the owner
             line = source.line(query.start)

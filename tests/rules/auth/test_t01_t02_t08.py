@@ -1,0 +1,118 @@
+"""What the case folders can't show: messages, odd files, matchers and speed."""
+
+import time
+from pathlib import Path
+
+import pytest
+
+from breaksec.checks.auth import t01_admin, t02_object_owner, t08_self_assigned_role
+from breaksec.checks.auth._t01_middleware import matcher_covers
+from breaksec.checks.auth.t01_admin import address, is_admin_path
+from breaksec.models import Repo
+
+CHECKS = (t01_admin, t02_object_owner, t08_self_assigned_role)
+PAGE = "export default function AdminPage() {\n  return <h1>Admin</h1>;\n}\n"
+
+
+def scan(files):
+    return [f for module in CHECKS for f in module.check(Repo(Path(), files))]
+
+
+def lines(text, path="app/api/a/route.ts"):
+    return [(f.rule_id.split(".")[1], f.line) for f in scan({path: text})]
+
+
+@pytest.mark.parametrize(
+    "path, admin",
+    [
+        ("app/admin/page.tsx", True),
+        ("src/app/[locale]/(admin)/users/page.tsx", True),
+        ("apps/web/app/api/super-admin/route.ts", True),
+        ("actions/admin.ts", True),
+        ("app/administration/page.tsx", False),
+        ("app/admin/login/page.tsx", False),
+        ("admin/app/page.tsx", False),  # the name of the project
+    ],
+)
+def test_admin_paths(path, admin):
+    assert is_admin_path(path) == admin
+
+
+def test_address():
+    assert address("(shop)/admin/users/[id]/page.tsx") == "/admin/users/[id]"
+    assert address("admin/index.tsx") == "/admin"
+    assert address("api/admin/export.ts") == "/api/admin/export"
+
+
+@pytest.mark.parametrize(
+    "matcher, url, covers",
+    [
+        ("/admin/:path*", "/admin", True),
+        ("/admin/:path*", "/admin/users/5", True),
+        ("/admin/:path*", "/administrators", False),
+        ("/admin/:path*", "/api/admin", False),
+        ("/admin", "/admin/users", False),
+        ("/admin(.*)", "/admin/users", True),
+        ("/admin/(.*)", "/admin", False),
+        ("/((?!api|_next/static|.*\\\\.png$).*)", "/admin", True),
+        ("/((?!api|_next/static|.*\\\\.png$).*)", "/api/admin", False),
+        ("/(admin|staff)/:path*", "/admin", None),
+    ],
+)
+def test_matchers(matcher, url, covers):
+    assert matcher_covers(matcher, url) is covers
+
+
+def test_an_unclear_matcher_is_reported():
+    middleware = (
+        "export async function middleware(request) {\n"
+        '  if ((await getToken({ req: request }))?.role !== "admin") return new Response("No");\n'
+        "}\n"
+        'export const config = { matcher: ["/(admin|staff)/:path*"] };\n'
+    )
+    [finding] = scan({"middleware.ts": middleware, "app/admin/page.tsx": PAGE})
+    assert "could not work out" in finding.message
+
+
+def test_comments_and_odd_characters_hide_nothing():
+    assert lines("// await requireAdmin();\n" + PAGE, "app/admin/page.tsx") == [("t01", 2)]
+    assert lines("\ufeff// a\r\n" + PAGE, "app/admin/page.tsx") == [("t01", 2)]
+    # "/*" in a page's text does not start a comment.
+    page = PAGE.replace("Admin<", "Open app/* or don't<")
+    assert lines("const a = <p>/*</p>;\n" + page, "app/admin/page.tsx") == [("t01", 2)]
+
+
+def test_a_helper_that_calls_itself():
+    text = "function a() {\n  return b();\n}\nfunction b() {\n  return a();\n}\n"
+    page = "export default function Page() {\n  a();\n  return <p />;\n}\n"
+    assert lines(text + page, "app/admin/page.tsx") == [("t01", 7)]
+
+
+def test_message_names_the_key_that_skips_rls():
+    route = (
+        "export async function GET(req, { params }) {\n"
+        '  return Response.json(await db().from("orders").select().eq("id", params.id));\n'
+        "}\n"
+    )
+    [finding] = scan({"app/api/a/route.ts": route})
+    assert "may already prevent" in finding.message
+    [finding] = scan({"app/api/a/route.ts": route + "const key = process.env.SERVICE_ROLE_KEY;\n"})
+    assert "ignores row-level security" in finding.message
+
+
+HOSTILE = [
+    *("(", "{", "/*", "`", "\\'", "(/[", "if (", "const {", "const {a:{", "import {", "a.", "f("),
+    *('.from("x")', '.from("x").eq("id", id)', '.from("x").eq("id", ', "!process.env.A"),
+    *("db.a.update({where:{id},", "prisma.user.create({data:{...body,role:body.role,"),
+    *("\nexport default a(", "\nfunction a(", "a.userId === b.c ", '("use server"', "S.parse("),
+]
+
+
+@pytest.mark.parametrize("unit", HOSTILE)
+def test_hostile_files_are_quick(unit):
+    start = "export async function POST(req, { params }) {\n  const body = await req.json();\n"
+    text = start + unit * (199_000 // len(unit))
+    files = {"app/admin/route.ts": text, "app/x/route.ts": text, "middleware.ts": text}
+    began = time.perf_counter()
+    scan(files)
+    assert time.perf_counter() - began < 15  # about 4 seconds at most on a normal PC

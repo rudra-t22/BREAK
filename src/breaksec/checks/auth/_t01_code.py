@@ -44,7 +44,7 @@ _PIECE = re.compile(
 _WORD_BEFORE = re.compile(r"[\w$.?!]+\Z")
 _IMPORT = re.compile(r"^import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,300})", re.M)
 _ASSIGN = re.compile(
-    r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}=]|\{[^{}=]{0,200}\}){0,500}\}|\[[^\[\]=]{0,200}\])"
+    r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}]|\{[^{}]{0,200}\}){0,500}\}|\[[^\[\]]{0,200}\])"
     r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*"
 )
 _ENDINGS = ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
@@ -64,19 +64,21 @@ class Piece:
 class Source:
     """One code file. `code` has no comments; `bare` has no strings either.
 
-    Both are as long as the original text, so positions and line numbers stay the same.
+    Both are equally long and have the same line breaks, so a position means the same in both.
     """
 
     def __init__(self, text: str) -> None:
+        text = text.removeprefix("\ufeff")  # an invisible mark that some editors add
         self.code = _TOKEN.sub(lambda m: _blank(m) if m["comment"] else m[0], text)
         self.bare = _TOKEN.sub(_blank, text)
         self.pairs = _pairs(self.bare)
         self._newlines = [m.start() for m in re.finditer("\n", text)]
         # A directive such as "use client" has to come before any code.
-        top = self.code.removeprefix("\ufeff").lstrip()[:200].replace("'", '"')
+        top = self.code.lstrip()[:200].replace("'", '"')
         self.is_client = top.startswith('"use client"')
         self.is_server_actions = top.startswith('"use server"')
         self.pieces = _pieces(self.bare)
+        self.by_name = {p.name: p for p in reversed(self.pieces) if p.name}
         self.imports = _imports(self.code)
 
     def line(self, position: int) -> int:
@@ -143,10 +145,11 @@ def _pairs(bare: str) -> dict[int, int]:
 
 def _pieces(bare: str) -> list[Piece]:
     found = list(_PIECE.finditer(bare))
-    ends = [m.start() for m in found[1:]] + [len(bare)]
-    return [
+    ends = [m.start() for m in found] + [len(bare)]
+    # Code before the first declaration, such as `module.exports = ...`, is a piece too.
+    return [Piece("", 0, ends[0], False, False)] + [
         Piece(m[3] or m[4] or "", m.start(), end, bool(m["export"]), bool(m["default"]))
-        for m, end in zip(found, ends, strict=True)
+        for m, end in zip(found, ends[1:], strict=True)
     ]
 
 
@@ -189,17 +192,18 @@ def imported_file(repo: Repo, path: str, source: str) -> str | None:
 def find_declaration(repo: Repo, path: str, name: str) -> tuple[str, Piece] | None:
     """Where a name used in this file is declared: in this file, or in one it imports."""
     source = parse(repo.files[path])
-    for piece in source.pieces:
-        if piece.name == name:
-            return path, piece
+    if name in source.by_name:
+        return path, source.by_name[name]
     if name not in source.imports:
         return None
     original, origin = source.imports[name]
     file = imported_file(repo, path, origin)
-    for piece in parse(repo.files[file]).pieces if file else ():
-        if piece.default if original == "default" else piece.name == original:
-            return file, piece
-    return None
+    if file is None:
+        return None
+    other = parse(repo.files[file])
+    default = next((p for p in other.pieces if p.default), None)
+    piece = default if original == "default" else other.by_name.get(original)
+    return (file, piece) if piece else None
 
 
 def bound_names(target: str) -> list[str]:

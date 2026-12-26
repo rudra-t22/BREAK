@@ -42,7 +42,8 @@ _ADMIN_WORD = re.compile(
 # `const ok = user.role === "admin"` or `const s = await getAdminSession()`
 _COMPARES = re.compile(r"[!=]==|\.includes\(|\bhas\(|\b(?!create)\w{0,30}Admin\w{0,30}\(")
 _SIGN_IN = re.compile(
-    r"\bauth\.getUser\s?\(|\bgetUser\(\s?\)|\b(?:getSession|getServerSession|currentUser|getCurrentUser|getToken|getClaims"
+    r"\bauth\.getUser\s?\(|\bgetUser\(\s?\)"
+    r"|\b(?:getSession|getServerSession|currentUser|getCurrentUser|getToken|getClaims"
     r"|getAuth|jwtVerify|verifyIdToken|validateRequest|validateSession|auth)\s?\("
     r"|\breq(?:uest)?\.auth\b|\bcookies\(\)|\.cookies\.get\("
 )
@@ -51,6 +52,9 @@ _REFUSES = re.compile(
     r"|\.(?:status|redirect)\("
 )
 _BAD_INPUT = re.compile(r"\b(?:400|405|409|415|422)\b")  # refuses a value, not a person
+# The answer itself can also show what the condition was about.
+_FORBIDDEN = re.compile(r"(?i)\b403\b|\bforbidden\b")
+_NOT_SIGNED_IN = re.compile(r"(?i)\b401\b|\bunauthori[sz]ed\b")
 
 # --- Calls that stop the visitor by themselves ---
 _ADMIN_GUARD = re.compile(
@@ -146,6 +150,10 @@ class Access:
                 return Level.ADMIN
             if _SIGN_IN.search(value):
                 level = Level.SIGNED_IN
+        if level is Level.NONE and _FORBIDDEN.search(after):
+            return Level.ADMIN
+        if _NOT_SIGNED_IN.search(after):
+            return Level.SIGNED_IN
         return level
 
     def _helpers(self, path: str, source: Source, start: int, end: int, depth: int) -> Level:
