@@ -122,4 +122,6 @@ def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Find
 def check(repo: Repo) -> list[Finding]:
     access, protected = Access(repo), _tables_with_policies(repo)
     paths = [path for path in repo.files if is_code(path) and not is_admin_path(path)]
+    # A webhook is called by another company's server, so there is no signed-in visitor.
+    paths = [path for path in paths if "webhook" not in path.lower()]
     return [finding for path in paths for finding in _check_file(access, path, protected)]

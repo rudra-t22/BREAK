@@ -88,6 +88,17 @@ def test_a_helper_that_calls_itself():
     assert lines(text + page, "app/admin/page.tsx") == [("t01", 7)]
 
 
+def test_a_webhook_has_no_signed_in_visitor():
+    route = (
+        "export async function POST(req) {\n"
+        "  const body = await req.json();\n"
+        "  await prisma.shipment.update({ where: { id: body.id }, data: { sent: true } });\n"
+        "}\n"
+    )
+    assert scan({"app/api/shipments/route.ts": route}) != []
+    assert scan({"app/api/webhooks/carrier/route.ts": route}) == []
+
+
 def test_message_names_the_key_that_skips_rls():
     route = (
         "export async function GET(req, { params }) {\n"
