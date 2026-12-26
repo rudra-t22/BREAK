@@ -1,0 +1,7 @@
+app/api/coupon/route.ts:10 t07
+app/api/promo/route.ts:10 t07
+app/api/gift/route.ts:10 t07
+app/api/reward/route.ts:10 t07
+app/api/bonus/route.ts:10 t07
+app/api/voucher/route.ts:8 t07
+app/api/drizzle-redeem/route.ts:6 t07

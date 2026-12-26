@@ -24,3 +24,13 @@ Two problems do not fit the case format either:
   stop `score.py` too.
 - The advice for an `insert` policy with `with check (true)` is to write `using (...)`.
   Postgres refuses that: an `insert` policy only accepts `with check (...)`.
+
+## Round of 2026-12-26: threats 1, 2, 4 to 8, 10 and 12
+
+`t01/`, `t02/`, `t04/` to `t08/`, `t10/` and `t12/`: `common-code/` holds ordinary code as AI
+tools write it; `t06/edge-function/` checks the advice for Supabase Edge Functions.
+
+Three pieces of advice do not show up in a score:
+- t05 tells yup and Joi users to add `.int()`, which only zod has (they use `.integer()`).
+- t06 names `constructEvent`, which throws in Deno and edge runtimes (`constructEventAsync`).
+- t10 recommends `needsApproval`, which only AI SDK 6 has; on 4 and 5 it silences the finding.
