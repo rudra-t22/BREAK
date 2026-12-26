@@ -38,3 +38,8 @@ export async function coach(question: string) {
   const user = await getUser();
   return generateText({ model, system: `About the user: ${user.bio}`, prompt: question }); // finding
 }
+
+export async function chain(req: Request) {
+  const { persona } = await req.json();
+  return ChatPromptTemplate.fromMessages([["system", `You are ${persona}.`]]); // finding
+}

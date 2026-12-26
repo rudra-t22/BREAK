@@ -36,3 +36,14 @@ export const tools = {
     execute: async ({ charge }) => stripe.refunds.create({ charge }), // finding
   }),
 };
+
+export async function runQuery() {
+  const { text } = await generateText({ model, prompt: "Write a filter." });
+  await db.execute(sql`select * from orders where ${sql.raw(text)}`); // finding
+}
+
+export const approved = tool({
+  description: "Refund a payment",
+  needsApproval: true,
+  execute: async ({ id }) => stripe.refunds.create({ payment_intent: id }), // finding
+});

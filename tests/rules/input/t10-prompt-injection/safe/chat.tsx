@@ -41,10 +41,16 @@ export const tools = {
     inputSchema: z.object({ city: z.string() }),
     execute: async ({ city }) => getWeather(city),
   }),
-  deleteOrder: tool({
-    description: "Delete an order",
-    inputSchema: z.object({ id: z.string() }),
-    needsApproval: true,
-    execute: async ({ id }) => prisma.order.delete({ where: { id } }),
-  }),
 };
+
+export async function save(req: Request) {
+  const { text } = await generateText({ model, prompt: "Summarize." });
+  await db.execute(sql`insert into summaries (body) values (${text})`);
+  const insert = sql`insert into drafts (body) values (${text})`;
+  await db.execute(insert);
+}
+
+export async function write(req: Request) {
+  const { mood } = z.object({ mood: z.enum(["calm", "lively"]) }).parse(await req.json());
+  return streamText({ model, system: `Write in a ${mood} mood.`, prompt: "Hi" });
+}

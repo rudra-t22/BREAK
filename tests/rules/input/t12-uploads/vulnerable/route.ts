@@ -46,3 +46,26 @@ export async function saveDrawing(request: Request) {
   const { image } = await request.json();
   await writeFile("drawing.png", Buffer.from(image, "base64")); // unchecked
 }
+
+export async function saveByType(request: Request) {
+  const file = (await request.formData()).get("file") as File;
+  if (file.size > 5_000_000) return;
+  await put(`f.${file.type.split("/")[1]}`, file); // no type check
+}
+
+export async function replaceContract(file: File) {
+  await supabase.storage.from("docs").update("contract.pdf", file); // unchecked
+}
+
+export async function sendToCloudinary(file: File) {
+  cloudinary.uploader.upload_stream({}, done).end(Buffer.from(await file.arrayBuffer())); // unchecked
+}
+
+export function Dropzone() {
+  const onDrop = async (acceptedFiles: File[]) => {
+    for (const file of acceptedFiles) await supabase.storage.from("u").upload("g", file); // unchecked
+  };
+  const more = async (dropped: File[]) => {
+    for (const file of dropped) await supabase.storage.from("u").upload("h", file); // unchecked
+  };
+}

@@ -47,3 +47,34 @@ export async function saveInvoice(invoice: Invoice) {
 }
 
 export const upload = multer({ storage, limits: { fileSize: 1_000_000 }, fileFilter: onlyImages });
+
+export async function saveMessage(request: Request) {
+  const form = await request.formData();
+  const message = String(form.get("message")).slice(0, 2000);
+  await writeFile(`messages/${crypto.randomUUID()}.json`, JSON.stringify({ message }));
+}
+
+const Attachment = z.object({
+  file: z
+    .instanceof(Blob)
+    .refine((file) => file.size <= 5_000_000)
+    .refine((file) => ["image/png"].includes(file.type)),
+});
+
+export async function saveAttachment(request: Request) {
+  const file = (await request.formData()).get("file") as Blob;
+  if (!Attachment.safeParse({ file }).success) return;
+  await put(crypto.randomUUID(), await file.arrayBuffer());
+}
+
+export async function saveCopiedType(file: File) {
+  const type = file.type;
+  if (file.size > 5_000_000 || !["image/png"].includes(type)) return;
+  await put(crypto.randomUUID(), file);
+}
+
+export async function drawPicture(request: Request) {
+  const { prompt } = await request.json();
+  const result = await openai.images.generate({ model: "gpt-image-1", prompt });
+  await put(`${crypto.randomUUID()}.png`, Buffer.from(result.data[0].b64_json, "base64"));
+}
