@@ -3,6 +3,8 @@
 # These rules follow the uploaded file through the code (Semgrep calls this "taint mode")
 # and put labels on it:
 #   FILE      it came from a user
+#   FORM      it was read from a form, so it may be plain text and not a file
+#   REAL      the code uses it like a file
 #   SIZED     something compared its size with a limit
 #   TYPED     something looked at the type that the browser claims, or at the content
 #   CONTENT   something looked at the content itself
@@ -20,6 +22,7 @@ rules:
     message: >-
       This stores a user's file with no type check and no size limit. Users can upload web
       pages or programs, and files big enough to fill the storage or crash the server.
+      (Dropzone's accept and maxSize only run in the browser. BREAK can't see bucket limits.)
     metadata:
       label: detect-only
       cwe: &cwe-type "CWE-434: Unrestricted Upload of File with Dangerous Type"
@@ -33,6 +36,9 @@ rules:
         formidable, maxFileSize and filter. You can ignore this if the storage bucket has
         its own size limit and list of types, or if the code that calls this checks both.
     mode: taint
+    # A picture that an AI made is not an upload, although the user's prompt led to it.
+    pattern-sanitizers: &not-uploads
+      - pattern: $CLIENT.images.generate(...)
     pattern-sources: &labels
       - label: FILE
         pattern-either:
@@ -50,7 +56,11 @@ rules:
                   - pattern-inside: "(..., $PARAM: FormData, ...) => { ... }"
                   - pattern-inside: "function $FUNCTION(..., $PARAM: File, ...) { ... }"
                   - pattern-inside: "function $FUNCTION(..., $PARAM: FormData, ...) { ... }"
+                  # react-dropzone hands over a list of files.
+                  - pattern-inside: "(..., $PARAM: File[], ...) => { ... }"
+                  - pattern-inside: "function $FUNCTION(..., $PARAM: File[], ...) { ... }"
               - focus-metavariable: $PARAM
+          - pattern: acceptedFiles
           # Files chosen or dropped in the browser, also when React state keeps them.
           - pattern: $EVENT.target.files
           - pattern: $EVENT.currentTarget.files
@@ -69,6 +79,30 @@ rules:
               - pattern: formidable(...)
               - pattern: new IncomingForm(...)
               - pattern: new $LIBRARY.IncomingForm(...)
+      # A form also holds text fields. Writing to disk counts only for a real file.
+      - label: FORM
+        pattern-either:
+          - pattern: $REQUEST.formData()
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: "(..., $PARAM: FormData, ...) => { ... }"
+                  - pattern-inside: "function $FUNCTION(..., $PARAM: FormData, ...) { ... }"
+              - focus-metavariable: $PARAM
+      - label: REAL
+        requires: FORM
+        by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $FILE.arrayBuffer()
+              - pattern: $FILE.stream()
+              - pattern: $FILE as File
+              - pattern: $FILE as Blob
+              - pattern: $FILE instanceof File
+              - pattern: $FILE instanceof Blob
+              - pattern: $FILE.name
+              - pattern: $FILE.type
+              - pattern: $FILE.size
+          - focus-metavariable: $FILE
       # A file sent as text inside JSON.
       - label: JSON
         patterns:
@@ -100,6 +134,8 @@ rules:
               - pattern: $CHECK(..., $FILE, ...)
               - pattern: $CHECK.parse($FILE)
               - pattern: $CHECK.safeParse($FILE)
+              - pattern: "$CHECK.parse({..., $FILE, ...})"
+              - pattern: "$CHECK.safeParse({..., $FILE, ...})"
           - pattern-either:
               - patterns:
                   - &function-here
@@ -125,14 +161,30 @@ rules:
           - pattern: "new IncomingForm({..., maxFileSize: $MAX, ...})"
           - pattern: "new $LIBRARY.IncomingForm({..., maxFileSize: $MAX, ...})"
 
+      # Only a comparison or a list of allowed types is a check. Cutting the type apart or
+      # passing it on is not.
       - label: TYPED
         requires: FILE
         by-side-effect: true
         patterns:
-          - pattern: $FILE.type
-          # Passing the type on, as in { contentType: file.type }, is not a check.
-          - pattern-not-inside: "({..., $KEY: $FILE.type, ...})"
-          - pattern-not-inside: console.$LOG(...)
+          - pattern-either:
+              - pattern: $FILE.type === $ALLOWED
+              - pattern: $FILE.type !== $ALLOWED
+              - pattern: $FILE.type == $ALLOWED
+              - pattern: $FILE.type != $ALLOWED
+              - pattern: $LIST.includes($FILE.type)
+              - pattern: $LIST.indexOf($FILE.type)
+              - pattern: $LIST.has($FILE.type)
+              - pattern: $LIST[$FILE.type]
+              - pattern: $FILE.type in $LIST
+              - pattern: $FILE.type.startsWith(...)
+              - pattern: $FILE.type.match(...)
+              - pattern: $EXPRESSION.test($FILE.type)
+              - pattern: "switch ($FILE.type) { }"
+              - pattern: |
+                  const $COPY = $FILE.type;
+                  ...
+                  if (<... $LIST.includes($COPY) ...>) $STOP
           - focus-metavariable: $FILE
       - label: TYPED
         requires: FILE
@@ -247,7 +299,9 @@ rules:
           - pattern: put(...)
           - pattern: $STORAGE.put(...)
           - pattern: new PutObjectCommand(...)
-      - requires: FILE and not SIZED and not TYPED and not ENDING and not ELSEWHERE
+          - pattern: $CLIENT.storage.from($BUCKET).update(...)
+          - pattern: $CLOUDINARY.uploader.upload_stream(...).end(...)
+      - requires: FILE and (REAL or not FORM) and not SIZED and not TYPED and not ENDING and not ELSEWHERE
         pattern-either: &disk
           - pattern: writeFile(...)
           - pattern: writeFileSync(...)
@@ -266,11 +320,12 @@ rules:
     metadata: { label: detect-only, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
     mode: taint
     pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
     pattern-propagators: *each-file
     pattern-sinks:
       - requires: FILE and SIZED and not TYPED and not ELSEWHERE
         pattern-either: *cloud
-      - requires: FILE and SIZED and not TYPED and not ENDING and not ELSEWHERE
+      - requires: FILE and (REAL or not FORM) and SIZED and not TYPED and not ENDING and not ELSEWHERE
         pattern-either: *disk
 
   - id: breaksec.t12.upload-no-size-limit
@@ -287,11 +342,12 @@ rules:
       guidance: *guidance
     mode: taint
     pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
     pattern-propagators: *each-file
     pattern-sinks:
       - requires: FILE and TYPED and not SIZED and not ELSEWHERE
         pattern-either: *cloud
-      - requires: FILE and (TYPED or ENDING) and not SIZED and not ELSEWHERE
+      - requires: FILE and (REAL or not FORM) and (TYPED or ENDING) and not SIZED and not ELSEWHERE
         pattern-either: *disk
 
   # The last four rules are about uploads that do have both checks.
@@ -306,6 +362,7 @@ rules:
     metadata: { label: detect-only, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
     mode: taint
     pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
     pattern-propagators: *each-file
     pattern-sinks:
       - requires: >-
@@ -331,6 +388,7 @@ rules:
     metadata: { label: detect-only, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
     mode: taint
     pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
     pattern-propagators: *each-file
     pattern-sinks:
       - requires: FILE and SIZED and SVG and not CONTENT and not ENDING and not NAME_PART and not ELSEWHERE
@@ -345,11 +403,12 @@ rules:
     metadata: { label: manual-check, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
     mode: taint
     pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
     pattern-propagators: *each-file
     pattern-sinks:
       - requires: FILE and ELSEWHERE and not (SIZED and TYPED)
         pattern-either: *cloud
-      - requires: FILE and ELSEWHERE and not (SIZED and TYPED)
+      - requires: FILE and (REAL or not FORM) and ELSEWHERE and not (SIZED and TYPED)
         pattern-either: *disk
 
   - id: breaksec.t12.upload-from-browser
@@ -368,6 +427,7 @@ rules:
         access policies. BREAK can't see the bucket's settings.
     mode: taint
     pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
     pattern-propagators: *each-file
     pattern-sinks:
       - requires: FILE and SIZED and TYPED and not ELSEWHERE

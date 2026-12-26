@@ -91,6 +91,13 @@ rules:
           - pattern-inside: |
               const $SCHEMA = z.object({..., $TEXT: z.enum(...), ...});
               ...
+      # The same, with the schema used where it is written.
+      - label: CHECKED
+        patterns:
+          - pattern: $TEXT
+          - pattern-inside: |
+              const {..., $TEXT, ...} = z.object({..., $TEXT: z.enum(...), ...}).parse(...);
+              ...
       # A prompt with a name was already reported where it got that name.
       - label: REPORTED
         by-side-effect: true
@@ -123,6 +130,8 @@ rules:
                   - pattern: "({..., model: $MODEL, instructions: $PROMPT, ...})"
                   - pattern: "({..., systemInstruction: $PROMPT, ...})"
                   - pattern: new SystemMessage($PROMPT)
+                  # LangChain also takes a pair: ["system", `...`].
+                  - pattern: '["system", $PROMPT]'
                   # The prompt gets a name first: const systemPrompt = `...`.
                   - patterns:
                       - pattern-either:
@@ -253,8 +262,17 @@ rules:
         There is no complete fix for prompt injection, so assume that the answer is hostile.
     mode: taint
     pattern-sources: *model-output
-    pattern-sanitizers: *checked-answer
+    # A value inside sql`...` is sent apart from the SQL text, so it is safe.
+    pattern-sanitizers:
+      - patterns:
+          - pattern: sql`...`
+          - pattern-not-regex: sql\.raw
     pattern-sinks:
+      # sql.raw puts text into the SQL as it is, also inside sql`...`.
+      - requires: ANSWER and not CHECKED
+        patterns:
+          - pattern: sql.raw($SQL)
+          - focus-metavariable: $SQL
       # Only the SQL text itself. Values passed next to it are safe.
       - requires: ANSWER and not CHECKED
         patterns:
@@ -321,20 +339,20 @@ rules:
     languages: [javascript, typescript]
     severity: WARNING
     message: >-
-      The AI can call this tool by itself, and it deletes something, sends something, moves
-      money or runs a command. Text hidden in a message or web page can make the AI do that.
+      The AI can call this tool, and it deletes something, sends something, moves money or
+      runs a command. Text hidden in a message or web page can make the AI do that. If it has
+      needsApproval, check your "ai" version: versions before 6 ignore that setting.
     metadata:
       label: manual-check
       cwe: *cwe
       owasp: *owasp
       guidance: >-
-        Ask the user to confirm before the action happens; the Vercel AI SDK has
-        needsApproval for this. Also check inside the tool that this user may do this to
+        Ask the user to confirm before the action happens; version 6 of the Vercel AI SDK
+        has needsApproval for this. Also check inside the tool that this user may do this to
         this object. There is no complete fix for prompt injection: give the AI only tools
         whose misuse you could live with.
     patterns:
       - pattern-inside: "tool({..., execute(...) { ... }, ...})"
-      - pattern-not-inside: "tool({..., needsApproval: $ASK, ...})"
       - pattern-either:
           - patterns:
               - pattern: $OBJECT.$ACT(...)

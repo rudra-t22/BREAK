@@ -19,3 +19,6 @@ model-output.tsx:21 t10
 model-output.tsx:21 t11
 model-output.tsx:29 t10
 model-output.tsx:36 t10
+model-output.tsx:42 t10
+model-output.tsx:48 t10
+system-prompt.ts:44 t10
