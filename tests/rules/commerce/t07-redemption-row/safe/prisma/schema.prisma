@@ -1,0 +1,4 @@
+model ReferralClaim {
+  id     String @id
+  userId String @unique
+}
