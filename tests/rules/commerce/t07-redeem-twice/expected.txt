@@ -1,3 +1,8 @@
 app/api/redeem/route.ts:16 t07
 app/api/redeem/route.ts:27 t07
 app/api/redeem/route.ts:8 t07
+app/api/claim/route.ts:6 t07
+app/api/claim/route.ts:7 t07
+app/api/claim/route.ts:8 t07
+app/api/claim/route.ts:9 t07
+app/api/claim/route.ts:13 t07

@@ -42,6 +42,8 @@ _CHECKS_SENDER = re.compile(
       | \b(?:timingSafeEqual|createHmac)\s{0,9}\(
       | (?<!jwt)\.verify\s{0,9}\(     # Svix: new Webhook(secret).verify(...)
       | \bevents\.retrieve\s{0,9}\(   # asks Stripe for the event itself
+      | \bwebhooks\.unmarshal\s{0,9}\(  # Paddle
+      | \bWebhooks\(\s{0,9}\{\s{0,99}webhookSecret\b  # Polar's Webhooks({ webhookSecret, ... })
       # A helper whose name says it: verifyStripeSignature(...), validateEvent(...)
       | \b\w{0,30}(?:verif|valid)\w{0,30}(?:signature|webhook|event|hmac|stripe)\w{0,30}\s{0,9}\(
       # A password that both sides know: header !== process.env.WEBHOOK_SECRET
@@ -57,7 +59,9 @@ _FORGED = "anyone can send a message here that says an order is paid, and get it
 _HOW = (
     "Check Stripe's signature before you use anything in the message: "
     "stripe.webhooks.constructEvent(await request.text(), signature, webhookSecret). It needs "
-    "the raw text, so don't call request.json() first. Other providers sign their messages too."
+    "the raw text, so don't call request.json() first. On Deno (Supabase functions) and edge "
+    "runtimes, use await stripe.webhooks.constructEventAsync(...). Other providers sign their "
+    "messages too."
 )
 
 
