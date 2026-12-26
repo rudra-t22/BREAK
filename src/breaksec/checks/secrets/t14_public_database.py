@@ -21,6 +21,7 @@ DISABLED = "breaksec.t14.rls-disabled"
 OPEN_POLICY = "breaksec.t14.public-write-policy"
 UNCLEAR = "breaksec.t14.rls-set-in-a-loop"
 NOT_CHECKED = "breaksec.t14.sql-not-checked"
+MAYBE_NOT_RUN = "breaksec.t14.rls-only-outside-migrations"
 
 # Far above any real project. Reading this much takes a few seconds.
 MAX_SQL_CHARS = 5_000_000
@@ -158,7 +159,18 @@ def _report(db: Database) -> Iterator[Finding]:
                 _ENABLE + _FILES_ONLY,
             )
         elif table.has_rls:
-            continue
+            if table.created and is_migration(table.created.path):
+                if table.rls_file and not is_migration(table.rls_file):
+                    yield _finding(
+                        MAYBE_NOT_RUN,
+                        table.created,
+                        "The migrations create this table without row-level security. Only "
+                        f"{table.rls_file} switches it on, and Supabase doesn't run that file "
+                        "by itself. If nobody ran it, anyone can read and change this table.",
+                        "Move that SQL into a new migration, so that it always runs. "
+                        + _FILES_ONLY,
+                        Label.MANUAL_CHECK,
+                    )
         elif table.loop:
             loops.add(table.loop)
         elif table.created:

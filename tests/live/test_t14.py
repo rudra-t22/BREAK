@@ -153,4 +153,5 @@ def test_a_stranger_can_read_everything_until_rls_is_on(database):
 def test_break_finds_it_without_a_database():
     found = {(f.rule_id, f.path) for f in scan(load_repo(DEMO)).findings}
     migration = "supabase/migrations/20261226000000_t14_notes.sql"
-    assert ("breaksec.t14.table-without-rls", migration) in found
+    # Not "table-without-rls", because fixed-by-hand.sql could have been run by hand.
+    assert ("breaksec.t14.rls-only-outside-migrations", migration) in found

@@ -49,6 +49,7 @@ class Policy:
 class Table:
     created: Place | None = None  # None if we only saw it being changed
     has_rls: bool = False
+    rls_file: str = ""  # the last file that switched RLS on
     disabled: Place | None = None
     loop: Place | None = None  # code that may have switched RLS on for this table
     blocked: set[str] = field(default_factory=set)  # visitor roles without any access
@@ -278,7 +279,7 @@ class Database:
             self.since_loop.append(table)
 
     def _enable(self, table: Table) -> None:
-        table.has_rls = True
+        table.has_rls, table.rls_file = True, self.path
         off = table.disabled
         if off and is_migration(self.path) and not is_migration(off.path):
             # A loose script such as debug.sql may have been run after this migration, so

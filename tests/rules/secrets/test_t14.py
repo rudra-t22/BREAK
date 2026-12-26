@@ -121,8 +121,9 @@ OPEN = "create policy p on a using (true);"
 @pytest.mark.parametrize(
     ("migration", "files", "expected"),
     [
-        # Policies or RLS that somebody runs by hand count, before or after.
-        (CREATE, {"policies.sql": ENABLE}, []),
+        # Nobody knows whether this file was run, so say so instead of staying silent.
+        (CREATE, {"policies.sql": ENABLE}, ["rls-only-outside-migrations 1"]),
+        (CREATE + ENABLE, {"policies.sql": ENABLE}, []),
         (CREATE + ENABLE, {"policies.sql": OPEN}, ["public-write-policy 1"]),
         # The migrations make the table, so an old or newer copy says nothing about it.
         (CREATE, {"schema.sql": CREATE + ENABLE}, ["table-without-rls 1"]),
