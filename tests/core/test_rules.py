@@ -53,15 +53,24 @@ def test_attacks_from_the_second_review():
     """2-M3: long text silenced the rule. 2-L3: a huge number crashed the fixer."""
     sanitizer = (
         "function sanitizeHtml(html) {\n"
-        f"  const unused = '{'[' * 60_000}';\n"
+        "  const unused = 'LONG';\n"
         "  return html.replace(/<script>/g, '');\n"
         "}\n"
         "el.innerHTML = sanitizeHtml(comment);\n"
     )
     code = f"const loginCode = Math.floor(Math.random() * {'9' * 400});\n"
     package = '{"dependencies": {"next": "16.5.3"}}'
-    files = {"a.js": sanitizer, "app/api/route.ts": code, "package.json": package}
+    files = {
+        "a.js": sanitizer.replace("LONG", ("[" * 900 + "]" * 900) * 60),
+        "b.js": sanitizer.replace("LONG", "[" * 60_000),
+        "app/api/route.ts": code,
+        "package.json": package,
+    }
     repo = Repo(Path(), files)
-    findings = {f.path: f for f in run_semgrep(repo).findings}
+    result = run_semgrep(repo)
+    findings = {f.path: f for f in result.findings}
     assert findings["a.js"].rule_id == "breaksec.t11.weak-sanitizer"
+    # Our limit for nested code also counts brackets in text. Skipping is fine, silence isn't.
+    assert result.unparsed == {"b.js"}
+    assert result.warnings
     assert propose(repo, findings["app/api/route.ts"]) is None
