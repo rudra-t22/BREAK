@@ -30,7 +30,7 @@ SKIP_DIRS = {".git", "node_modules", ".next", ".venv"}
 # skipped only if Git tracks other files but nothing in them.
 GENERATED_DIRS = {"dist", "build", "out", "coverage"}
 CODE_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
-TEXT_SUFFIXES = CODE_SUFFIXES | {".sql"}
+TEXT_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma"}
 
 # Unicode categories for control, formatting (invisible or reordering), broken and
 # line-separator characters. In a terminal they could disguise what we print.
