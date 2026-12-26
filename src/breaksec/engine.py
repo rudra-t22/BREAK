@@ -1,0 +1,74 @@
+"""Detect findings, propose fixes, and verify each fix before a person sees it."""
+
+from __future__ import annotations
+
+import pkgutil
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import replace
+from importlib import import_module
+from types import ModuleType
+
+from breaksec import checks, fixers
+from breaksec.models import Finding, Fix, Label, Repo, ScanResult
+from breaksec.semgrep_runner import parse_warnings, run_semgrep
+
+
+def _modules(package: ModuleType) -> Iterator[ModuleType]:
+    """Import every module below a package, so adding a file is enough to register it."""
+    for info in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+        if not info.ispkg:
+            yield import_module(info.name)
+
+
+def scan(repo: Repo) -> ScanResult:
+    """Run the Semgrep rules and the repo checks."""
+    return _add_checks(repo, run_semgrep(repo))
+
+
+def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
+    findings = list(code.code_findings)
+    for module in _modules(checks):
+        findings += module.check(repo)
+    findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
+    return ScanResult(findings, [*repo.warnings, *code.warnings], code.unparsed, code.code_findings)
+
+
+def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:
+    """Scan again after one file changed.
+
+    Semgrep's rules look at one file at a time, so only that file needs Semgrep. Checks
+    can look at the whole repo, so all of them run again.
+    """
+    changed = run_semgrep(replace(repo, files={path: repo.files[path]}))
+    kept = tuple(f for f in before.code_findings if f.path != path)
+    unparsed = (before.unparsed - {path}) | changed.unparsed
+    code = ScanResult([], parse_warnings(unparsed), unparsed, kept + changed.code_findings)
+    return _add_checks(repo, code)
+
+
+def propose(repo: Repo, finding: Finding) -> Fix | None:
+    """Ask the rule's fixer for a patch. None means no patch is known to be safe."""
+    if finding.label is not Label.AUTO_FIX:
+        return None
+    for module in _modules(fixers):
+        if finding.rule_id in module.RULES:
+            fix = module.fix(repo, finding)
+            return fix if fix and fix.new_text != repo.files.get(fix.path) else None
+    return None
+
+
+def verify(repo: Repo, before: ScanResult, finding: Finding, fix: Fix) -> tuple[ScanResult, str]:
+    """Re-scan with the fix applied in memory. An empty string means it may be offered."""
+    after = _rescan(repo.with_file(fix.path, fix.new_text), before, fix.path)
+    # Count per rule and file, because a fix can move other findings to new lines.
+    old = Counter((f.rule_id, f.path) for f in before.findings)
+    new = Counter((f.rule_id, f.path) for f in after.findings)
+    key = (finding.rule_id, finding.path)
+    if new[key] >= old[key]:
+        return after, "the finding is still there after the fix"
+    if any(new[k] > old[k] for k in new):
+        return after, "the fix causes a new finding"
+    if fix.path in after.unparsed:
+        return after, "the fixed file does not fully parse"
+    return after, ""

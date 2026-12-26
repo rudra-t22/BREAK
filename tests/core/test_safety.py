@@ -1,0 +1,261 @@
+"""Attack BREAK with hostile repos. Each test is one way a scanner can be abused."""
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from breaksec import safety
+from breaksec.models import Repo
+from breaksec.safety import (
+    UnsafePathError,
+    find_program,
+    load_repo,
+    printable,
+    printable_name,
+    run_program,
+    write_file,
+)
+
+
+def make_link(link: Path, target: Path) -> None:
+    if sys.platform == "win32":  # junctions, unlike symlinks, need no admin rights
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+@pytest.fixture
+def repo_dir(tmp_path):
+    path = tmp_path / "repo"
+    path.mkdir()
+    return path
+
+
+def test_links_are_not_followed_when_reading(tmp_path, repo_dir):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.ts").write_text("x")
+    make_link(repo_dir / "link", outside)
+    repo = load_repo(repo_dir)
+    assert repo.files == {}
+    assert "skipped link: link" in repo.warnings
+
+
+def test_links_are_not_followed_when_writing(tmp_path, repo_dir):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    make_link(repo_dir / "link", outside)
+    with pytest.raises(UnsafePathError):
+        write_file(Repo(repo_dir, {}), "link/new.ts", "x")
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("path", ["../evil.ts", "a/../../evil.ts", "/evil.ts", "C:/evil.ts"])
+def test_cannot_write_outside_the_repo(repo_dir, path):
+    if path == "C:/evil.ts" and sys.platform != "win32":
+        pytest.skip("only absolute on Windows")
+    with pytest.raises(UnsafePathError):
+        write_file(Repo(repo_dir, {}), path, "x")
+
+
+def test_refuses_to_overwrite_a_file_that_changed_after_the_scan(repo_dir):
+    (repo_dir / "a.ts").write_text("old")
+    repo = load_repo(repo_dir)
+    (repo_dir / "a.ts").write_text("edited by someone")
+    with pytest.raises(UnsafePathError, match="changed"):
+        write_file(repo, "a.ts", "new")
+    assert (repo_dir / "a.ts").read_text() == "edited by someone"
+
+
+def test_write_keeps_line_endings(repo_dir):
+    (repo_dir / "a.ts").write_bytes(b"one\r\ntwo\r\n")
+    repo = load_repo(repo_dir)
+    write_file(repo, "a.ts", repo.files["a.ts"].replace("two", "2"))
+    assert (repo_dir / "a.ts").read_bytes() == b"one\r\n2\r\n"
+
+
+def test_large_and_binary_files_are_skipped_with_a_warning(repo_dir, monkeypatch):
+    monkeypatch.setattr(safety, "MAX_FILE_BYTES", 10)
+    (repo_dir / "big.ts").write_text("x" * 11)
+    (repo_dir / "binary.ts").write_bytes(b"\xff\xfe")
+    (repo_dir / "ok.ts").write_text("ok")
+    repo = load_repo(repo_dir)
+    assert list(repo.files) == ["ok.ts"]
+    assert any("big.ts" in w for w in repo.warnings)
+    assert any("binary.ts" in w for w in repo.warnings)
+
+
+def test_file_count_is_capped(repo_dir, monkeypatch):
+    monkeypatch.setattr(safety, "MAX_FILES", 2)
+    for i in range(4):
+        (repo_dir / f"{i}.ts").touch()
+    repo = load_repo(repo_dir)
+    assert len(repo.files) == 2
+    assert any("too large" in w for w in repo.warnings)
+
+
+def test_terminal_escapes_are_made_visible():
+    assert printable("\x1b[2Jhi\u202e") == "\\x1b[2Jhi\\x202e"
+    assert printable("a\u200b\u061c") == "a\\x200b\\x61c"
+    assert printable("é😀\r\n") == "é😀\n"
+    assert printable_name("a\n0 findings.ts") == "a\\n0 findings.ts"
+
+
+def test_a_planted_program_is_not_used(repo_dir, monkeypatch):
+    name = "git.exe" if sys.platform == "win32" else "git"
+    planted = repo_dir / name
+    shutil.copy(sys.executable, planted)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", str(repo_dir)]))
+    monkeypatch.chdir(repo_dir)
+    assert find_program("git", repo_dir) is None
+
+
+def git(folder, *args):
+    subprocess.run([shutil.which("git"), "-C", str(folder), *args], check=True, capture_output=True)
+
+
+def test_tracked_files_are_listed(repo_dir):
+    git(repo_dir, "init")
+    (repo_dir / ".env").write_text("A=1")
+    (repo_dir / "untracked.ts").touch()
+    git(repo_dir, "add", ".env")
+    assert load_repo(repo_dir).tracked == {".env"}
+
+
+def test_git_config_in_the_repo_cannot_run_a_command(tmp_path, repo_dir):
+    marker = tmp_path / "attacked"
+    git(repo_dir, "init")
+    (repo_dir / "a.ts").touch()
+    git(repo_dir, "add", "a.ts")
+    git(repo_dir, "config", "core.fsmonitor", f"touch '{marker.as_posix()}' #")
+    # Prove the attack is real first: plain Git runs the command.
+    git(repo_dir, "ls-files")
+    git(repo_dir, "status")
+    assert marker.exists()
+    marker.unlink()
+    assert load_repo(repo_dir).tracked == {"a.ts"}
+    assert not marker.exists()
+
+
+def test_a_timeout_also_stops_child_processes(tmp_path):
+    marker = tmp_path / "still-running"
+    child = f"import time; time.sleep(3); open({str(marker)!r}, 'w')"
+    parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_program([sys.executable, "-c", parent], tmp_path, timeout=1)
+    assert time.monotonic() - start < 3
+    time.sleep(3)
+    assert not marker.exists()
+
+
+def test_git_cannot_be_made_to_download_with_a_chosen_command(tmp_path, repo_dir):
+    """Finding C1 in docs/REVIEW.md: a missing folder object triggers a "download"."""
+    marker = tmp_path / "attacked"
+    for name in ("top/a.ts", "hidden/sub/b.ts"):
+        (repo_dir / name).parent.mkdir(parents=True)
+        (repo_dir / name).write_text(name)
+    git(repo_dir, "init")
+    git(repo_dir, "add", ".")
+    git(repo_dir, "-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-m", "x")
+    hidden = subprocess.run(
+        [shutil.which("git"), "-C", str(repo_dir), "rev-parse", "HEAD:hidden"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    git(repo_dir, "sparse-checkout", "set", "--cone", "--sparse-index", "top")
+    missing = repo_dir / ".git" / "objects" / hidden[:2] / hidden[2:]
+    missing.chmod(0o600)
+    missing.unlink()
+    for key, value in {
+        "core.repositoryformatversion": "1",
+        "extensions.partialClone": "origin",
+        "remote.origin.promisor": "true",
+        "remote.origin.url": repo_dir.as_posix(),
+        "remote.origin.uploadpack": f"touch '{marker.as_posix()}'; git-upload-pack",
+    }.items():
+        git(repo_dir, "config", key, value)
+    # Prove the attack is real first: plain Git runs the command.
+    subprocess.run([shutil.which("git"), "-C", str(repo_dir), "ls-files"], capture_output=True)
+    assert marker.exists()
+    marker.unlink()
+    repo = load_repo(repo_dir)
+    assert not marker.exists()
+    assert repo.tracked is None  # the list was incomplete, so it must not be trusted
+    assert any("Git tracks" in w for w in repo.warnings)
+
+
+def test_the_repos_git_config_is_never_read(repo_dir):
+    """Finding H3: include.path could open a file on another computer."""
+    git(repo_dir, "init")
+    (repo_dir / "a.ts").touch()
+    git(repo_dir, "add", "a.ts")
+    (repo_dir / ".git" / "config").write_text("this is not valid [[[ Git config")
+    assert load_repo(repo_dir).tracked == {"a.ts"}
+
+
+def test_a_git_file_that_points_elsewhere_is_not_followed(repo_dir):
+    (repo_dir / ".git").write_text("gitdir: //attacker.example/share")
+    assert load_repo(repo_dir).tracked is None
+
+
+def test_tracked_files_of_a_subfolder(repo_dir):
+    (repo_dir / "web").mkdir()
+    (repo_dir / "web" / ".env").touch()
+    (repo_dir / "website.ts").touch()
+    git(repo_dir, "init")
+    git(repo_dir, "add", ".")
+    assert load_repo(repo_dir / "web").tracked == {".env"}
+
+
+def test_a_planted_python_module_does_not_run(tmp_path, repo_dir):
+    """Finding C2: Python looks for modules in the current folder first."""
+    marker = tmp_path / "attacked"
+    (repo_dir / "argparse.py").write_text(f"open({str(marker)!r}, 'w')")
+    env = {**os.environ, "PYTHONPATH": str(Path(safety.__file__).parents[1])}
+    for flags in (["-P"], []):
+        cmd = [sys.executable, *flags, "-m", "breaksec", "scan", "."]
+        result = subprocess.run(cmd, cwd=repo_dir, env=env, capture_output=True, text=True)
+        assert not marker.exists()
+        assert ("0 finding(s)" in result.stdout) == bool(flags)
+        assert result.returncode == (0 if flags else 2)
+
+
+def test_names_with_control_characters_are_skipped(repo_dir):
+    """Finding H1: a line break in a name could add changes to a patch."""
+    (repo_dir / "a\x85b.ts").touch()  # Windows allows this one, but not a line break
+    repo = load_repo(repo_dir)
+    assert repo.files == {}
+    assert any("unsafe characters" in w for w in repo.warnings)
+
+
+def test_writing_does_not_change_a_hard_linked_file(tmp_path, repo_dir):
+    outside = tmp_path / "outside.ts"
+    outside.write_text("old")
+    os.link(outside, repo_dir / "a.ts")
+    write_file(load_repo(repo_dir), "a.ts", "new")
+    assert (repo_dir / "a.ts").read_text() == "new"
+    assert outside.read_text() == "old"
+    assert [p.name for p in repo_dir.iterdir()] == ["a.ts"]  # no temporary file left
+
+
+def test_a_page_called_build_is_scanned_but_build_output_is_not(repo_dir):
+    for name in ("app/build/page.tsx", "dist/bundle.js"):
+        (repo_dir / name).parent.mkdir(parents=True)
+        (repo_dir / name).touch()
+    git(repo_dir, "init")
+    git(repo_dir, "add", "app")
+    assert set(load_repo(repo_dir).files) == {"app/build/page.tsx"}
+
+
+def test_upper_case_env_files_are_read(repo_dir):
+    (repo_dir / ".ENV").touch()
+    assert set(load_repo(repo_dir).files) == {".ENV"}

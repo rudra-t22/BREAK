@@ -1,0 +1,3 @@
+app/u/[username]/page.tsx:17 t11
+app/u/[username]/page.tsx:21 t11
+components/user-badge.tsx:5 t11

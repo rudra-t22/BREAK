@@ -1,0 +1,4 @@
+node_modules
+.next
+# local secrets, see .env.sample
+*.env

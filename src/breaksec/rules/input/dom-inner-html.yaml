@@ -1,0 +1,84 @@
+rules:
+  - id: breaksec.t11.dom-inner-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This value is written into the page as raw HTML. If a user can choose it, they can
+      run their own code in other visitors' browsers.
+    metadata:
+      label: auto-fix
+      cwe: "CWE-79: Cross-site Scripting"
+      owasp: "A05:2025 Injection"
+      guidance: >-
+        For plain text, use textContent instead of innerHTML. If it has to be HTML, clean
+        it first with a maintained sanitizer such as DOMPurify.sanitize(value).
+    patterns:
+      - pattern-either:
+          - pattern: $ELEMENT.$PROPERTY = $X
+          - pattern: $ELEMENT.$PROPERTY += $X
+      - metavariable-regex:
+          metavariable: $PROPERTY
+          regex: ^(innerHTML|outerHTML)$
+      # A textarea holds only text, so this is a safe way to decode "&amp;".
+      - pattern-not-inside: |
+          const $ELEMENT = document.createElement("textarea");
+          ...
+      # Constant text, including a constant defined earlier in the file.
+      - pattern-not: $ELEMENT.$PROPERTY = '...'
+      - pattern-not: $ELEMENT.$PROPERTY += '...'
+      # Sanitized right here.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: $ELEMENT.$PROPERTY = $CLEAN(...)
+                - pattern: $ELEMENT.$PROPERTY += $CLEAN(...)
+            - metavariable-regex: &sanitizer
+                metavariable: $CLEAN
+                regex: (?i)^(.*\.)?(sanitize|sanitize_?html|escape_?html|xss|filterxss)$
+      # Semgrep does not follow a constant into an assignment inside a function.
+      - pattern-not-inside: &text-const |
+          const $X = '...';
+          ...
+      # Sanitized earlier. Only a const counts, because it cannot be reassigned.
+      - pattern-not-inside: &sanitized-const
+          patterns:
+            - pattern: |
+                const $X = $CLEAN(...);
+                ...
+            - metavariable-regex: *sanitizer
+
+  # A separate rule, because textContent cannot simply replace these calls.
+  - id: breaksec.t11.dom-html-call
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This call writes a value into the page as raw HTML. If a user can choose it, they
+      can run their own code in other visitors' browsers.
+    metadata:
+      label: detect-only
+      cwe: "CWE-79: Cross-site Scripting"
+      owasp: "A05:2025 Injection"
+      guidance: >-
+        For plain text, use insertAdjacentText, or create an element and set its
+        textContent. If it has to be HTML, clean it first with a maintained sanitizer
+        such as DOMPurify.sanitize(value). Avoid document.write.
+    patterns:
+      - pattern-either:
+          - pattern: $ELEMENT.insertAdjacentHTML($POSITION, $X)
+          - patterns:
+              - pattern-either:
+                  - pattern: document.$WRITE(..., $X, ...)
+                  - pattern: $WINDOW.document.$WRITE(..., $X, ...)
+              - metavariable-regex:
+                  metavariable: $WRITE
+                  regex: ^(write|writeln)$
+      - pattern-not: $ELEMENT.insertAdjacentHTML($POSITION, '...')
+      - pattern-not: $DOCUMENT.$WRITE('...')
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: $ELEMENT.insertAdjacentHTML($POSITION, $CLEAN(...))
+                - pattern: $DOCUMENT.$WRITE($CLEAN(...))
+            - metavariable-regex: *sanitizer
+      - pattern-not-inside: *text-const
+      - pattern-not-inside: *sanitized-const
