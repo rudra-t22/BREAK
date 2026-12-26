@@ -15,9 +15,12 @@ from breaksec.semgrep_runner import parse_warnings, run_semgrep
 
 
 def _modules(package: ModuleType) -> Iterator[ModuleType]:
-    """Import every module below a package, so adding a file is enough to register it."""
+    """Import every module below a package, so adding a file is enough to register it.
+
+    A file name that starts with "_" is a helper, not a check or fixer.
+    """
     for info in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
-        if not info.ispkg:
+        if not info.ispkg and "._" not in info.name:
             yield import_module(info.name)
 
 
