@@ -9,17 +9,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from functools import partial
 
 from breaksec.checks.auth._t01_access import Access, Level
-from breaksec.checks.auth._t01_code import (
-    Piece,
-    Source,
-    assignments,
-    bound_names,
-    find_declaration,
-    is_code,
-    parse,
-)
+from breaksec.checks.auth._t01_code import bound_names, find_declaration, is_code, parse
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import entries, queries
 from breaksec.checks.auth.t01_admin import is_admin_path
@@ -81,74 +74,64 @@ def _schema_keeps_role(repo: Repo, path: str, schema: str) -> bool:
     return bool(_KEEPS_EXTRA.search(code))
 
 
-def _harmless(source: Source, piece: Piece, request: Request) -> set[str]:
+def _harmless(request: Request, start: int, end: int) -> set[str]:
     """Names whose role is not the visitor's choice: checked with a list, left out or constant."""
-    code, span = source.code, (piece.start, piece.end)
-    names = {m[2] for m in _ALLOWED.finditer(code, *span) if "admin" not in m[1]}
+    code = request.source.code
+    names = {m[2] for m in _ALLOWED.finditer(code, start, end) if "admin" not in m[1]}
     names |= {name for name, at in request.values.items() if _CONSTANT.match(code, at)}
-    for target, _ in assignments(source, *span):  # const { role, ...rest } = body
+    for target, _ in request.assigned:  # const { role, ...rest } = body
         if "..." in target and any(map(_ROLE.match, bound_names(target)[:-1])):
             names.add(bound_names(target)[-1])
     return names
 
 
-def _check_piece(access: Access, path: str, piece: Piece) -> Iterator[tuple[int, str]]:
-    """(position, kind of mistake) for each mistake in one function."""
-    source = parse(access.repo.files[path])
-    code = source.code
-    users = [q for q in queries(source, piece.start, piece.end) if _USERS.search(q.table)]
-    stored = [at for query in users for at in query.stored]
-    sign_ups = [m.end() + 1 for m in _SIGN_UP.finditer(source.bare, piece.start, piece.end)]
-    if not stored and not sign_ups:
-        return
-    if access.level(path, piece.start, piece.end) is Level.ADMIN:
-        return
-    keeps_role = lambda schema: _schema_keeps_role(access.repo, path, schema)  # noqa: E731
-    request = Request(source, piece.start, piece.end, keeps_role)
-    if source.is_client:  # there, a form's fields are kept in React state
-        for target, at in assignments(source, piece.start, piece.end):
-            if code.startswith(("useState", "React.useState"), at):
-                request.names.update(bound_names(target))
-    harmless = _harmless(source, piece, request)
-
-    def object_at(position: int) -> tuple[str, int]:
-        """(the variable, where its object starts); follows `const updates = { role }`."""
-        word = _FIRST_WORD.match(code, position)
-        value = request.values.get(word[1], 0)
-        return word[1], value if code[value] == "{" else word.start(1)
-
-    for name, at in map(object_at, stored):
-        if code[at : at + 1] == "{":
-            yield from _check_object(source, at, request, harmless)
-        elif not source.is_client and name not in harmless and request.has(at):
-            yield at, "request-copied-into-user"
-    names = {object_at(at)[0] for at in stored} - {""}
-    for match in _SET_LATER.finditer(code, piece.start, piece.end):
-        if match[1] in names and _ROLE.match(match[2]) and request.has(match.end()):
-            yield match.start(), "role-from-request"
-    for _, at in map(object_at, sign_ups):
-        for block in _METADATA.finditer(code, at, source.pairs.get(at, at)):
-            for name, start, value in entries(source, block.end()):
-                plain = _PLAIN_VALUE.match(code, value)
-                chosen = request.has(value) or (plain and not _CONSTANT.match(code, value))
-                if _ROLE.match(name) and chosen and not (plain and plain[1] in harmless):
-                    yield start, "role-in-user-metadata"
-
-
 def _check_object(
-    source: Source, opener: int, request: Request, harmless: set[str]
+    request: Request, opener: int, harmless: set[str], sign_up: bool = False
 ) -> Iterator[tuple[int, str]]:
     """Look inside `{ name, role: body.role, ...body }`."""
+    source, code = request.source, request.source.code
     roles = [entry for entry in entries(source, opener) if _ROLE.match(entry[0])]
-    for name, start, value in roles:
-        if name not in harmless and request.has(value):
-            yield start, "role-from-request"
-    for spread in _SPREAD.finditer(source.code, opener, source.pairs.get(opener, opener)):
-        name = _FIRST_WORD.match(source.code, spread.end())[1]
+    for _, start, value in roles:
+        plain = _PLAIN_VALUE.match(code, value)
+        # In a sign-up, a role that isn't constant comes from the form, by whatever route.
+        chosen = request.has(value) or (sign_up and plain and not _CONSTANT.match(code, value))
+        if chosen and not (plain and plain[1] in harmless):
+            yield start, "role-in-user-metadata" if sign_up else "role-from-request"
+    for spread in _SPREAD.finditer(code, opener, source.pairs.get(opener, opener)):
+        name = _FIRST_WORD.match(code, spread.end())[1]
         # { ...body, role: "user" } sets the role after the copy, so ours wins.
         replaced = any(start > spread.end() for _, start, _ in roles)
         if not (source.is_client or replaced or name in harmless) and request.has(spread.end()):
             yield spread.start(), "request-copied-into-user"
+
+
+def _check_piece(access: Access, path: str, start: int, end: int) -> Iterator[tuple[int, str]]:
+    """(position, kind of mistake) for each mistake in one function."""
+    source = parse(access.repo.files[path])
+    code = source.code
+    users = [query for query in queries(source, start, end) if _USERS.search(query.table)]
+    stored = [at for query in users for at in query.stored]
+    sign_ups = [match.end() + 1 for match in _SIGN_UP.finditer(source.bare, start, end)]
+    if not (stored or sign_ups) or access.level(path, start, end) is Level.ADMIN:
+        return
+    request = Request(source, start, end, partial(_schema_keeps_role, access.repo, path))
+    harmless = _harmless(request, start, end)
+    names = set()
+    for position in stored + sign_ups:
+        word = _FIRST_WORD.match(code, position)
+        value = request.values.get(word[1], 0)  # const updates = { role }; ...update(updates)
+        at = value if code[value] == "{" else word.start(1)
+        if position in sign_ups:
+            for block in _METADATA.finditer(code, at, source.pairs.get(at, at)):
+                yield from _check_object(request, block.end(), harmless, sign_up=True)
+        elif code[at : at + 1] == "{":
+            names.add(word[1])
+            yield from _check_object(request, at, harmless)
+        elif not source.is_client and word[1] not in harmless and request.has(at):
+            yield at, "request-copied-into-user"
+    for match in _SET_LATER.finditer(code, start, end):
+        if match[1] in names and _ROLE.match(match[2]) and request.has(match.end()):
+            yield match.start(), "role-from-request"
 
 
 def check(repo: Repo) -> list[Finding]:
@@ -161,7 +144,7 @@ def check(repo: Repo) -> list[Finding]:
             continue
         source = parse(repo.files[path])
         for piece in source.pieces:
-            for position, kind in _check_piece(access, path, piece):
+            for position, kind in _check_piece(access, path, piece.start, piece.end):
                 rule, line, message = f"breaksec.t08.{kind}", source.line(position), _MESSAGES[kind]
                 findings[path, line] = Finding(
                     rule, path, line, message, _GUIDANCE, Label.DETECT_ONLY, cwe, owasp

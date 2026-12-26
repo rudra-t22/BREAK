@@ -54,6 +54,11 @@ _GUIDANCE = (
     "that the table has a row-level security policy that uses auth.uid(). You can ignore "
     "this if everyone may see or change the object."
 )
+_MESSAGE = (
+    "This {} an object by an id from the request, and BREAK saw nothing that checks whose object "
+    "it is. If ids can be guessed or leak, one user could reach another's data. With Supabase, "
+    "row-level security may already prevent this, unless this code uses the secret key."
+)
 
 
 def _tied_to_visitor(source: Source, piece: Piece, request: Request, calls: list[Query]) -> bool:
@@ -104,19 +109,10 @@ def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Find
             continue
         if access.level(path, piece.start, piece.end) is Level.ADMIN:
             continue
-        skips_rls = _skips_rls(access.repo, path, source)
+        if not _skips_rls(access.repo, path, source):  # then the database can check the owner
+            risky = [q for q in risky if not (q.supabase and q.table.lower() in protected)]
         for query in risky:
-            message = (
-                f"This {'changes or deletes' if query.writes else 'loads'} an object by an id from "
-                "the request, and BREAK saw nothing that checks whose object it is. If ids can be "
-                "guessed or leak, one user could reach another's data."
-            )
-            if query.supabase and skips_rls:
-                message += " This code may use a Supabase key that ignores row-level security."
-            elif query.supabase and query.table.lower() in protected:
-                continue  # the database itself checks the owner
-            elif query.supabase:
-                message += " Row-level security in Supabase may already prevent this."
+            message = _MESSAGE.format("changes or deletes" if query.writes else "loads")
             rule, line = "breaksec.t02.object-by-request-id", source.line(query.start)
             cwe = "CWE-639: Authorization Bypass Through User-Controlled Key"
             owasp = "API1:2023 Broken Object Level Authorization"

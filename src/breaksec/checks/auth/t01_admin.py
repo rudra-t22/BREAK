@@ -104,18 +104,15 @@ def _targets(path: str, source: Source) -> Iterator[tuple[str, list[tuple[int, i
 
 def _layout_level(access: Access, path: str) -> Level:
     """The strictest check in the layouts above a page in app/."""
-    found = Level.NONE
+    found = [Level.NONE]
     for folder in list(PurePosixPath(path).parents)[:30]:
-        for ending in (".tsx", ".jsx", ".js"):
-            layout = str(folder / f"layout{ending}")
-            if layout in access.repo.files:
-                source = parse(access.repo.files[layout])
-                if not source.is_client:
-                    levels = [access.level(layout, *place) for place in _default_export(source)]
-                    found = max(found, *levels)
+        for layout in (str(folder / f"layout.{ending}") for ending in ("tsx", "jsx", "js")):
+            source = parse(access.repo.files.get(layout, ""))
+            if not source.is_client:
+                found += [access.level(layout, *place) for place in _default_export(source)]
         if folder.name == "app":
             break
-    return found
+    return max(found)
 
 
 def _check_file(access: Access, path: str) -> Iterator[Finding]:

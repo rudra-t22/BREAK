@@ -83,7 +83,7 @@ _CHOOSES = re.compile(
     r"\breturn\s*\(?\s*(?:<[^<>{}]{0,200}>\s*){0,3}\{?((?:[^;{}<>\n?]|\?\.){1,200})\?(?![.?])"
 )
 # A helper may only answer yes or no, and so does next-auth's `authorized` callback.
-_ANSWERS = re.compile(r"(?:\breturn\s|=>\s(?!\{))((?:(?!=>)[^;{}\n]){1,300})")
+_ANSWERS = re.compile(r"(?:\breturn\s|=>\s(?!\{))((?:(?!=>)[^;{}\n]){1,300}==[^;{}\n]{1,200})")
 _AUTHORIZED = re.compile(r"\bauthorized\s?[:(][^;]{0,100}?(?:=>|return)([^;\n]{0,300})")
 _PART = re.compile(r"(?:[^&|]|&(?!&)|\|(?!\|))+")
 _CALL = re.compile(r"\b([A-Za-z_]\w{0,80})\s?(?=\()|<([A-Z]\w{0,80})")
@@ -112,21 +112,18 @@ class Access:
         if _ADMIN_WRAPPER.search(text):
             return Level.ADMIN
         found = Level.SIGNED_IN if _SIGN_IN_WRAPPER.search(text) else Level.NONE
-        for name in {m[1] or m[2] for m in _CALL.finditer(source.bare, start, end)}:
-            found = max(found, self._helper(path, start, name, depth))
+        for name in sorted({m[1] or m[2] for m in _CALL.finditer(source.bare, start, end)}):
+            found = max(found, self.helper(path, start, name, depth))
         judge = _Judge(self, path, start, end, depth)
-        answers = [_CHOOSES, _AUTHORIZED]
-        if depth and found is Level.NONE:
-            answers.append(_ANSWERS)
-        for pattern in answers:
+        use_answers = depth and found is Level.NONE
+        for pattern in (_CHOOSES, _AUTHORIZED, *([_ANSWERS] if use_answers else [])):
             for match in pattern.finditer(source.code, start, end):
-                if pattern is not _ANSWERS or "==" in match[1]:
-                    found = max(found, judge.condition(match.start(1), match.end(1)))
+                found = max(found, judge.condition(match.start(1), match.end(1)))
         for match in _IF.finditer(source.bare, start, end):
             found = max(found, judge.if_statement(match.end()))
         return found
 
-    def _helper(self, path: str, start: int, name: str, depth: int) -> Level:
+    def helper(self, path: str, start: int, name: str, depth: int) -> Level:
         """Judge a function or component by its code, or else by its name."""
         level = Level.NONE
         helper = find_declaration(self.repo, path, name) if depth < 5 else None
@@ -156,7 +153,7 @@ class _Judge:
         while source.bare[body : body + 1].isspace():
             body += 1
         after = source.code[body : min(source.pairs.get(body, body), body + 1000)]
-        after = after or source.code[body : source.statement_end(body, 500)]
+        after = after or source.code[body : source.statement_end(body)]
         if not _REFUSES.search(after) or _BAD_INPUT.search(after):
             return Level.NONE
         level = self.condition(opener + 1, min(closer, opener + 1000))
@@ -197,10 +194,10 @@ class _Judge:
         found = Level.NONE
         for name, at in ours if steps < 5 else ():
             if at:
-                end_of_value = self.source.statement_end(at, 500)
-                found = max(found, self.condition(at, end_of_value, steps + 1))
+                level = self.condition(at, self.source.statement_end(at), steps + 1)
             else:
-                found = max(found, self.access._helper(self.path, self.start, name, self.depth))
+                level = self.access.helper(self.path, self.start, name, self.depth)
+            found = max(found, level)
         if found is Level.FAKEABLE:
             return found
         if _ADMIN_WORD.search(text) and (not steps or _COMPARES.search(text)):
