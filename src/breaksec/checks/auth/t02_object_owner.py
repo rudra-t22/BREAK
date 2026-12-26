@@ -28,8 +28,9 @@ _OWNER = re.compile(
     r"|account|profile|creator|created_?by|seller|buyer|client|company)"
 )
 # Anyone may read these. Changing them still needs an owner.
+# But order_items or user_settings belong to somebody, although they end like a public table.
 _PUBLIC = re.compile(
-    r"(?i)(?:^|_)(?:blog|post|article|product|item|variant|categor|tag|comment|review|rating|page"
+    r"(?i)^(?!(?:user|account|customer|order|cart|invoice|payment|purchase)_)(?:\w*_)?(?:blog|post|article|product|item|variant|categor|tag|comment|review|rating|page"
     r"|event|course|lesson|recipe|movie|book|listing|propert|faq|plan|pric|menu|store|shop|venue"
     r"|restaurant|service|image|photo|video|song|album|game|quiz|question|answer|job|countr|cit"
     r"|template|feature|testimonial|setting|public)\w{0,6}$"
@@ -45,6 +46,11 @@ _COMPARES_VISITOR = re.compile(
     r"(?:[?!]?\.\w{1,40}){0,4}(?:(?<=[iI]d)|(?<=email))(?=!?(?:\s*[!=]==|\s*[;)&|\n]))"
 )
 _SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
+# A policy asks who is signed in: itself, or through a helper such as is_team_member(team_id).
+_ASKS_WHO = re.compile(
+    r"(?i)\bauth\.(?:uid|jwt)\(\)"
+    r"|\b(?:(?:is|has)_\w{0,40}(?:member|owner|admin|role|access|permission)|can_)\w{0,40}\s?\("
+)
 _POLICY = re.compile(r"(?is)\bcreate\s+policy\b.{0,300}?\son\s+(?:\"?public\"?\.)?\"?(\w+)")
 
 _GUIDANCE = (
@@ -88,7 +94,7 @@ def _is_risky(query: Query, request: Request) -> bool:
 def _tables_with_policies(repo: Repo) -> set[str]:
     """Tables with a database rule about the signed-in user, in the repo's SQL files."""
     sql = [text for path, text in repo.files.items() if path.lower().endswith(".sql")]
-    rules = [rule for text in sql for rule in text.split(";") if "auth.uid()" in rule.lower()]
+    rules = [rule for text in sql for rule in text.split(";") if _ASKS_WHO.search(rule)]
     return {match[1].lower() for match in map(_POLICY.search, rules) if match}
 
 
