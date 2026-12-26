@@ -15,7 +15,9 @@ RULES = ("breaksec.t05.order-quantity-schema",)
 
 _FIELD = re.compile(r"((?:quantity|qty)\s*:\s*z\.number\(\))")
 # zod/mini has the same z.number(), but no .int() or .positive() behind it.
-_ZOD = re.compile(r"""^import\s+(?:\{\s*z\s*\}|\*\s+as\s+z|z)\s+from\s+["']zod(?:/v[34])?["']""", re.M)
+_ZOD = re.compile(
+    r"""^import\s+(?:\{\s*z\s*\}|\*\s+as\s+z|z)\s+from\s+["']zod(?:/v[34])?["']""", re.M
+)
 _NOT_WHOLE = re.compile(
     r"""\b(?:kg|kilos?|kilograms?|grams?|lbs?|ounces?|lit(?:er|re)s?|met(?:er|re)s?|weight)\b
       | parseFloat\([^()\n]{0,80}(?:quantity|qty)

@@ -64,6 +64,8 @@ rules:
             - pattern-either:
                 - pattern: function $FUNCTION(...) { $...BODY }
                 - pattern: (...) => { $...BODY }
+            - pattern-not: function $FUNCTION(...) { } # Semgrep reports an error for these
+            - pattern-not: (...) => { }
             - metavariable-pattern:
                 metavariable: $...BODY
                 pattern-either:
@@ -71,8 +73,12 @@ rules:
                   - patterns:
                       - pattern-either:
                           - pattern: $ANSWER.payment_status
-                          - pattern: $ANSWER.status === "$DONE"
-                          - pattern: $ANSWER.status !== "$DONE"
+                          - patterns:
+                              - pattern-either:
+                                  - pattern: $ANSWER.status === "$DONE"
+                                  - pattern: $ANSWER.status !== "$DONE"
+                              # Not "paid": that is what our own order says.
+                              - metavariable-regex: { metavariable: $DONE, regex: (?i)^(succeeded|completed|captured|approved)$ }
                       # The same words in the request prove nothing.
                       - metavariable-regex:
                           metavariable: $ANSWER
