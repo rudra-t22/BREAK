@@ -1,0 +1,5 @@
+hooks/use-chat-completion.ts:7 t03
+components/summarize.tsx:13 t03
+lib/speech.ts:6 t03
+.env.local:1 t03
+.env.local:3 t03

@@ -1,0 +1,2 @@
+supabase/migrations/20260601000000_events.sql:6 t14
+supabase/migrations/20260610000000_open_events.sql:3 t14
