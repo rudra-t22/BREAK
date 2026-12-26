@@ -1,0 +1,7 @@
+supabase/migrations/20260301090000_shop.sql:31 t14
+supabase/migrations/20260301090000_shop.sql:34 t14
+supabase/migrations/20260301090000_shop.sql:41 t14
+supabase/migrations/20260301090000_shop.sql:42 t14
+supabase/migrations/20260304090000_products_admin.sql:2 t14
+supabase/migrations/20260306090000_coupons.sql:6 t14
+supabase/migrations/20260308090000_notifications.sql:9 t14
