@@ -1,0 +1,17 @@
+{
+  "name": "clerk-and-client-gate",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@clerk/nextjs": "6.32.0",
+    "@prisma/client": "6.16.2",
+    "next": "16.0.10",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  }
+}

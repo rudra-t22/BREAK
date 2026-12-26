@@ -1,0 +1,20 @@
+{
+  "name": "agents-and-tools",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "2.0.32",
+    "@supabase/supabase-js": "2.57.4",
+    "ai": "5.0.48",
+    "next": "15.5.9",
+    "openai": "5.22.0",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "zod": "4.1.9"
+  }
+}

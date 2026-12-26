@@ -1,0 +1,3 @@
+app/api/bots/[slug]/route.ts:12 t10
+lib/insights.ts:13 t10
+pages/api/agent.ts:19 t10

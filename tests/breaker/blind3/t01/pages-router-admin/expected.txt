@@ -1,0 +1,2 @@
+pages/admin/index.tsx:9 t01
+pages/api/admin/coupons.ts:4 t01

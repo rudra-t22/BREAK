@@ -1,0 +1,18 @@
+{
+  "name": "local-disk",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "file-type": "21.0.0",
+    "formidable": "3.5.4",
+    "multer": "2.0.2",
+    "next": "15.5.9",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  }
+}
