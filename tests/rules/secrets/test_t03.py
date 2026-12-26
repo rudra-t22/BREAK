@@ -7,8 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from breaksec.checks.secrets.t03_browser_secrets import check, is_secret_name
+from breaksec.checks.secrets import t03_browser_secrets, t03_handed_over
+from breaksec.checks.secrets.t03_browser_secrets import is_secret_name
 from breaksec.models import Repo
+
+
+def check(repo):
+    return t03_browser_secrets.check(repo) + t03_handed_over.check(repo)
 
 
 def lines(text, path="lib/a.ts"):
@@ -50,6 +55,9 @@ def test_service_role_token_behind_the_anon_name():
         ("OPENAI_KEY_2", True),
         ("RESEND_API_KEY", True),
         ("MONGODB_URI", True),
+        ("UPSTASH_REDIS_REST_TOKEN", True),
+        ("SLACK_WEBHOOK_URL", True),
+        ("FIREBASE_DATABASE_URL", False),
         ("STRIPE_KEY", False),  # unclear: it is often the publishable key
         ("SECRET_SANTA_ENABLED", False),
         ("OPENAIR_KEY", False),
@@ -59,6 +67,71 @@ def test_service_role_token_behind_the_anon_name():
 )
 def test_names(name, secret):
     assert is_secret_name(name) is secret
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("fake-value # replace before launch", [1]),
+        ('"fake-value" # from your dashboard', [1]),
+        ('"fake#value"', [1]),
+        ("your-key-here # copy it from the dashboard", []),
+        ("true", []),
+        ('"false" # off for now', []),
+        ("'", []),
+    ],
+)
+def test_env_values(value, expected):
+    assert lines(f"NEXT_PUBLIC_ADMIN_PASSWORD={value}", ".env") == expected
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        ('"postgres://app:Fake-Pass-1@db.fake.co:5432/app"', [1]),
+        ('"mongodb+srv://app:Fake-Pass-1@db.fake.co/app"', [1]),
+        ('"postgres://postgres:postgres@localhost:5432/app"', []),
+        ('"postgres://user:password@db.fake.co/app"', []),
+        ('"postgres://app:Fake-Pass-1@127.0.0.1/app"', []),
+        ("`postgres://app:${password}@db.fake.co/app`", []),
+        ('"https://db.fake.co:5432/a@b.co"', []),
+        ('process.env["NEXT_PUBLIC_AUTH_PASSWORD"] === "true"', []),
+        ('process.env.NEXT_PUBLIC_AUTH_PASSWORD === "Fake-Pass-1"', [1]),
+        ("`-----BEGIN PRIVATE KEY-----\r\n  FAKEfakeFAKE1234\r\n`", [1]),
+        ("`-----BEGIN PRIVATE KEY-----", []),
+    ],
+)
+def test_code(code, expected):
+    assert lines(f"const a = {code}") == expected
+
+
+def encoded(data):
+    return urlsafe_b64encode(data).decode().rstrip("=")
+
+
+ODD = [
+    "eyJhbGciOiJI.eyJyb2x\u00e9IjoiYWJj",
+    "eyJhbGciOiJI.eyJ\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9",
+]
+ODD += ["eyJhbGciOiJI.eyJ" + "a" * n for n in range(8, 13)]  # every length of last group
+ODD += ["eyJhbGciOiJI.eyJ____----", "eyJhbGciOiJI.eyJ====aaaa", "eyJhbGciOiJI."]
+ODD += [
+    "eyJhbGciOiJI." + encoded(b'{"' + data) for data in (b"\xff\xfe\x00" * 9, b'a":' + b"9" * 2900)
+]
+ODD += [
+    "eyJhbGciOiJI." + encoded(b'{"a":' + b"[" * 2900),
+    "eyJhbGciOiJI." + encoded(b'"text" 1 null'),
+]
+ODD += ["\ud800", "\x00", "\u2028", "\U0001f511", "\u0130" * 50, "9" * 5000, "[" * 5000]
+
+
+@pytest.mark.parametrize("odd", ODD, ids=range(len(ODD)))
+def test_odd_input_does_not_crash(odd):
+    texts = [odd, f'const a = "{odd}";', f"NEXT_PUBLIC_{odd}={odd}", f"NEXT_PUBLIC_A={odd}"]
+    texts += [f"sk_live_{odd}", f"<A b={{process.env.{odd}}} />", f'import {odd} from "./{odd}"']
+    for text in texts:
+        for path in ("a.ts", ".env", "next.config.js"):
+            lines(text, path)  # must not raise
 
 
 def test_reports_never_contain_the_key():
@@ -75,6 +148,17 @@ HOSTILE = ["sk-", "sk-ant-", "eyJ", "eyJaaaaaaaa.", "SG.aaaaaaaaaaaa.", "re_aaaa
 HOSTILE += ["process.env.NEXT_PUBLIC_", "process.env.NEXT_PUBLIC_OPENAI_API_KEY ", " ", "/", "a"]
 HOSTILE += ["-----BEGIN ", "-----BEGIN PRIVATE KEY----- ", "eyJ" + "a" * 5000 + "."]
 HOSTILE += ["//process.env.NEXT_PUBLIC_OPENAI_API_KEY "]
+HOSTILE += [
+    "env:{",
+    "import ",
+    "import a from './a' ",
+    "Response.json({",
+    "={process.env.OPENAI_KEY}",
+]
+HOSTILE += ["postgres://", "postgres://a:aaaa@", "<A b={process.env.OPENAI_API_KEY}/>\n"]
+# Here A is a real client component, so every tag is looked at closely.
+HOSTILE += ["import {A} from './c';" + "<A b={process.env.OPENAI_API_KEY}/>" * 5000]
+HOSTILE += ["Response.json({a: process.env.OPENAI_API_KEY}) "]
 HOSTILE += ["sk_live_xxxxxxxxxxxx ", "eyJaaaaaaaa." + "eyJ" + "a" * 3990 + " ", "NEXT_PUBLIC_A="]
 
 
@@ -82,5 +166,16 @@ HOSTILE += ["sk_live_xxxxxxxxxxxx ", "eyJaaaaaaaa." + "eyJ" + "a" * 3990 + " ", 
 def test_hostile_files_are_not_slow(piece):
     text = piece * (200_000 // len(piece))
     start = time.perf_counter()
-    check(Repo(Path(), {"a.ts": text, ".env": text, "b/.env": "NEXT_PUBLIC_A=" + text}))
+    check(
+        Repo(
+            Path(),
+            {
+                "a.ts": text,
+                "next.config.js": text,
+                "c.ts": "'use client'",
+                ".env": text,
+                "b/.env": "NEXT_PUBLIC_A=" + text,
+            },
+        )
+    )
     assert time.perf_counter() - start < 2
