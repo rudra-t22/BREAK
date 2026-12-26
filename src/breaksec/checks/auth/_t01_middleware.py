@@ -44,34 +44,42 @@ def matcher_covers(matcher: str, url: str) -> bool | None:
     return None
 
 
-def middleware_level(access: Access, project: str, url: str) -> tuple[Level, bool]:
-    """(the check that the middleware does for this address, whether we are sure)"""
-    repo = access.repo
-    # A page below [locale] has an address such as /en/admin.
-    urls = {url, re.sub(r"^/\[[^/]*\]", "", url) or "/"}
-    for folder in (project, project + "src/"):
-        for name in ("middleware.ts", "middleware.js", "proxy.ts", "proxy.js"):
-            path = folder + name
-            if path not in repo.files:
-                continue
-            source = parse(repo.files[path])
-            level = access.level(path, 0, len(source.code))
-            config = _MATCHER.search(source.code)
-            end = source.statement_end(config.end(), 5000) if config else 0
-            matchers = _TEXT.findall(source.code[config.end() : end]) if config else []
-            code = source.code[: config.start()] + source.code[end:] if config else source.code
-            covers = [matcher_covers(m, u) for m in matchers for u in urls]
-            if matchers and True not in covers:
-                return (level, False) if None in covers else (Level.NONE, True)
-            # It runs, but `if (pathname.startsWith("/admin"))` leaves out /api/admin.
-            areas = [
-                t for t in _TEXT.findall(code) if "admin" in t.lower() and not WAY_IN.search(t)
-            ]
-            areas = areas or _STARTS_WITH.findall(code)
-            starts = tuple(_LITERAL.match(a)[0].rstrip("/") for a in areas)
-            if ".includes(" in code:  # pathname.includes("/admin")
-                inside = any(s and s in u for s in starts for u in urls)
-            else:
-                inside = any(u.startswith(starts) for u in urls)
-            return (level if inside or not starts else Level.NONE), True
-    return Level.NONE, True
+def _address(inside: str) -> str:
+    """The URL of a file in app/ or pages/: "(shop)/admin/page.tsx" -> "/admin"."""
+    folders = inside.split("/")
+    file = folders.pop().split(".")[0]
+    if file not in ("page", "route", "index"):
+        folders.append(file)
+    return "/" + "/".join(f for f in folders if not f.startswith(("(", "@")))
+
+
+def middleware_level(access: Access, project: str, inside: str) -> Level:
+    """The check that the project's middleware does for one file in app/ or pages/."""
+    names = ("middleware.ts", "middleware.js", "proxy.ts", "proxy.js")
+    paths = [project + folder + name for folder in ("", "src/") for name in names]
+    path = next((path for path in paths if path in access.repo.files), None)
+    if path is None:
+        return Level.NONE
+    source = parse(access.repo.files[path])
+    level = access.level(path, 0, len(source.code))
+    url = _address(inside)
+    urls = {url, re.sub(r"^/\[[^/]*\]", "", url) or "/"}  # [locale]/admin is /en/admin
+    config = _MATCHER.search(source.code)
+    code = source.code
+    if config:
+        end = source.statement_end(config.end(), 5000)
+        covers = [
+            matcher_covers(m, u) for m in _TEXT.findall(code[config.end() : end]) for u in urls
+        ]
+        if covers and True not in covers:
+            return Level.UNCLEAR if None in covers and level else Level.NONE
+        code = code[: config.start()] + code[end:]
+    # It runs, but `if (pathname.startsWith("/admin"))` leaves out /api/admin.
+    areas = [t for t in _TEXT.findall(code) if "admin" in t.lower() and not WAY_IN.search(t)]
+    areas = areas or _STARTS_WITH.findall(code)
+    starts = [_LITERAL.match(area)[0].rstrip("/") for area in areas]
+    if ".includes(" in code:  # pathname.includes("/admin")
+        covered = any(start and start in u for start in starts for u in urls)
+    else:
+        covered = any(u.startswith(start) for start in starts for u in urls)
+    return level if covered or not starts else Level.NONE

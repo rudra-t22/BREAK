@@ -5,12 +5,13 @@ nothing connects that row to the signed-in user. Who may see what is a business 
 code can't tell us, so this is a hint for a person ("manual-check").
 
 Quiet on purpose: public tables such as products, browser code (there only the database's
-own rules can help), webhooks (threat 6), and everything below /admin (threat 1).
+own rules can help), and everything below /admin (threat 1).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import Piece, Source, imported_file, is_code, parse
@@ -38,128 +39,91 @@ _HELPER = re.compile(
     r"\b\w{0,40}(?:[oO]wner|[oO]wns|[oO]wned|[aA]ccess|[aA]uthoriz|[pP]ermission|[bB]elongs)\w{0,40}\s?\("
     r"|\bcan[A-Z]\w{0,40}\s?\(|\bconstructEvent(?:Async)?\("
 )
-# order.userId !== user.id
-_COMPARISON = re.compile(r"(?<![\w.?!$])([\w.?!$]{1,100})\s*[!=]==?\s*([A-Za-z_$][\w.?!$]{0,100})")
-_ROOT = re.compile(r"\w*")
-_VISITOR = re.compile(r"(?i)user|session|auth|\bme\b|profile|viewer|account|member|customer")
+# order.userId !== user.id, or session.user.id === params.id
+_COMPARES_VISITOR = re.compile(
+    r"(?<![\w.])((?i:user|session|auth|me|viewer|profile|account|member|customer)\w{0,20})"
+    r"(?:[?!]?\.\w{1,40}){0,4}(?:(?<=[iI]d)|(?<=email))(?=!?(?:\s*[!=]==|\s*[;)&|\n]))"
+)
 _SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
-_CLIENT = re.compile(r"[\s(]*(?:await\s+)?(\w{1,80})")
 _POLICY = re.compile(r"(?is)\bcreate\s+policy\b.{0,300}?\son\s+(?:\"?public\"?\.)?\"?(\w+)")
+
+_GUIDANCE = (
+    "Check who may use this object. If it belongs to a user, take the user from the session "
+    "(never from the request) and add them to the query, such as "
+    '.eq("user_id", user.id) or where: { id, userId: user.id }. With Supabase, also check '
+    "that the table has a row-level security policy that uses auth.uid(). You can ignore "
+    "this if everyone may see or change the object."
+)
 
 
 def _tied_to_visitor(source: Source, piece: Piece, request: Request, calls: list[Query]) -> bool:
     """Is any row in this function connected to a person who is not named by the request?"""
     if _HELPER.search(source.bare, piece.start, piece.end):
         return True
-    for query in calls:
-        for column, value in query.filters:
-            if _OWNER.match(column) and not request.has(value):
-                return True
-    for match in _COMPARISON.finditer(source.code, piece.start, piece.end):
-        sides = [match[1], match[2]]
-        ours = [side for side in sides if _ROOT.match(side)[0] not in request.names]
-        if len(ours) == 1 and _VISITOR.search(_ROOT.match(ours[0])[0]):
-            return True  # params.id !== session.user.id
-        fields = [side.rsplit(".", 1)[-1] for side in ours if "." in side]
-        if len(ours) == 2 and any(map(_OWNER.match, fields)) and any(map(_VISITOR.search, ours)):
-            return True  # order.userId !== user.id
+    filters = [found for query in calls for found in query.filters]
+    if any(_OWNER.match(column) and not request.has(value) for column, value in filters):
+        return True
+    for match in _COMPARES_VISITOR.finditer(source.code, piece.start, piece.end):
+        near = source.code[max(match.start() - 8, 0) : match.end() + 8]
+        if "==" in near and match[1] not in request.names:
+            return True
     return False
+
+
+def _is_risky(query: Query, request: Request) -> bool:
+    ids = [
+        request.has(value)
+        for column, value in query.filters
+        if _ID.search(column) and not _NOT_AN_ID.search(column)
+    ]
+    # { id: itemId, cartId: cart.id } only finds items in the visitor's own cart.
+    return bool(ids) and all(ids) and (query.writes or not _PUBLIC.search(query.table))
 
 
 def _tables_with_policies(repo: Repo) -> set[str]:
     """Tables with a database rule about the signed-in user, in the repo's SQL files."""
-    tables = set()
-    for path, text in repo.files.items():
-        if path.lower().endswith(".sql"):
-            for statement in text.split(";"):
-                policy = _POLICY.search(statement)
-                if policy and "auth.uid()" in statement.lower():
-                    tables.add(policy[1].lower())
-    return tables
+    sql = [text for path, text in repo.files.items() if path.lower().endswith(".sql")]
+    rules = [rule for text in sql for rule in text.split(";") if "auth.uid()" in rule.lower()]
+    return {match[1].lower() for match in map(_POLICY.search, rules) if match}
 
 
-def _secret_clients(repo: Repo, path: str, source: Source) -> set[str]:
-    """Imported names from files that use Supabase's secret key, which ignores RLS."""
-    names = set()
-    for name, (_, origin) in source.imports.items():
-        file = imported_file(repo, path, origin)
-        if file and _SKIPS_RLS.search(parse(repo.files[file]).code):
-            names.add(name)
-    return names
+def _skips_rls(repo: Repo, path: str, source: Source) -> bool:
+    """Does this file, or one it imports, use Supabase's secret key, which ignores RLS?"""
+    origins = {origin for _, origin in source.imports.values()}
+    files = [path, *(imported_file(repo, path, origin) for origin in origins)]
+    return any(file and _SKIPS_RLS.search(parse(repo.files[file]).code) for file in files)
 
 
-def _finding(path: str, line: int, writes: bool, supabase: bool, skips_rls: bool) -> Finding:
-    verb = "changes or deletes" if writes else "loads"
-    message = (
-        f"This {verb} an object by an id from the request, and BREAK saw nothing that checks "
-        "whose object it is. If ids can be guessed or leak, one user could reach another's data."
-    )
-    if supabase and skips_rls:
-        message += " This file uses a Supabase key that ignores row-level security."
-    elif supabase:
-        message += " Row-level security in Supabase may already prevent this."
-    guidance = (
-        "Check who may use this object. If it belongs to a user, take the user from the session "
-        "(never from the request) and add them to the query, such as "
-        '.eq("user_id", user.id) or where: { id, userId: user.id }. With Supabase, also check '
-        "that the table has a row-level security policy that uses auth.uid(). You can ignore "
-        "this if everyone may see or change the object."
-    )
-    return Finding(
-        "breaksec.t02.object-by-request-id",
-        path,
-        line,
-        message,
-        guidance,
-        Label.MANUAL_CHECK,
-        "CWE-639: Authorization Bypass Through User-Controlled Key",
-        "API1:2023 Broken Object Level Authorization",
-    )
-
-
-def _check_file(access: Access, path: str, protected: set[str]) -> list[Finding]:
-    repo = access.repo
-    source = parse(repo.files[path])
-    secret_here = bool(_SKIPS_RLS.search(source.code))
-    findings = []
+def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Finding]:
+    source = parse(access.repo.files[path])
     for piece in source.pieces if not source.is_client else ():
         calls = queries(source, piece.start, piece.end)
-        if not calls:
-            continue
-        request = Request(source, piece.start, piece.end)
-        risky = []
-        for query in calls:
-            ids = [
-                request.has(value)
-                for column, value in query.filters
-                if _ID.search(column) and not _NOT_AN_ID.search(column)
-            ]
-            # { id: itemId, cartId: cart.id } only finds items in the visitor's own cart.
-            by_id = bool(ids) and all(ids)
-            if by_id and (query.writes or not _PUBLIC.search(query.table)):
-                risky.append(query)
+        request = Request(source, piece.start, piece.end) if calls else None
+        risky = [query for query in calls if _is_risky(query, request)]
         if not risky or _tied_to_visitor(source, piece, request, calls):
             continue
         if access.level(path, piece.start, piece.end) is Level.ADMIN:
             continue
-        secret_clients = _secret_clients(repo, path, source)
+        skips_rls = _skips_rls(access.repo, path, source)
         for query in risky:
-            supabase = ".from(" in source.code[query.start : query.start + 300]
-            client = _CLIENT.match(source.code, query.start)
-            skips_rls = supabase and (secret_here or bool(client) and client[1] in secret_clients)
-            if supabase and not skips_rls and query.table.lower() in protected:
+            message = (
+                f"This {'changes or deletes' if query.writes else 'loads'} an object by an id from "
+                "the request, and BREAK saw nothing that checks whose object it is. If ids can be "
+                "guessed or leak, one user could reach another's data."
+            )
+            if query.supabase and skips_rls:
+                message += " This code may use a Supabase key that ignores row-level security."
+            elif query.supabase and query.table.lower() in protected:
                 continue  # the database itself checks the owner
-            line = source.line(query.start)
-            findings.append(_finding(path, line, query.writes, supabase, skips_rls))
-    return findings
+            elif query.supabase:
+                message += " Row-level security in Supabase may already prevent this."
+            rule, line = "breaksec.t02.object-by-request-id", source.line(query.start)
+            cwe = "CWE-639: Authorization Bypass Through User-Controlled Key"
+            owasp = "API1:2023 Broken Object Level Authorization"
+            yield Finding(rule, path, line, message, _GUIDANCE, Label.MANUAL_CHECK, cwe, owasp)
 
 
 def check(repo: Repo) -> list[Finding]:
-    access = Access(repo)
-    protected = _tables_with_policies(repo)
-    findings = []
-    for path in repo.files:
-        # A webhook is called by another company's server, so there is no signed-in visitor.
-        if is_code(path) and not is_admin_path(path) and "webhook" not in path.lower():
-            findings += _check_file(access, path, protected)
-    return findings
+    access, protected = Access(repo), _tables_with_policies(repo)
+    paths = [path for path in repo.files if is_code(path) and not is_admin_path(path)]
+    return [finding for path in paths for finding in _check_file(access, path, protected)]

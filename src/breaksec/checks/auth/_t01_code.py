@@ -41,11 +41,14 @@ _PIECE = re.compile(
     r"|(?:type|interface|enum|import|declare)\b|(?<=default\s)|(?<=export\s))",
     re.MULTILINE,
 )
-_WORD_BEFORE = re.compile(r"[\w$.?!]+\Z")
 _IMPORT = re.compile(r"^import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,300})", re.M)
 _ASSIGN = re.compile(
     r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}]|\{[^{}]{0,200}\}){0,500}\}|\[[^\[\]]{0,200}\])"
     r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*"
+)
+# (parameters) => { "use server"; ... }
+INLINE_ACTION = re.compile(
+    r"(\([^()]{0,500}\))\s*(?::[^{}]{0,100})?(?:=>\s*)?(\{)\s*[\"']use server[\"']"
 )
 _ENDINGS = ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
 
@@ -99,22 +102,6 @@ class Source:
                     return position
             position += 1
         return last
-
-    def expression_start(self, position: int) -> int:
-        """Go back from the dot in `(await db())\n  .from(` to where the expression starts."""
-        for _ in range(20):  # longer chains hardly exist outside hostile files
-            before = position
-            if self.bare[position] == ".":  # it may be on the line below the rest
-                low = max(position - 200, 0)
-                position = low + len(self.bare[low:position].rstrip())
-            if self.bare[position - 1 : position] in (")", "]"):
-                position = self.pairs.get(position - 1, position)
-            else:
-                word = _WORD_BEFORE.search(self.bare, max(position - 100, 0), position)
-                position = word.start() if word else position
-            if position == before or position == 0:
-                break
-        return position
 
 
 def _blank(token: re.Match[str]) -> str:
