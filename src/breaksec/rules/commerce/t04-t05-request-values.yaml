@@ -97,12 +97,14 @@ rules:
         patterns:
           - pattern-either:
               - pattern-inside: |
-                  const {..., $PRICE: $NAME, ...} = <... $REQ.json() ...>;
+                  const {..., $PRICE: $NAME, ...} = $SOURCE;
                   ...
               - pattern-inside: |
-                  const {..., $PRICE = $NAME, ...} = <... $REQ.json() ...>;
+                  const {..., $PRICE = $NAME, ...} = $SOURCE;
                   ...
-          - metavariable-regex: *request
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?is)^(.*\b_?(req|request|nextRequest)\.json\(\).*|body|payload)$
           - metavariable-regex: *price-name
           - pattern: $USE
           - metavariable-comparison:
@@ -161,7 +163,7 @@ rules:
       - requires: PRICE
         patterns:
           - pattern: "({..., $KEY: $VALUE, ...})"
-          - metavariable-regex: { metavariable: $KEY, regex: ^(amount|currency|value|custom_price)$ }
+          - metavariable-regex: { metavariable: $KEY, regex: ^(amount|value|custom_price)$ }
           - pattern-inside: $STRIPE.$API.$METHOD(...)
           - metavariable-regex: { metavariable: $API, regex: ^(.*\.)?(paymentIntents|charges|sessions|orders|payments)$ }
           - metavariable-regex: { metavariable: $METHOD, regex: ^(create|update)$ }
@@ -169,7 +171,22 @@ rules:
           - *checked
           - *donation
           - focus-metavariable: $VALUE
-      # 3. An order that is saved.
+      # 3. The currency: 1000 yen is much less than 1000 dollars. Not if the amount next to it
+      #    seems to be the client's too, because then that is already reported.
+      - requires: PRICE
+        patterns:
+          - pattern: "({..., currency: $VALUE, ...})"
+          - pattern-inside: $STRIPE.$API.create(...)
+          - pattern-not:
+              patterns:
+                - pattern-either:
+                    - pattern: "({..., amount: $AMOUNT, ...})"
+                    - pattern: "({..., unit_amount: $AMOUNT, ...})"
+                - metavariable-regex:
+                    metavariable: $AMOUNT
+                    regex: (?i)^(Math\.\w+\(|Number\()*(body\.|item\.)?\w*(amount|price|total)\w{0,10}[\s)]*(\*.*)?$
+          - focus-metavariable: $VALUE
+      # 4. An order that is saved.
       - requires: PRICE
         patterns:
           - &saved-price
@@ -236,13 +253,19 @@ rules:
       taint_assume_safe_indexes: true
     pattern-sources:
       - pattern-either: *from-the-client
-      # As in t04: a type can hide an unpacked value, so compare the names as text. Checks are
-      # then invisible too, so any lower limit on a quantity in this block counts.
+      # As in t04: a type or a default can hide an unpacked value, so compare the names as
+      # text. Checks are then invisible too, so any limit on a quantity in this block counts.
       - patterns:
-          - pattern-inside: |
-              const {..., $NAME, ...} = (await $REQ.json()) as $TYPE;
-              ...
-          - metavariable-regex: *request
+          - pattern-either:
+              - pattern-inside: |
+                  const {..., $NAME, ...} = $SOURCE as $TYPE;
+                  ...
+              - pattern-inside: |
+                  const {..., $NAME = $DEFAULT, ...} = $SOURCE;
+                  ...
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|body|payload)$
           - metavariable-regex: { metavariable: $NAME, regex: &quantity-name '(?i)\w*(quantity|qty|seats)$' }
           - pattern-not-inside:
               patterns:

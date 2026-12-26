@@ -31,3 +31,9 @@ export async function PATCH(request: Request) {
     .eq("id", id);
   return Response.json({ ok: true });
 }
+
+export async function DELETE(request: Request) {
+  const body = await request.json();
+  const { id, quantity = 1 } = body;
+  return Response.json({ refund: PRICES[id].price * quantity });
+}
