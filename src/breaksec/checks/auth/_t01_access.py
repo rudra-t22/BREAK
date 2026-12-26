@@ -76,6 +76,13 @@ _ADMIN_WRAPPER = re.compile(
 )
 _SIGN_IN_WRAPPER = re.compile(r"\bprotect\(\s?\)|\bauth\s+as\s+(?:middleware|proxy)\b")
 
+# `await isAdmin();` asks yes or no and throws the answer away, so it protects nothing.
+# A helper such as requireAdmin() redirects or throws, so it counts however it is called.
+_IGNORED = re.compile(
+    r"(?:[;{}]|\)[ \t]*\n)\s*(?:await\s+)?((?:is|has|can)[A-Z_]\w{0,80})\s?\([^()]{0,200}\)"
+    r"(?=[ \t]*(?:;|\n(?!\s*[&|?.=!])))"
+)
+
 # --- Where conditions are ---
 _IF = re.compile(r"\bif\s?(?=\()")
 # `return isAdmin ? <Panel /> : ...`, also as the first thing inside the page's outer tags.
@@ -112,7 +119,9 @@ class Access:
         if _ADMIN_WRAPPER.search(text):
             return Level.ADMIN
         found = Level.SIGNED_IN if _SIGN_IN_WRAPPER.search(text) else Level.NONE
-        for name in sorted({m[1] or m[2] for m in _CALL.finditer(source.bare, start, end)}):
+        ignored = {m.start(1) for m in _IGNORED.finditer(source.bare, start, end)}
+        calls = _CALL.finditer(source.bare, start, end)
+        for name in sorted({m[1] or m[2] for m in calls if m.start() not in ignored}):
             found = max(found, self.helper(path, start, name, depth))
         judge = _Judge(self, path, start, end, depth)
         use_answers = depth and found is Level.NONE

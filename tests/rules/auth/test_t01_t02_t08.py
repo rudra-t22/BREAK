@@ -111,6 +111,84 @@ def test_message_names_the_key_that_skips_rls():
     assert "secret key" in finding.message
 
 
+@pytest.mark.parametrize(
+    "call, reported",
+    [
+        ("await isAdmin();", True),
+        ("await isAdmin()", True),  # without semicolons
+        ('if (!(await isAdmin())) return new Response("No", { status: 403 });', False),
+        ("const ok = await isAdmin();\n  if (!ok) return;", False),
+        ("await requireAdmin();", False),
+    ],
+)
+def test_a_yes_or_no_answer_must_be_used(call, reported):
+    helpers = (
+        'async function isAdmin() {\n  return (await getRole()) === "admin";\n}\n'
+        'async function requireAdmin() {\n  if (!(await isAdmin())) redirect("/");\n}\n'
+    )
+    route = f"export async function GET() {{\n  {call}\n  return Response.json([]);\n}}\n"
+    assert bool(lines(helpers + route, "app/api/admin/route.ts")) is reported
+
+
+@pytest.mark.parametrize(
+    "table, reported",
+    [("order_items", True), ("user_settings", True), ("menu_items", False), ("settings", False)],
+)
+def test_a_private_table_with_a_public_looking_ending(table, reported):
+    route = (
+        "export async function GET(req, { params }) {\n"
+        f'  return Response.json(await db().from("{table}").select().eq("id", params.id));\n'
+        "}\n"
+    )
+    assert bool(lines(route)) is reported
+
+
+@pytest.mark.parametrize(
+    "rule, reported",
+    [
+        ("public.is_team_member(team_id)", False),
+        ("(auth.jwt() ->> 'sub') = owner", False),
+        ("is_published(id)", True),
+    ],
+)
+def test_policies_that_use_a_helper(rule, reported):
+    route = (
+        "export async function GET(req, { params }) {\n"
+        '  return Response.json(await db().from("projects").select().eq("id", params.id));\n'
+        "}\n"
+    )
+    sql = f'create policy "p" on public.projects using ({rule});\n'
+    assert bool(scan({"app/api/a/route.ts": route, "supabase/migrations/1.sql": sql})) is reported
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "supabase.auth.admin.updateUserById(id, { app_metadata: { role: body.role } })",
+        "client.users.updateUserMetadata(id, { publicMetadata: { role: body.role } })",
+        "client.users.updateUser(id, { privateMetadata: { role: body.role } })",
+    ],
+)
+def test_a_role_from_the_request_in_user_administration(call):
+    route = (
+        "export async function POST(req) {{\n  const body = await req.json();\n  await {};\n}}\n"
+    )
+    assert lines(route.format(call)) == [("t08", 3)]
+    assert lines(route.format(call.replace("body.role", '"member"'))) == []
+
+
+@pytest.mark.parametrize("other, reported", [("buyer", False), ("admin", True)])
+def test_a_sign_up_that_picks_between_two_constants(other, reported):
+    action = (
+        '"use server";\n'
+        "export async function signUp(formData) {\n"
+        f'  const role = formData.get("type") === "seller" ? "seller" : "{other}";\n'
+        "  await supabase.auth.signUp({ options: { data: { role } } });\n"
+        "}\n"
+    )
+    assert bool(lines(action, "app/signup/actions.ts")) is reported
+
+
 HOSTILE = [
     *("(", "{", "/*", "`", "\\'", "(/[", "if (", "const {", "const {a:{", "import {", "a.", "f("),
     *('.from("x")', '.from("x").eq("id", id)', '.from("x").eq("id", ', "!process.env.A"),
