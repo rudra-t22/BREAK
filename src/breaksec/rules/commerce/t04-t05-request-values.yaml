@@ -153,7 +153,7 @@ rules:
                         ...
                 - metavariable-regex: { metavariable: $OURS, regex: "^(?!undefined|null|typeof)[A-Za-z_]" }
           - &donation
-            pattern-not-inside: '$STRIPE.$API.create(<... "=~/donat|\btip\b/i" ...>)'
+            pattern-not-inside: '$STRIPE.$API.create(<... "=~/donat|^tip| tip/i" ...>)'
           - focus-metavariable: $VALUE
       # 2. Another payment call. `price` is not in the list: in Stripe it is a price's id.
       - requires: PRICE

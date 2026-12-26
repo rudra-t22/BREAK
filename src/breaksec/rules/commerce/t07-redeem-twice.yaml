@@ -1,0 +1,51 @@
+# Threat 7: a coupon or gift card that works more than once. The code reads it, checks that it
+# is unused, and then marks it as used. Two requests at the same moment both pass the check.
+# Saving a redemption as a new row is the other form: see checks/commerce/t07_redemptions.py.
+rules:
+  - id: breaksec.t07.redeem-twice
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      This marks a coupon, gift card or invite as used, but the update itself doesn't check
+      that it was still unused. Two requests at the same moment can then both redeem it.
+    metadata:
+      label: manual-check
+      cwe: "CWE-837: Improper Enforcement of a Single, Unique Action"
+      owasp: "API6:2023 Unrestricted Access to Sensitive Business Flows"
+      guidance: >-
+        Put the condition in the update, and give the benefit only if a row changed. Supabase:
+        .update({ used: true }).eq("id", id).eq("used", false).select(). Prisma: updateMany
+        with where: { id, used: false }, then look at count. For a balance or a number of
+        uses, do the check and the change in one database function. If your database already
+        prevents this, you can ignore it.
+    patterns:
+      - pattern-either:
+          - patterns: # used: true, redeemed_at: new Date(), uses: coupon.uses + 1
+              - &save
+                pattern-either:
+                  - pattern: '$DB.from("$TABLE").update({..., $FIELD: $VALUE, ...})'
+                  - pattern: "$DB.$TABLE.$UPDATE({..., data: {..., $FIELD: $VALUE, ...}, ...})"
+                  - pattern: "$DB.update($TABLE).set({..., $FIELD: $VALUE, ...})"
+              - metavariable-regex:
+                  metavariable: $FIELD
+                  regex: (?i)^((is_?|times_?)?(used|redeemed|claimed)(_?(at|by|count|times))?|uses|(use|usage|redemption)s?_?count|redemptions|(current_?)?balance|remaining\w*|uses_?(left|remaining))$
+              - metavariable-regex: { metavariable: $VALUE, regex: ^(?!(false|null|0)$) }
+          - patterns: # status: "redeemed"
+              - *save
+              - metavariable-regex: { metavariable: $FIELD, regex: (?i)^status$ }
+              - metavariable-regex:
+                  metavariable: $VALUE
+                  regex: (?i)^["'`](used|redeemed|claimed|accepted)["'`]$
+      - metavariable-regex:
+          metavariable: $TABLE
+          regex: (?i)\w*(coupon|voucher|promo|gift_?card|referral|invit|discount_?code|redeem)
+      # The update has a condition on the same field, so the second request changes nothing.
+      - pattern-not-inside:
+          patterns:
+            - pattern: '$DB.from("$TABLE").update(...). ... .$FILTER("$FIELD", ...)'
+            - metavariable-regex: { metavariable: $FILTER, regex: ^(eq|neq|is|not|lt|lte|gt|gte)$ }
+      - pattern-not: "$DB.$TABLE.$UPDATE({..., where: <... {..., $FIELD: $CONDITION, ...} ...>, ...})"
+      - pattern-not-inside: "$DB.update($TABLE).set(...).where(<... $COLUMNS.$FIELD ...>)"
+      # Can't judge a transaction: it helps only if it also locks the row.
+      - pattern-not-inside: $CLIENT.$transaction(...)
+      - pattern-not-inside: $CLIENT.transaction(...)
