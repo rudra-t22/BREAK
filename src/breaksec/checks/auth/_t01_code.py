@@ -9,7 +9,6 @@ comments, which bracket closes which, and where each top-level declaration start
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -41,11 +40,11 @@ _PIECE = re.compile(
     r"|(?:type|interface|enum|import|declare)\b|(?<=default\s)|(?<=export\s))",
     re.MULTILINE,
 )
-_WORD_BEFORE = re.compile(r"[\w$.?!]+\Z")
+_NEXT_STATEMENT = re.compile(r";|\n\s*(?:(?:const|let|if|return|await|for|try|export)\b|\}|\n)")
 _IMPORT = re.compile(r"^import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,300})", re.M)
-_ASSIGN = re.compile(
-    r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}]|\{[^{}]{0,200}\}){0,500}\}|\[[^\[\]]{0,200}\])"
-    r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*"
+# (parameters) => { "use server"; ... }
+INLINE_ACTION = re.compile(
+    r"(\([^()]{0,500}\))\s*(?::[^{}]{0,100})?(?:=>\s*)?(\{)\s*[\"']use server[\"']"
 )
 _ENDINGS = ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
 
@@ -72,7 +71,6 @@ class Source:
         self.code = _TOKEN.sub(lambda m: _blank(m) if m["comment"] else m[0], text)
         self.bare = _TOKEN.sub(_blank, text)
         self.pairs = _pairs(self.bare)
-        self._newlines = [m.start() for m in re.finditer("\n", text)]
         # A directive such as "use client" has to come before any code.
         top = self.code.lstrip()[:200].replace("'", '"')
         self.is_client = top.startswith('"use client"')
@@ -82,39 +80,12 @@ class Source:
         self.imports = _imports(self.code)
 
     def line(self, position: int) -> int:
-        return bisect_left(self._newlines, position) + 1
+        return self.code.count("\n", 0, position) + 1
 
-    def statement_end(self, start: int, limit: int = 2000) -> int:
-        """Where a statement ends: at ";" or a line end, but not inside brackets."""
-        position, last = start, min(start + limit, len(self.bare))
-        while position < last:
-            char = self.bare[position]
-            if char in "([{":
-                position = self.pairs.get(position, position)
-            elif char in ";)]}":
-                return position
-            elif char == "\n" and self.bare[start:position].strip():
-                # `.eq(...)` on the next line still belongs to this statement.
-                if self.bare[position : position + 80].lstrip()[:1] not in tuple(".?:&|"):
-                    return position
-            position += 1
-        return last
-
-    def expression_start(self, position: int) -> int:
-        """Go back from the dot in `(await db())\n  .from(` to where the expression starts."""
-        for _ in range(20):  # longer chains hardly exist outside hostile files
-            before = position
-            if self.bare[position] == ".":  # it may be on the line below the rest
-                low = max(position - 200, 0)
-                position = low + len(self.bare[low:position].rstrip())
-            if self.bare[position - 1 : position] in (")", "]"):
-                position = self.pairs.get(position - 1, position)
-            else:
-                word = _WORD_BEFORE.search(self.bare, max(position - 100, 0), position)
-                position = word.start() if word else position
-            if position == before or position == 0:
-                break
-        return position
+    def statement_end(self, start: int, limit: int = 500) -> int:
+        """Roughly where a statement ends: at ";", or before a line that starts a new one."""
+        end = _NEXT_STATEMENT.search(self.bare, start, start + limit)
+        return end.start() if end else min(start + limit, len(self.bare))
 
 
 def _blank(token: re.Match[str]) -> str:
@@ -194,16 +165,12 @@ def find_declaration(repo: Repo, path: str, name: str) -> tuple[str, Piece] | No
     source = parse(repo.files[path])
     if name in source.by_name:
         return path, source.by_name[name]
-    if name not in source.imports:
-        return None
-    original, origin = source.imports[name]
+    original, origin = source.imports.get(name, ("", ""))
     file = imported_file(repo, path, origin)
-    if file is None:
-        return None
-    other = parse(repo.files[file])
-    default = next((p for p in other.pieces if p.default), None)
-    piece = default if original == "default" else other.by_name.get(original)
-    return (file, piece) if piece else None
+    for piece in parse(repo.files[file]).pieces if file else ():
+        if piece.default if original == "default" else piece.name == original:
+            return file, piece
+    return None
 
 
 def bound_names(target: str) -> list[str]:
@@ -211,8 +178,3 @@ def bound_names(target: str) -> list[str]:
     parts = (part.split("=")[0].split(":")[-1] for part in target.split(","))
     names = (part.strip(" .{}[]\r\n\t") for part in parts)
     return [name for name in names if name]
-
-
-def assignments(source: Source, start: int, end: int) -> list[tuple[str, int]]:
-    """(what is on the left, where the right side starts) for each const, let and var."""
-    return [(m[1], m.end()) for m in _ASSIGN.finditer(source.code, start, end)]

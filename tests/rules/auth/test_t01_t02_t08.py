@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from breaksec.checks.auth import t01_admin, t02_object_owner, t08_self_assigned_role
-from breaksec.checks.auth._t01_middleware import matcher_covers
-from breaksec.checks.auth.t01_admin import address, is_admin_path
+from breaksec.checks.auth._t01_middleware import _address, matcher_covers
+from breaksec.checks.auth.t01_admin import is_admin_path
 from breaksec.models import Repo
 
 CHECKS = (t01_admin, t02_object_owner, t08_self_assigned_role)
@@ -39,9 +39,9 @@ def test_admin_paths(path, admin):
 
 
 def test_address():
-    assert address("(shop)/admin/users/[id]/page.tsx") == "/admin/users/[id]"
-    assert address("admin/index.tsx") == "/admin"
-    assert address("api/admin/export.ts") == "/api/admin/export"
+    assert _address("(shop)/admin/users/[id]/page.tsx") == "/admin/users/[id]"
+    assert _address("admin/index.tsx") == "/admin"
+    assert _address("api/admin/export.ts") == "/api/admin/export"
 
 
 @pytest.mark.parametrize(
@@ -97,7 +97,7 @@ def test_message_names_the_key_that_skips_rls():
     [finding] = scan({"app/api/a/route.ts": route})
     assert "may already prevent" in finding.message
     [finding] = scan({"app/api/a/route.ts": route + "const key = process.env.SERVICE_ROLE_KEY;\n"})
-    assert "ignores row-level security" in finding.message
+    assert "secret key" in finding.message
 
 
 HOSTILE = [
