@@ -170,7 +170,10 @@ rules:
           - pattern: "new $LIBRARY.IncomingForm({..., filter: $FILTER, ...})"
           # The type can also be checked after the library has read the form.
           - patterns:
-              - *library
+              - pattern-either:
+                  - pattern: formidable(...)
+                  - pattern: new IncomingForm(...)
+                  - pattern: new $LIBRARY.IncomingForm(...)
               - pattern-inside: |
                   $FORM = $CALL;
                   ...
@@ -316,7 +319,8 @@ rules:
               - pattern: "new PutObjectCommand({..., Key: $KEY, ...})"
               - pattern: "$STORAGE.upload($KEY, $BODY, {..., upsert: true, ...})"
           # Only the name, or a fixed folder and the name.
-          - metavariable-regex: { metavariable: $KEY, regex: '^(\w+\.name|`[\w/-]*\$\{\w+\.name\}`)$' }
+          # (Semgrep leaves out the last "}" and "`" of a template.)
+          - metavariable-regex: { metavariable: $KEY, regex: '^(\w+\.name|`[\w/-]*\$\{\w+\.name\}?`?)$' }
 
   - id: breaksec.t12.upload-allows-svg
     languages: [javascript, typescript]

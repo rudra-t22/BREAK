@@ -86,64 +86,70 @@ rules:
               - pattern: $LIST.includes($TEXT)
               - pattern: $LIST.has($TEXT)
           - focus-metavariable: $TEXT
+      # One of a fixed list of values, checked by zod.
+      - label: CHECKED
+        patterns:
+          - pattern: $TEXT
+          - pattern-inside: |
+              const $SCHEMA = z.object({..., $TEXT: z.enum(...), ...});
+              ...
     pattern-sanitizers: &prompt-sanitizers
       - pattern: $TEXT.length
       - pattern: Number(...)
       - pattern: parseInt(...)
       # Text looked up in a fixed list: TONES[tone].
       - patterns:
-          - pattern: $LIST[$KEY]
+          - pattern-either:
+              - pattern: $LIST[$KEY]
+              - pattern: $LIST.get($KEY)
           - metavariable-regex: { metavariable: $LIST, regex: "^[A-Z][A-Z0-9_]*$" }
     pattern-sinks:
       - requires: USER and not CHECKED
-        patterns: &system-prompt
-          - pattern-either:
-              # The piece of user text inside a template: `You are ${persona}`...
-              - patterns:
-                  - pattern: $TEXT
-                  - pattern-inside: "`...${$TEXT}...`"
-                  # Only the innermost template counts: ${tone ? `Tone: ${tone}` : ""}.
-                  - pattern-not: "`...${$INNER}...`"
-                  # One of a fixed list of values, checked by zod.
-                  - pattern-not-inside: |
-                      const $SCHEMA = z.object({..., $TEXT: z.enum(...), ...});
-                      ...
-              # ...or, without a template, the whole prompt.
-              - patterns:
-                  - pattern: $PROMPT
-                  - pattern-not: "<... `...${$INNER}...` ...>"
-          - pattern-inside:
-              patterns:
-                - pattern-either:
-                    - pattern: "({..., role: 'system', content: $PROMPT, ...})"
-                    - pattern: "({..., role: 'developer', content: $PROMPT, ...})"
-                    - pattern: "({..., model: $MODEL, system: $PROMPT, ...})"
-                    - pattern: "({..., model: $MODEL, instructions: $PROMPT, ...})"
-                    - pattern: "({..., systemInstruction: $PROMPT, ...})"
-                    - pattern: new SystemMessage($PROMPT)
-                    # The prompt gets a name first: const systemPrompt = `...`.
-                    - patterns:
-                        - pattern-either:
-                            - pattern: $NAME = $PROMPT
-                            - pattern: $NAME += $PROMPT
-                            - pattern: "function $NAME(...) { ... return $PROMPT; }"
-                            - pattern: $NAME = (...) => $PROMPT
-                        - metavariable-regex: &prompt-name
-                            metavariable: $NAME
-                            regex: (?i)^\w*(system_?(prompt|message|instructions?|content)|^system|^instructions)$
-                - focus-metavariable: $PROMPT
-          # A prompt built under such a name was already reported there.
-          - pattern-not:
-              patterns:
-                - pattern: $NAME
-                - metavariable-regex: *prompt-name
-                - pattern-inside: |
-                    $NAME = $VALUE;
-                    ...
-          - pattern-not:
-              patterns:
-                - pattern: $NAME(...)
-                - metavariable-regex: *prompt-name
+        pattern-either: &system-prompt
+          # Each piece of a template: `You are ${persona}`.
+          - patterns:
+              - &prompt-place
+                pattern-either:
+                  - pattern: "({..., role: 'system', content: $PROMPT, ...})"
+                  - pattern: "({..., role: 'developer', content: $PROMPT, ...})"
+                  - pattern: "({..., model: $MODEL, system: $PROMPT, ...})"
+                  - pattern: "({..., model: $MODEL, instructions: $PROMPT, ...})"
+                  - pattern: "({..., systemInstruction: $PROMPT, ...})"
+                  - pattern: new SystemMessage($PROMPT)
+                  # The prompt gets a name first: const systemPrompt = `...`.
+                  - patterns:
+                      - pattern-either:
+                          - pattern: $NAME = $PROMPT
+                          - pattern: $NAME += $PROMPT
+                          - pattern: "function $NAME(...) { ... return $PROMPT; }"
+                          - pattern: $NAME = (...) => $PROMPT
+                      - metavariable-regex: &prompt-name
+                          metavariable: $NAME
+                          regex: (?i)^\w*(system_?(prompt|message|instructions?|content)|^system|^instructions)$
+              - metavariable-pattern:
+                  metavariable: $PROMPT
+                  patterns:
+                    - pattern: "`...${$TEXT}...`"
+                    # In ${tone ? `Tone: ${tone}` : ""}, the inner template is a piece of its own.
+                    - metavariable-regex: { metavariable: $TEXT, regex: "^[^`]" }
+              - focus-metavariable: $TEXT
+          # A prompt without a template, as a whole.
+          - patterns:
+              - pattern: $PROMPT
+              - metavariable-regex: { metavariable: $PROMPT, regex: "^[^`]*+$" }
+              - pattern-inside: { patterns: [*prompt-place, focus-metavariable: $PROMPT] }
+              # A prompt built under such a name was already reported there.
+              - pattern-not:
+                  patterns:
+                    - pattern: $NAME
+                    - metavariable-regex: *prompt-name
+                    - pattern-inside: |
+                        $NAME = $VALUE;
+                        ...
+              - pattern-not:
+                  patterns:
+                    - pattern: $NAME(...)
+                    - metavariable-regex: *prompt-name
 
   - id: breaksec.t10.unknown-text-in-system-prompt
     languages: [javascript, typescript]
@@ -157,7 +163,7 @@ rules:
     pattern-sanitizers: *prompt-sanitizers
     pattern-sinks:
       - requires: MAYBE and not USER and not CHECKED
-        patterns: *system-prompt
+        pattern-either: *system-prompt
 
   # The next three rules follow the model's answer to code that acts on it.
   - id: breaksec.t10.model-output-run-as-code
@@ -212,7 +218,9 @@ rules:
       - pattern: parseFloat(...)
       # Looked up in a fixed list: ACTIONS[answer].
       - patterns:
-          - pattern: $LIST[$KEY]
+          - pattern-either:
+              - pattern: $LIST[$KEY]
+              - pattern: $LIST.get($KEY)
           - metavariable-regex: { metavariable: $LIST, regex: "^[A-Z][A-Z0-9_]*$" }
     pattern-sinks:
       - requires: ANSWER and not CHECKED
