@@ -4,7 +4,10 @@ export default function Home() {
       <h1>BREAK demo</h1>
       <p>This app is vulnerable on purpose. Never deploy it.</p>
       <ul>
+        <li><a href="/t01-shop/admin">Admin page (threat 1)</a>, <a href="/t01-shop/fixed/admin">fixed by hand</a></li>
+        <li><a href="/t02-orders">Orders (threat 2)</a>, <a href="/t02-orders/fixed">fixed by hand</a></li>
         <li><a href="/t03-ai-chat">AI chat (threat 3)</a>, <a href="/t03-ai-chat/fixed">fixed by hand</a></li>
+        <li><a href="/t08-signup">Sign up (threat 8)</a>, <a href="/t08-signup/fixed">fixed by hand</a></li>
         <li><a href="/t09-login-code">Login codes (threat 9)</a></li>
         <li><a href="/t14-notes">Public database (threat 14)</a></li>
         <li><a href="/t13-env-file">Committed .env (threat 13)</a></li>
