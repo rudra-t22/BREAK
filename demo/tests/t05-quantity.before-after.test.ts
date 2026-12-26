@@ -4,7 +4,7 @@ import { POST as fixed } from "../app/t05-quantity/fixed/api/route";
 import { getCredit } from "../lib/t05/shop";
 
 // BREAK can't fix this route by itself, so this compares it with a version that was fixed by
-// hand. The sticker route has an automatic fix: see t05-stickers.*.test.ts.
+// hand.
 
 /** Order posters and return the status, and how much the customer's credit changed. */
 async function orderPosters(route: typeof vulnerable, quantity: number) {

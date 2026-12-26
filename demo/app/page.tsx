@@ -13,8 +13,10 @@ export default function Home() {
         <li><a href="/t07-gift-card">Gift card (threat 7)</a>, <a href="/t07-gift-card/fixed">fixed by hand</a></li>
         <li><a href="/t08-signup">Sign up (threat 8)</a>, <a href="/t08-signup/fixed">fixed by hand</a></li>
         <li><a href="/t09-login-code">Login codes (threat 9)</a></li>
+        <li><a href="/t12-avatar">Avatar upload (threat 12)</a>, <a href="/t12-avatar/fixed">fixed by hand</a></li>
         <li><a href="/t14-notes">Public database (threat 14)</a></li>
         <li><a href="/t13-env-file">Committed .env (threat 13)</a></li>
+        <li><a href="/t10-shop-assistant">Shop assistant (threat 10)</a>, <a href="/t10-shop-assistant/fixed">fixed by hand</a></li>
         <li><a href="/t11-profile">Profile (threat 11)</a></li>
       </ul>
     </main>
