@@ -31,10 +31,15 @@ def scan(repo: Repo) -> ScanResult:
 
 def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
     findings = list(code.code_findings)
+    warnings = [*repo.warnings, *code.warnings]
     for module in _modules(checks):
-        findings += module.check(repo)
+        try:
+            findings += module.check(repo)
+        except Exception as error:  # a hostile file must not be able to stop the scan
+            name = module.__name__.rsplit(".", 1)[-1]
+            warnings.append(f"NOT CHECKED: {name} crashed ({type(error).__name__})")
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
-    return ScanResult(findings, [*repo.warnings, *code.warnings], code.unparsed, code.code_findings)
+    return ScanResult(findings, warnings, code.unparsed, code.code_findings)
 
 
 def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:

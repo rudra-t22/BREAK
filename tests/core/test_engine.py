@@ -126,6 +126,22 @@ def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsy
     assert "stopped after" in capsys.readouterr().err
 
 
+def test_a_crashing_check_does_not_hide_other_findings(fixer, app, monkeypatch, capsys):
+    def crash(_):
+        raise ValueError("text from the scanned repo")
+
+    crashing = SimpleNamespace(__name__="breaksec.checks.x.crashing", check=crash)
+    monkeypatch.setattr(engine, "_modules", lambda p: [crashing] if p is engine.checks else [])
+    (app / "a.js").write_text("good();\n")
+    assert cli.main(["scan", str(app)]) == 2
+    (app / "a.js").write_text("bad();\n")
+    assert cli.main(["scan", str(app)]) == 1
+    out = capsys.readouterr().out
+    assert out.count("NOT CHECKED: crashing crashed (ValueError)") == 2
+    assert "breaksec.t99.test-rule" in out
+    assert "text from the scanned repo" not in out
+
+
 def test_unparsable_code_gives_a_warning(fixer, app, capsys):
     (app / "a.js").write_text("const x = = ((;\n")
     assert cli.main(["scan", str(app)]) == 2
