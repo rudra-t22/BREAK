@@ -10,6 +10,7 @@ import pytest
 from breaksec import cli, engine, semgrep_runner
 from breaksec.diff import unified_diff
 from breaksec.models import Fix, Repo
+from breaksec.safety import load_repo
 
 RULE = """
 rules:
@@ -201,3 +202,19 @@ def test_an_internal_error_is_not_mistaken_for_findings(app, monkeypatch, capsys
     monkeypatch.setattr(cli, "scan", lambda _: 1 / 0)
     assert cli.main(["scan", str(app)]) == 2
     assert "internal error" in capsys.readouterr().err
+
+
+def test_a_fake_webhook_is_reported_once(app):
+    """Only the path shows that this is a webhook, so two rules see the same mistake."""
+    route = app / "app" / "api" / "webhooks" / "payments" / "route.ts"
+    route.parent.mkdir(parents=True)
+    route.write_text(
+        "export async function POST(request: Request) {\n"
+        "  const event = await request.json();\n"
+        '  await db.order.update({ where: { id: event.orderId }, data: { status: "paid" } });\n'
+        "  return Response.json({ ok: true });\n"
+        "}\n"
+    )
+    found = [f.rule_id for f in engine.scan(load_repo(app)).findings if ".t06." in f.rule_id]
+    assert len(found) == 1
+    assert found[0].startswith("breaksec.t06.webhook-")

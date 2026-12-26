@@ -13,6 +13,8 @@ from breaksec import checks, fixers
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
 from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 
+PAID = "breaksec.t06.paid-without-proof"
+OWNER = "breaksec.t02.object-by-request-id"
 MAX_FINDINGS = 1_000  # more than anyone reads; a hostile file can hold many thousands
 
 
@@ -44,11 +46,23 @@ def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
         except Exception as error:  # a hostile file must not be able to stop the scan
             name = module.__name__.rsplit(".", 1)[-1]
             warnings.append(f"NOT CHECKED: {name} crashed ({type(error).__name__})")
+    findings = _one_per_mistake(findings)
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
     if len(findings) > MAX_FINDINGS:
         warnings.append(f"showing the first {MAX_FINDINGS} of {len(findings)} findings")
         findings = findings[:MAX_FINDINGS]
     return ScanResult(findings, warnings, code.unparsed, code.code_findings)
+
+
+def _one_per_mistake(findings: list[Finding]) -> list[Finding]:
+    """Drop a finding if a clearer one already covers the same mistake."""
+    # A webhook that anyone can fake also marks orders as paid without proof. The rule for
+    # "paid" can't know that it is looking at a webhook, because Semgrep never sees paths.
+    webhooks = {f.path for f in findings if f.rule_id.startswith("breaksec.t06.webhook-")}
+    findings = [f for f in findings if not (f.rule_id == PAID and f.path in webhooks)]
+    # Marking any order as paid is the bigger problem than whose order it is.
+    paid = {(f.path, f.line) for f in findings if f.rule_id == PAID}
+    return [f for f in findings if not (f.rule_id == OWNER and (f.path, f.line) in paid)]
 
 
 def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:

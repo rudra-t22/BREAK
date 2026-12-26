@@ -5,7 +5,7 @@ nothing connects that row to the signed-in user. Who may see what is a business 
 code can't tell us, so this is a hint for a person ("manual-check").
 
 Quiet on purpose: public tables such as products, browser code (there only the database's
-own rules can help), and everything below /admin (threat 1).
+own rules can help), webhooks (threat 6), and everything below /admin (threat 1).
 """
 
 from __future__ import annotations
@@ -159,6 +159,7 @@ def check(repo: Repo) -> list[Finding]:
     protected = _tables_with_policies(repo)
     findings = []
     for path in repo.files:
-        if is_code(path) and not is_admin_path(path):
+        # A webhook is called by another company's server, so there is no signed-in visitor.
+        if is_code(path) and not is_admin_path(path) and "webhook" not in path.lower():
             findings += _check_file(access, path, protected)
     return findings
