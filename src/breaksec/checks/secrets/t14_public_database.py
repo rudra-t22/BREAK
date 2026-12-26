@@ -4,18 +4,16 @@ A browser talks to Supabase directly, with a key that every visitor can see. The
 thing between a visitor and a table is row-level security (RLS): rules inside Postgres
 that decide, for each row, who may read or change it.
 
-We "replay" the repo's SQL files in the order Supabase runs them, remember only what
-matters for RLS, and report what is still open at the end. No SQL is ever executed.
+_sql.py cuts SQL files into statements, _t14_replay.py follows what they do to each table,
+and this file chooses which files to read and reports what is still open at the end.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
-from typing import NamedTuple
 
-from breaksec.checks.secrets._sql import Token, Unclosed, statements
+from breaksec.checks.secrets._t14_replay import VISITORS, Database, Place, Policy, is_migration
 from breaksec.models import Finding, Label, Repo
 
 NO_RLS = "breaksec.t14.table-without-rls"
@@ -27,222 +25,15 @@ NOT_CHECKED = "breaksec.t14.sql-not-checked"
 # Far above any real project. Reading this much takes a few seconds.
 MAX_SQL_CHARS = 5_000_000
 
-# --- Part 1: replay the statements ---------------------------------------------------
+# Undo steps, and tests, which clean up after themselves.
+_NOT_REPLAYED = re.compile(
+    r"(^|/)(rollbacks?|down|undo|supabase/tests)/|(^|/|\.)(down|rollback|undo)\.sql$",
+    re.IGNORECASE,
+)
+# Supabase makes the tables in these schemas itself, and protects them.
+_BUILT_IN = {"auth", "storage", "extensions"}
 
-
-class Place(NamedTuple):
-    path: str
-    line: int
-
-
-Name = tuple[str, str]  # schema, table
-
-
-@dataclass
-class Policy:
-    place: Place
-    clauses: dict[str, list[str]]  # "for", "to", "using"... -> the words that follow
-
-
-@dataclass
-class Table:
-    created: Place | None = None  # None if we only saw it being changed
-    has_rls: bool = False
-    disabled: Place | None = None
-    loop: Place | None = None  # code that may have switched RLS on for this table
-    policies: dict[str, Policy] = field(default_factory=dict)
-
-
-def _find(words: list[str], phrase: str) -> int:
-    """The position of these words, or -1."""
-    wanted = phrase.split()
-    for i in range(len(words) - len(wanted) + 1):
-        if words[i] == wanted[0] and words[i : i + len(wanted)] == wanted:
-            return i
-    return -1
-
-
-def _skip(words: list[str], pos: int, *phrases: str) -> int:
-    """Step over optional words such as `if exists`."""
-    for phrase in phrases:
-        wanted = phrase.split()
-        if words[pos : pos + len(wanted)] == wanted:
-            pos += len(wanted)
-    return pos
-
-
-def _clauses(words: list[str]) -> dict[str, list[str]]:
-    """Split the end of a policy into its parts, ignoring keywords inside brackets."""
-    clauses: dict[str, list[str]] = {}
-    part: list[str] = []
-    depth = 0
-    for word in words:
-        if depth == 0 and word in ("as", "for", "to", "using", "with"):
-            part = clauses[word] = []
-        else:
-            depth += (word == "(") - (word == ")")
-            part.append(word)
-    return clauses
-
-
-class Database:
-    """What we know about the tables after the statements so far."""
-
-    def __init__(self) -> None:
-        self.tables: dict[Name, Table] = {}
-        self.since_loop: list[Table] = []  # tables left open since the last such loop
-        self.unclosed: list[Place] = []
-        self.path = ""
-        self.schema = "public"  # where a table goes if its name has no schema
-
-    def run_file(self, path: str, text: str) -> None:
-        self.path, self.schema = path, "public"
-        # dbmate and goose keep the undo steps in the same file, below such a comment.
-        text = re.split(r"(?im)^--[ \t]*(?:migrate:down|\+goose down)", text)[0]
-        for statement in statements(text.removeprefix("\ufeff")):
-            if isinstance(statement, Unclosed):
-                self.unclosed.append(Place(path, statement.line))
-            elif statement[0].text == "do":
-                self._run_do_block(statement)
-            else:
-                self._run(statement)
-
-    def _run_do_block(self, statement: list[Token]) -> None:
-        """`do $$ ... $$` runs its body right away, unlike `create function`."""
-        body = next((t for t in statement if t.text[0] in "$'"), None)
-        if body is None:
-            return
-        words: list[str] = []
-        for inner in statements(body.text[1:], body.line):
-            if isinstance(inner, Unclosed):
-                self.unclosed.append(Place(self.path, inner.line))
-                break
-            words += [t.text for t in inner]
-            for i, token in enumerate(inner):
-                # Skip what can stand before a statement here, such as `if ... then`.
-                starts = i == 0 or inner[i - 1].text in ("begin", "then", "else", "loop")
-                if starts and token.text in ("create", "alter", "drop"):
-                    self._run(inner[i:])
-                    break
-        self._run_dynamic_sql(words, Place(self.path, statement[0].line))
-
-    def _run_dynamic_sql(self, words: list[str], place: Place) -> None:
-        """Handle a loop that builds `alter table ... enable row level security` as text."""
-        strings = [w[1:] for w in words if w[0] in "$'"]
-        if "execute" not in words or not any(
-            "enable row level security" in " ".join(s.lower().split()) for s in strings
-        ):
-            return
-        # If the loop asks Postgres for its list of tables, we can't know which it gets.
-        unknown = any(w.strip('"') in ("pg_tables", "pg_class", "tables") for w in words)
-        names = {s.removeprefix("public.") for s in strings}
-        if unknown:
-            for table in self.since_loop:
-                table.loop, table.disabled = place, None
-            self.since_loop = []
-            return
-        for name in names:
-            if table := self.tables.get(("public", name)):
-                table.has_rls, table.disabled = True, None
-
-    def _name(self, words: list[str], pos: int) -> tuple[Name, int]:
-        """Read `table` or `schema.table`. Also returns the position after it."""
-        parts = [self.schema, words[pos] if pos < len(words) else ""]
-        pos += 1
-        while words[pos : pos + 1] == ["."]:
-            parts += words[pos + 1 : pos + 2]
-            pos += 2
-        schema, name = (part.removeprefix('"') for part in parts[-2:])
-        return (schema, name), pos
-
-    def _table(self, name: Name) -> Table:
-        return self.tables.setdefault(name, Table())
-
-    def _run(self, statement: list[Token]) -> None:
-        words = [t.text for t in statement]
-        if words[0] == "create":
-            pos = _skip(words, 1, "unlogged")  # temporary and foreign tables don't match
-            if words[pos : pos + 1] == ["table"]:
-                self._create_table(words, pos + 1, statement[0].line)
-        if words[:2] == ["alter", "table"]:
-            self._alter_table(statement, words)
-        elif words[:2] == ["drop", "table"]:
-            self._drop_tables(words)
-        elif words[1:2] == ["policy"]:
-            self._change_policy(words, statement[0].line)
-        elif words[0] == "set":
-            pos = _skip(words, 1, "local", "session")
-            # set search_path = app, public: new tables now go into app
-            names = [w.strip("\"'") for w in words[pos + 2 :] if w not in (",", '"$user')]
-            if words[pos : pos + 1] == ["search_path"] and names:
-                self.schema = names[0] or "public"
-
-    def _create_table(self, words: list[str], pos: int, line: int) -> None:
-        name, _ = self._name(words, _skip(words, pos, "if not exists"))
-        table = self._table(name)
-        # A second `create table` for the same name is a copy, for example in schema.sql.
-        if not table.created:
-            table.created = Place(self.path, line)
-            self.since_loop.append(table)
-
-    def _alter_table(self, statement: list[Token], words: list[str]) -> None:
-        name, pos = self._name(words, _skip(words, 2, "if exists", "only"))
-        if words[pos : pos + 2] == ["rename", "to"]:
-            self._move(name, (name[0], self._name(words, pos + 2)[0][1]))
-        elif words[pos : pos + 2] == ["set", "schema"]:
-            self._move(name, (self._name(words, pos + 2)[0][1], name[1]))
-        elif _find(words, "enable row level security") >= 0:
-            table = self._table(name)
-            table.has_rls, table.disabled = True, None
-        elif (at := _find(words, "disable row level security")) >= 0:
-            table = self._table(name)
-            table.has_rls, table.loop = False, None
-            table.disabled = Place(self.path, statement[at].line)
-            self.since_loop.append(table)
-
-    def _move(self, old: Name, new: Name) -> None:
-        if old in self.tables:
-            self.tables[new] = self.tables.pop(old)
-
-    def _drop_tables(self, words: list[str]) -> None:
-        pos = _skip(words, 2, "if exists")
-        while pos < len(words):
-            name, pos = self._name(words, pos)
-            table = self.tables.get(name)
-            # Nobody knows if a script such as reset.sql was run. Outside the migrations,
-            # a drop only counts for a table that the same file created.
-            same_file = table and table.created and table.created.path == self.path
-            if same_file or is_migration(self.path):
-                self.tables.pop(name, None)
-            if words[pos : pos + 1] != [","]:
-                break
-            pos += 1
-
-    def _change_policy(self, words: list[str], line: int) -> None:
-        pos = _skip(words, 2, "if exists")
-        if words[pos + 1 : pos + 2] != ["on"]:
-            return
-        policy = words[pos].removeprefix('"')
-        name, end = self._name(words, pos + 2)
-        policies = self._table(name).policies
-        if words[0] == "create":
-            policies[policy] = Policy(Place(self.path, line), _clauses(words[end:]))
-        elif words[0] == "drop":
-            policies.pop(policy, None)
-        elif words[0] == "alter" and policy in policies:
-            if words[end : end + 2] == ["rename", "to"]:
-                policies[words[-1].removeprefix('"')] = policies.pop(policy)
-            else:
-                policies[policy].clauses |= _clauses(words[end:])
-
-
-# --- Part 2: which files, in which order ---------------------------------------------
-
-
-def is_migration(path: str) -> bool:
-    """Migrations run once each, in the order of their names."""
-    *folders, name = path.split("/")
-    return "migrations" in folders or name[0].isdigit()
+# --- Part 1: which files, in which order ---------------------------------------------
 
 
 def uses_supabase(repo: Repo) -> bool:
@@ -256,18 +47,14 @@ def uses_supabase(repo: Repo) -> bool:
 
 def _projects(paths: Iterable[str]) -> dict[str, list[str]]:
     """Group files by the folder that holds `supabase/`: a repo can have several apps."""
-    paths = [
-        p
-        for p in paths
-        if p.lower().endswith(".sql")
-        # Undo steps, and tests, which clean up after themselves.
-        and not p.endswith(("/down.sql", ".down.sql"))
-        and "supabase/tests/" not in p
-    ]
-    roots = {p[: ("/" + p).index("/supabase/")] for p in paths if "/supabase/" in "/" + p}
+    paths = [p for p in paths if p.lower().endswith(".sql") and not _NOT_REPLAYED.search(p)]
+    # Only with migrations in it. In many apps lib/supabase/ just holds helper code.
+    marker = "/supabase/migrations/"
+    roots = {p[: ("/" + p).index(marker)] for p in paths if marker in "/" + p}
     projects: dict[str, list[str]] = {}
-    # Migrations come first, because they are what Supabase really runs.
-    for path in sorted(paths, key=lambda p: (not is_migration(p), p)):
+    # Other files come first. A schema.sql is usually the first version of the database,
+    # and the migrations, which are what Supabase really runs, then have the last word.
+    for path in sorted(paths, key=lambda p: (is_migration(p), p)):
         folders = path.split("/")[:-1]
         above = ("".join(f + "/" for f in folders[:n]) for n in range(len(folders), 0, -1))
         root = next((folder for folder in above if folder in roots), "")
@@ -275,7 +62,7 @@ def _projects(paths: Iterable[str]) -> dict[str, list[str]]:
     return projects
 
 
-# --- Part 3: what to report ----------------------------------------------------------
+# --- Part 2: what to report ----------------------------------------------------------
 
 _ENABLE = (
     "Row-level security (RLS) makes Postgres check, for every row, who may read or change "
@@ -290,8 +77,8 @@ _FILES_ONLY = (
     "in the Supabase dashboard too."
 )
 _TIGHTEN = (
-    "Replace `true` with a rule about the row, for example "
-    "`using ((select auth.uid()) = user_id)`. If only your server needs this, delete the "
+    "Replace the condition with a rule about the row, for example "
+    "`{} ((select auth.uid()) = user_id)`. If only your server needs this, delete the "
     "policy: the secret (service_role) key skips row-level security anyway. "
 )
 
@@ -306,49 +93,61 @@ def _finding(
     return Finding(rule_id, place.path, place.line, message, guidance, label, cwe, owasp)
 
 
-def _always_true(words: list[str]) -> bool:
-    return [w for w in words if w not in ("(", ")")] in (["true"], ["1", "=", "1"])
+def _passes(words: list[str]) -> str:
+    """Who gets through this condition: "everyone", "signed-in", or "" for a real rule."""
+    text = " ".join(w for w in words if w not in ("(", ")", "select"))
+    # A database dump writes the same condition with these extras.
+    for extra in (" : : text", " as uid", " as role"):
+        text = text.replace(extra, "")
+    if text in ("true", "1 = 1"):
+        return "everyone"
+    if text in ("auth . uid is not null", "auth . role = 'authenticated"):
+        return "signed-in"
+    return ""
 
 
-def _policy_problem(policy: Policy) -> str:
-    """Who can do what because of this policy. Empty if it looks fine."""
+def _policy_problem(policy: Policy) -> tuple[str, str]:
+    """What is wrong with this policy, and which part to change. Empty if it looks fine."""
     clauses = policy.clauses
     if "restrictive" in clauses.get("as", []):
-        return ""  # this kind can only take access away
+        return "", ""  # this kind can only take access away
     command = (clauses.get("for") or ["all"])[0]
     roles = {w.removeprefix('"') for w in clauses.get("to", ["public"])}
     everyone = bool(roles & {"public", "anon"})
     # `using` picks the existing rows, `with check` judges the new ones.
-    can_change = command in ("all", "update", "delete") and _always_true(clauses.get("using", []))
-    can_add = command in ("all", "insert") and _always_true(clauses.get("with", [])[1:])
+    change = _passes(clauses.get("using", [])) if command in ("all", "update", "delete") else ""
+    add = _passes(clauses.get("with", [])[1:]) if command in ("all", "insert") else ""
     what = {"update": "change", "delete": "delete"}.get(command, "change or delete")
-    if can_change and everyone:
+    if change == "everyone" and everyone:
         return (
             f"This policy lets anyone on the internet {what} every row. The public key it "
             "needs is in every visitor's browser."
-        )
-    if can_change and "authenticated" in roles:
+        ), "using"
+    if change and roles & {"public", "authenticated"}:
         return (
             f"This policy lets every signed-in user {what} every row, including other "
             "people's. Usually anyone can sign up."
-        )
-    if can_add and everyone:
+        ), "using"
+    if add == "everyone" and everyone:
         return (
             "This policy lets anyone on the internet add rows, with any content and as "
             "many as they like. That can be intended, for example for a contact form."
-        )
-    return ""
+        ), "with check"
+    return "", ""
 
 
 def _report(db: Database) -> Iterator[Finding]:
     loops = set()
-    for (schema, _), table in db.tables.items():
-        # Supabase's API serves the public schema, and files through storage.objects.
-        if schema in ("public", "storage"):
+    tables = [(schema, t) for schema, named in db.schemas.items() for t in named.values()]
+    for schema, table in tables:
+        # Visitors also reach storage.objects, through Supabase's file storage.
+        if schema in db.exposed | {"storage"}:
             for policy in table.policies.values():
-                if problem := _policy_problem(policy):
-                    yield _finding(OPEN_POLICY, policy.place, problem, _TIGHTEN + _FILES_ONLY)
-        if schema != "public" or table.has_rls:
+                problem, clause = _policy_problem(policy)
+                if problem:
+                    guidance = _TIGHTEN.format(clause) + _FILES_ONLY
+                    yield _finding(OPEN_POLICY, policy.place, problem, guidance)
+        if schema not in db.exposed - _BUILT_IN or table.blocked >= VISITORS:
             continue
         if table.disabled:
             yield _finding(
@@ -358,6 +157,8 @@ def _report(db: Database) -> Iterator[Finding]:
                 "public key, which is in every visitor's browser, can read and change it.",
                 _ENABLE + _FILES_ONLY,
             )
+        elif table.has_rls:
+            continue
         elif table.loop:
             loops.add(table.loop)
         elif table.created:
