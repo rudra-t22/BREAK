@@ -722,7 +722,9 @@ requests==2.34.2 \
     #   semgrep
 rich==15.0.0 \
     --hash=sha256:33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb
-    # via semgrep
+    # via
+    #   -r requirements.in
+    #   semgrep
 rpds-py==2026.12.2 \
     --hash=sha256:018b16474b9d935917641e695165bfa2a6e45753635e730129defd5f420530d6 \
     --hash=sha256:036d61b66db5b90dd2eaf7a5fec81e42b9e67343f9b8e51891779a944538276e \

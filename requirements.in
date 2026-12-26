@@ -1,2 +1,4 @@
 # What BREAK needs to run. Locked with hashes in requirements.txt.
 semgrep==1.190.0
+# The terminal look. Semgrep needs it too, so it adds nothing new.
+rich==15.0.0
