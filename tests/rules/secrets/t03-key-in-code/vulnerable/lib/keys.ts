@@ -1,0 +1,12 @@
+export const restricted = "rk_live_FAKEfakeFAKE1234";
+export const webhook = process.env.WEBHOOK_SECRET || "whsec_FAKEfakeFAKE1234";
+export const supabase = "sb_secret_FAKEfakeFAKE12";
+export const anthropic = "sk-ant-FAKEfakeFAKE1234";
+export const openai = "sk-FAKEfakeFAKEfake";
+export const aws = "AKIAFAKEFAKEFAKE";
+export const github = "ghp_FAKEfakeFAKE1234";
+export const resend = "re_FAKEfake_FAKEfakeFAKEfake";
+export const sendgrid = "SG.FAKEfakeFAKE.FAKEfakeFAKE";
+export const slack = "xoxb-FAKEfakeFAKE1234";
+export const groq = "gsk_FAKEfakeFAKE1234";
+export const pem = "-----BEGIN PRIVATE KEY-----\nFAKEfakeFAKE1234";
