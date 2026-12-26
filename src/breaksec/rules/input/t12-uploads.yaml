@@ -88,7 +88,7 @@ rules:
               - pattern: $FILE.$SIZE < $MAX
               - pattern: $FILE.$SIZE <= $MAX
           - metavariable-regex: { metavariable: $SIZE, regex: ^(size|byteLength|length)$ }
-          - metavariable-regex: { metavariable: $MAX, regex: ^(?!0$) } # "is it empty?" is no limit
+          - metavariable-regex: { metavariable: $MAX, regex: "^(?!0$)" } # "is it empty?" is no limit
           - focus-metavariable: $FILE
       # A function in this file, or a zod schema, that looks at the size.
       - label: SIZED

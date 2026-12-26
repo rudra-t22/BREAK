@@ -38,9 +38,8 @@ rules:
               - metavariable-regex: { metavariable: $REQUEST, regex: ^(req|request|_req|c\.req)$ }
           - pattern: $FORM.formData()
           - pattern: useSearchParams()
-          - patterns:
-              - pattern: $PAGE_INPUT
-              - metavariable-regex: { metavariable: $PAGE_INPUT, regex: ^(params|searchParams)$ }
+          - pattern: params
+          - pattern: searchParams
           # The arguments of a server action come from the browser.
           - patterns:
               - pattern-inside: |
@@ -57,12 +56,11 @@ rules:
                       - pattern-not-inside: "function $FUNCTION(..., $PARAM: number, ...) { ... }"
                       - pattern-not-inside: "function $FUNCTION(..., $PARAM: boolean, ...) { ... }"
                       - pattern-not-inside: "function $FUNCTION(..., $PARAM: Date, ...) { ... }"
+                  # Semgrep needs a second form for ({ name }: { name: string }).
                   - patterns:
                       - pattern: $PARAM
                       - pattern-either:
-                          - pattern-inside: function $FUNCTION({..., $PARAM, ...}) { ... }
                           - pattern-inside: "function $FUNCTION({..., $PARAM, ...}: $TYPE) { ... }"
-                          - pattern-inside: const $FUNCTION = ({..., $PARAM, ...}) => $BODY
                           - pattern-inside: "const $FUNCTION = ({..., $PARAM, ...}: $TYPE) => $BODY"
       - label: MAYBE
         pattern-either:
@@ -93,6 +91,15 @@ rules:
           - pattern-inside: |
               const $SCHEMA = z.object({..., $TEXT: z.enum(...), ...});
               ...
+      # A prompt with a name was already reported where it got that name.
+      - label: REPORTED
+        by-side-effect: true
+        patterns:
+          - pattern: $NAME = $VALUE
+          - metavariable-regex: &prompt-name
+              metavariable: $NAME
+              regex: (?i)^(\w*system_?(prompt|message|instructions?|content)|system|instructions)$
+          - focus-metavariable: $NAME
     pattern-sanitizers: &prompt-sanitizers
       - pattern: $TEXT.length
       - pattern: Number(...)
@@ -104,7 +111,7 @@ rules:
               - pattern: $LIST.get($KEY)
           - metavariable-regex: { metavariable: $LIST, regex: "^[A-Z][A-Z0-9_]*$" }
     pattern-sinks:
-      - requires: USER and not CHECKED
+      - requires: USER and not CHECKED and not REPORTED
         pattern-either: &system-prompt
           # Each piece of a template: `You are ${persona}`.
           - patterns:
@@ -123,9 +130,7 @@ rules:
                           - pattern: $NAME += $PROMPT
                           - pattern: "function $NAME(...) { ... return $PROMPT; }"
                           - pattern: $NAME = (...) => $PROMPT
-                      - metavariable-regex: &prompt-name
-                          metavariable: $NAME
-                          regex: (?i)^\w*(system_?(prompt|message|instructions?|content)|^system|^instructions)$
+                      - metavariable-regex: *prompt-name
               - metavariable-pattern:
                   metavariable: $PROMPT
                   patterns:
@@ -133,23 +138,14 @@ rules:
                     # In ${tone ? `Tone: ${tone}` : ""}, the inner template is a piece of its own.
                     - metavariable-regex: { metavariable: $TEXT, regex: "^[^`]" }
               - focus-metavariable: $TEXT
-          # A prompt without a template, as a whole.
+          # A prompt without a template, as a whole. (A prompt from a function such as
+          # buildSystemPrompt() is reported inside that function.)
           - patterns:
-              - pattern: $PROMPT
-              - metavariable-regex: { metavariable: $PROMPT, regex: "^[^`]*+$" }
-              - pattern-inside: { patterns: [*prompt-place, focus-metavariable: $PROMPT] }
-              # A prompt built under such a name was already reported there.
-              - pattern-not:
-                  patterns:
-                    - pattern: $NAME
-                    - metavariable-regex: *prompt-name
-                    - pattern-inside: |
-                        $NAME = $VALUE;
-                        ...
-              - pattern-not:
-                  patterns:
-                    - pattern: $NAME(...)
-                    - metavariable-regex: *prompt-name
+              - *prompt-place
+              - metavariable-regex:
+                  metavariable: $PROMPT
+                  regex: (?i)^(?!\w*(system_?prompt|instructions)\()[^`]*+$
+              - focus-metavariable: $PROMPT
 
   - id: breaksec.t10.unknown-text-in-system-prompt
     languages: [javascript, typescript]
@@ -162,7 +158,7 @@ rules:
     pattern-sources: *prompt-sources
     pattern-sanitizers: *prompt-sanitizers
     pattern-sinks:
-      - requires: MAYBE and not USER and not CHECKED
+      - requires: MAYBE and not USER and not CHECKED and not REPORTED
         pattern-either: *system-prompt
 
   # The next three rules follow the model's answer to code that acts on it.
@@ -271,7 +267,7 @@ rules:
               - pattern: $DB.$executeRawUnsafe($SQL, ...)
               - patterns:
                   - pattern: $DB.$RUN($SQL, ...)
-                  - metavariable-regex: { metavariable: $DB, regex: (?i)^\w*(db|sqlite|database|pool)$ }
+                  - metavariable-regex: { metavariable: $DB, regex: '(?i)^\w*(db|sqlite|database|pool)$' }
                   - metavariable-regex: { metavariable: $RUN, regex: ^(exec|prepare|run|all|get)$ }
               # A database function that runs any SQL it is given.
               - patterns:

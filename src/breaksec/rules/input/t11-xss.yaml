@@ -177,6 +177,9 @@ rules:
                     const $NAME = $OBJECT;
                     ...
                     <... <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... /> ...>;
+            # Only what the next rule can follow: { __html: ... } itself, or a function that
+            # does nothing else than return it. Anything else is reported right here.
+            - metavariable-regex: { metavariable: $OBJECT, regex: '^[^{]*+\{\s*+(?:return\b[^{]*+\{\s*+)?__html' }
             - focus-metavariable: $OBJECT
       - pattern-not-inside:
           patterns:
@@ -190,6 +193,7 @@ rules:
                     <... <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... /> ...>;
                     ...
                     function $NAME(...) { $...BODY }
+            - metavariable-regex: { metavariable: $...BODY, regex: '^\s*+return\b[^{]*+\{\s*+__html' }
             - focus-metavariable: $...BODY
 
   # The same problem, when the { __html: ... } object has a name or comes from a helper.
@@ -203,23 +207,27 @@ rules:
       - &named-sink
         patterns:
           - pattern-either:
-              - patterns:
-                  - pattern: <$TAG ... dangerouslySetInnerHTML={$NAME} ... />
-                  - pattern-inside: |
-                      const $NAME = {__html: $X};
-                      ...
-              - patterns:
-                  - pattern: <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... />
-                  - pattern-either:
-                      - pattern-inside: |
-                          const $NAME = (...) => ({__html: $X});
-                          ...
-                      - pattern-inside: |
-                          function $NAME(...) { ... return {__html: $X}; }
-                          ...
-                      - pattern-inside: |
-                          ...
-                          function $NAME(...) { ... return {__html: $X}; }
+              - pattern: <$TAG ... dangerouslySetInnerHTML={$NAME} ... />
+              - pattern: <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... />
+          - pattern-either:
+              - pattern-inside: |
+                  const $NAME = {__html: $X};
+                  ...
+              - pattern-inside: |
+                  const $NAME = useMemo(() => ({__html: $X}), ...);
+                  ...
+              - pattern-inside: |
+                  const $NAME = (...) => ({__html: $X});
+                  ...
+              - pattern-inside: |
+                  const $NAME = (...) => { return {__html: $X}; };
+                  ...
+              - pattern-inside: |
+                  function $NAME(...) { return {__html: $X}; }
+                  ...
+              - pattern-inside: |
+                  ...
+                  function $NAME(...) { return {__html: $X}; }
           - pattern: <$TAG ... dangerouslySetInnerHTML={$VALUE} ... />
           - focus-metavariable: $VALUE
       - pattern-not: { patterns: [*named-sink, &is-harmless { metavariable-regex: { metavariable: $X, regex: *harmless } }] }
@@ -519,9 +527,7 @@ rules:
           - pattern: window.location.hash
           - pattern: window.location.search
           - pattern: $ROUTER.query
-          - patterns:
-              - pattern: $PAGE_INPUT
-              - metavariable-regex: { metavariable: $PAGE_INPUT, regex: ^searchParams$ }
+          - pattern: searchParams
           - patterns:
               - pattern: $PERSON.$FIELD
               - metavariable-regex:
