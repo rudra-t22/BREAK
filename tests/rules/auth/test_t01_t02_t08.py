@@ -247,3 +247,26 @@ def test_long_comments_are_quick(text):
     began = time.perf_counter()
     scan(files)
     assert time.perf_counter() - began < 5
+
+
+@pytest.mark.parametrize(
+    "table, field, reported",
+    [
+        ("rooms", "nightly_rate", False),  # something for sale, which everyone may see
+        ("workbooks", "price", False),
+        ("rooms", "door_code", True),
+        ("rooms", "generated", True),  # contains "rate", but is not a price
+        ("orders", "price", True),  # somebody's own order
+    ],
+)
+def test_things_for_sale_are_public(table, field, reported):
+    route = (
+        "export async function POST(req) {\n"
+        "  const body = await req.json();\n"
+        f'  const {{ data: row }} = await supabase.from("{table}")'
+        '.select().eq("id", body.id).single();\n'
+        f"  return Response.json(row.{field});\n"
+        "}\n"
+    )
+    assert bool(lines(route)) is reported
+    assert lines(route.replace("select()", "delete()")) != []  # changing it is something else

@@ -53,3 +53,4 @@ app/api/incr-cart/route.ts:4 t05
 app/api/reduce-destr/route.ts:4 t05
 app/api/promise/route.ts:6 t05
 app/api/line/route.ts:4 t05
+app/api/whole-list/route.ts:9 t05

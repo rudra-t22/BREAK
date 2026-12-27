@@ -306,6 +306,13 @@ rules:
               metavariable: $SOURCE
               regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|body|payload)$
           - metavariable-regex: { metavariable: $NAME, regex: '^(items|lines|cart|cartItems|lineItems|products)$' }
+          - pattern-not-inside: # after a check of the whole list; see "sanitizers" below
+              patterns:
+                - pattern: |
+                    if (<... $NAME.$ALL(($ITEM) => $TEST) ...>) $REFUSE
+                    ...
+                - metavariable-regex: { metavariable: $ALL, regex: ^(some|every)$ }
+                - metavariable-regex: { metavariable: $TEST, regex: &low-limit '(?s).{0,300}(<\s?1|<=\s?0|>\s?0|>=\s?1)(?![\d.])' }
           - pattern: $USE
           - metavariable-comparison: { comparison: str($USE) == str($NAME) }
     # The same list as t04, and one more: a loop body with braces, items.forEach((i) => { ... })
@@ -372,6 +379,19 @@ rules:
                   - pattern: $CHECK(..., $QUANTITY, ...)
                   - metavariable-regex: { metavariable: $CHECK, regex: (?i).*(valid|assert|positive|check|ensure|verify|guard) }
           - focus-metavariable: $QUANTITY
+      # A check of the whole list: if (lines.some((line) => line.quantity < 1)) refuse
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $LIST.$ALL(($ITEM) => $TEST)
+              - pattern: Object.values($LIST).$ALL(($ITEM) => $TEST)
+          - metavariable-regex: { metavariable: $ALL, regex: ^(some|every)$ }
+          - metavariable-regex: { metavariable: $TEST, regex: *low-limit }
+          - focus-metavariable: $LIST
+      # A row of our own database, although the request chose which one: promo.credits
+      - patterns:
+          - pattern: $DB.$FIND(...)
+          - metavariable-regex: { metavariable: $FIND, regex: ^(findUnique|findFirst|findMany|findUniqueOrThrow|findFirstOrThrow|delete)$ }
       # Only the listed quantities pass: if (!ALLOWED.includes(quantity)) refuse
       - by-side-effect: true
         patterns:
