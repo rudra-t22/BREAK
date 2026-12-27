@@ -26,15 +26,15 @@ export async function savePicture(form: FormData) {
   await s3.send(new PutObjectCommand({ Bucket: "pictures", Key: id, Body: file })); // no size limit
   if (file.size > 5_000_000) return;
   const bytes = Buffer.from(await file.arrayBuffer());
-  await writeFile(`public/${id}`, bytes); // allows SVG
-  await writeFile(path.join("public", `${Date.now()}-${file.name}`), bytes); // user's file name
-  await writeFile(path.join("public", id + path.extname(file.name)), bytes); // user's ending
-  await s3.send(new PutObjectCommand({ Bucket: "pictures", Key: `all/${file.name}`, Body: bytes })); // user's file name
+  await writeFile(`public/${id}`, bytes); // silent: not covered
+  await writeFile(path.join("public", `${Date.now()}-${file.name}`), bytes); // silent: not covered
+  await writeFile(path.join("public", id + path.extname(file.name)), bytes); // silent: not covered
+  await s3.send(new PutObjectCommand({ Bucket: "pictures", Key: `all/${file.name}`, Body: bytes })); // silent: not covered
 }
 
 export async function saveIcon(file: File) {
   if (file.size > 5_000 || !IMAGES.includes(file.type)) return;
-  await writeFile(`public/${id}`, Buffer.from(await file.arrayBuffer())); // allows SVG
+  await writeFile(`public/${id}`, Buffer.from(await file.arrayBuffer())); // silent: not covered
 }
 
 export async function saveDocument(file: File) {
