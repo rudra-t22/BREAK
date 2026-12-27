@@ -1,0 +1,36 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Wallet {
+  userId  String @id
+  balance Int    @default(0)
+}
+
+model GiftCard {
+  id           String    @id @default(cuid())
+  code         String    @unique
+  amount       Int
+  redeemedAt   DateTime?
+  redeemedById String?
+}
+
+model Voucher {
+  id     String @id @default(cuid())
+  code   String @unique
+  credit Int
+}
+
+model VoucherClaim {
+  id        String   @id @default(cuid())
+  voucherId String
+  userId    String
+  createdAt DateTime @default(now())
+
+  @@unique([voucherId, userId])
+}

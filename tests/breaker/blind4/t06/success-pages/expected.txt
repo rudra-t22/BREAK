@@ -1,0 +1,4 @@
+app/checkout/success/page.tsx:15 t06
+app/billing/success/page.tsx:21 t06
+app/bookings/[id]/confirmed/page.tsx:24 t06
+app/credits/success/route.ts:15 t06
