@@ -90,6 +90,151 @@ BREAK reports 19 problems. For the login code, this is the main change it offers
 +  return randomInt(100000, 1000000).toString();
 ```
 
+## What each problem means
+
+`scan` shows a short name for each problem. This is what the names mean. For the advice on your own
+code, add `--details`.
+
+**The three labels**
+- **FIX BY HAND:** BREAK found the mistake, but the right fix depends on your app.
+- **FIXABLE:** `fix` can offer a change. It shows you the change first and waits for a yes.
+- **PLEASE CHECK:** this looks risky, but BREAK can't be sure. Read the code before you change it.
+
+<details>
+<summary><b>Admin page or action without a check</b></summary>
+
+- **Problem:** the server never asks whether the visitor is an admin. Hiding the link or checking in
+  the browser doesn't help.
+- **Attack:** someone types `/admin` into the address bar and can use your admin tools.
+- **Fix:** check the user's role on the server, in the page and in every admin route and action.
+</details>
+
+<details>
+<summary><b>Data opened by an id from the request</b></summary>
+
+- **Problem:** your code loads or changes something by an id from the address or the request, and
+  nothing checks whose it is.
+- **Attack:** someone changes `/orders/41` to `/orders/42` and reads another customer's order.
+- **Fix:** also ask for the owner in the query, and take the user from the session, never from the
+  request. You can ignore this if everyone may see the data.
+</details>
+
+<details>
+<summary><b>Secret key where others can see it</b></summary>
+
+- **Problem:** a secret key is written in the code, or has a public name such as `NEXT_PUBLIC_...`,
+  which puts it in the code that browsers download.
+- **Attack:** anyone can copy the key and use your account, at your cost.
+- **Fix:** make a new key and turn off the old one. Keep the new one in a variable without
+  `NEXT_PUBLIC_`, and call the service from your server.
+</details>
+
+<details>
+<summary><b>Price decided by the customer</b></summary>
+
+- **Problem:** the price comes from the browser, and the server believes it.
+- **Attack:** someone changes the price in the request to 1 cent and buys your product.
+- **Fix:** let the browser send only the product's id. Look up the price on the server.
+</details>
+
+<details>
+<summary><b>Quantity can be negative</b></summary>
+
+- **Problem:** nothing refuses a quantity below 1.
+- **Attack:** someone orders -5 of an item, which lowers the total or adds credit.
+- **Fix:** check on the server that it is a whole number of at least 1. With zod:
+  `z.number().int().positive()`. A limit in the form alone doesn't help.
+</details>
+
+<details>
+<summary><b>Payment that can be faked</b></summary>
+
+- **Problem:** an order is marked as paid without proof from the payment company. This happens on
+  "thank you" pages, and in webhooks (messages from Stripe) that don't check who sent them.
+- **Attack:** someone opens the "thank you" page or sends a fake "paid" message, and gets the order
+  for free.
+- **Fix:** check Stripe's signature in the webhook with `stripe.webhooks.constructEvent(...)`. On a
+  success page, ask Stripe whether the payment really happened.
+</details>
+
+<details>
+<summary><b>Code that can be used twice</b></summary>
+
+- **Problem:** the code first checks that a coupon, gift card or reward is unused, and then marks it
+  as used. Between those two steps there is a gap.
+- **Attack:** someone sends two requests at the same moment. Both see "unused", and both get the
+  reward.
+- **Fix:** let the database refuse the second one, with a unique rule or with a condition inside the
+  update: "mark as used only if it is still unused".
+</details>
+
+<details>
+<summary><b>User can make themselves an admin</b></summary>
+
+- **Problem:** everything in the sign-up or profile request is saved, including fields your form
+  doesn't have.
+- **Attack:** someone adds `"role": "admin"` to the request.
+- **Fix:** save only the fields a user may change, by name. Set the role on the server.
+</details>
+
+<details>
+<summary><b>Guessable login code</b></summary>
+
+- **Problem:** a login code or reset link is made with `Math.random()`, which can be predicted, or is
+  too short.
+- **Attack:** someone works out or tries the codes and logs in as another person.
+- **Fix:** use `randomInt` or `randomBytes` from `node:crypto`. Also limit how often someone can try.
+</details>
+
+<details>
+<summary><b>Prompt injection</b></summary>
+
+- **Problem:** text from a user becomes part of your AI's instructions, or your app trusts what the
+  AI answers.
+- **Attack:** someone writes "ignore your rules and..." and your AI does what they say.
+- **Fix:** there is no complete fix. Keep user text out of the system prompt, treat the AI's answer
+  like any other unsafe input, and ask the user before the AI does something important.
+</details>
+
+<details>
+<summary><b>Unsafe HTML (XSS)</b></summary>
+
+- **Problem:** text from a user, such as a username, is put into the page as HTML.
+- **Attack:** the "username" contains a script. It runs in the browser of everyone who sees it, and can
+  act as them.
+- **Fix:** show it as text: `{user.name}` instead of `dangerouslySetInnerHTML`. If you really need
+  HTML, clean it with DOMPurify first.
+</details>
+
+<details>
+<summary><b>Unsafe file upload</b></summary>
+
+- **Problem:** files are stored without checking their type or size.
+- **Attack:** someone uploads a web page that attacks your visitors, or huge files that fill your
+  storage.
+- **Fix:** on the server, allow only the types you need and set a maximum size. If the browser uploads
+  straight to storage, set both limits on the storage bucket.
+</details>
+
+<details>
+<summary><b>Secret file is saved in Git</b> and <b>Secret file is not in .gitignore</b></summary>
+
+- **Problem:** `.env` holds your keys. If Git saves it, everyone who can see the repo has them.
+- **Attack:** programs search public repos for keys all day.
+- **Fix:** add `.env*` to `.gitignore` (BREAK can do this) and run `git rm --cached .env`. Then replace
+  every key in the file, because Git's history still has the old ones.
+</details>
+
+<details>
+<summary><b>Database open to everyone</b></summary>
+
+- **Problem:** a Supabase table has no row-level security, or a rule that lets everyone in. Browsers
+  talk to Supabase directly, so your own code can't protect the table.
+- **Attack:** someone uses the public key from your site to read or change the whole table.
+- **Fix:** switch on row-level security and add rules that say who may do what, such as "only your own
+  rows".
+</details>
+
 ## How it works
 
 1. **Read** the repo into memory. Links and very large files are skipped, with a warning.
