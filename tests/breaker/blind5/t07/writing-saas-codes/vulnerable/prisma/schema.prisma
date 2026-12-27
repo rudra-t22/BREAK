@@ -1,0 +1,44 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id      String  @id @default(cuid())
+  credits Int     @default(0)
+  teamId  String?
+}
+
+model PromoCode {
+  code    String @id
+  credits Int
+}
+
+model PromoUse {
+  id     String @id @default(cuid())
+  code   String
+  userId String
+}
+
+model Invite {
+  token  String    @id
+  teamId String
+  usedAt DateTime?
+  usedBy String?
+}
+
+model LifetimeCode {
+  code      String @id
+  maxUses   Int
+  usedCount Int    @default(0)
+}
+
+model LifetimeGrant {
+  id     String @id @default(cuid())
+  code   String
+  userId String @unique
+}
