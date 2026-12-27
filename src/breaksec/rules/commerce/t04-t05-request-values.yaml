@@ -265,6 +265,7 @@ rules:
         if (!Number.isInteger(quantity) || quantity < 1) return an error. With zod:
         z.number().int().positive(). With yup or Joi: number().integer().positive(). A limit in the form (min="1") doesn't help, because
         anyone can send a request without your form.
+        You can ignore this if the database itself refuses it: check (quantity > 0).
     options:
       taint_assume_safe_functions: true
       taint_assume_safe_indexes: true
@@ -283,7 +284,7 @@ rules:
           - metavariable-regex:
               metavariable: $SOURCE
               regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|body|payload)$
-          - metavariable-regex: { metavariable: $NAME, regex: &quantity-name '(?i)\w*(quantity|qty|seats)$' }
+          - metavariable-regex: { metavariable: $NAME, regex: &quantity-name '(?i)\w*(quantity|qty|seats|tickets|guests|nights|attendees|(ticket|seat|guest|night|unit|item)_?count)$' }
           - pattern-not-inside:
               patterns:
                 - pattern-either:
@@ -296,7 +297,53 @@ rules:
                 - metavariable-regex: { metavariable: $CHECKED, regex: *quantity-name }
           - pattern: $USE
           - metavariable-comparison: { comparison: str($USE) == str($NAME) }
-    pattern-propagators: *passes-the-value-on
+      # A typed list is lost in the same way: const { lines } = body as { lines: Line[] }
+      - patterns:
+          - pattern-inside: |
+              const {..., $NAME, ...} = $SOURCE as $TYPE;
+              ...
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|body|payload)$
+          - metavariable-regex: { metavariable: $NAME, regex: '^(items|lines|cart|cartItems|lineItems|products)$' }
+          - pattern-not-inside: # after a check of the whole list; see "sanitizers" below
+              patterns:
+                - pattern: |
+                    if (<... $NAME.$ALL(($ITEM) => $TEST) ...>) $REFUSE
+                    ...
+                - metavariable-regex: { metavariable: $ALL, regex: ^(some|every)$ }
+                - metavariable-regex: { metavariable: $TEST, regex: &low-limit '(?s).{0,300}(<\s?1|<=\s?0|>\s?0|>=\s?1)(?![\d.])' }
+          - pattern: $USE
+          - metavariable-comparison: { comparison: str($USE) == str($NAME) }
+    # The same list as t04, and one more: a loop body with braces, items.forEach((i) => { ... })
+    pattern-propagators:
+      - { pattern: "$FROM.forEach(($TO) => { ... })", from: $FROM, to: $TO }
+      - { pattern: "$FROM.map(async ($TO) => { ... })", from: $FROM, to: $TO }
+      # Unpacked in the brackets: items.reduce((sum, { id, quantity }) => ..., 0)
+      - { pattern: "$FROM.reduce(($SUM, {..., $TO, ...}) => $BODY, ...)", from: $FROM, to: $TO }
+      - { pattern: "$FROM.map(({..., $TO, ...}) => $BODY)", from: $FROM, to: $TO }
+      - patterns:
+          - pattern: $TO
+          - pattern: $CALL($FROM, ...)
+          - metavariable-regex:
+              metavariable: $CALL
+              regex: (?is)^(Number|String|parseInt|parseFloat|Math\.\w+|Number\.parse\w+|JSON\.parse|Object\.fromEntries|.*\.(safe)?parse(Async)?)$
+        from: $FROM
+        to: $TO
+      - patterns:
+          - pattern: $TO
+          - pattern: $FROM.$METHOD(...)
+          - metavariable-regex: { metavariable: $METHOD, regex: ^(get|toFixed|toString|trim|replace|filter|slice)$ }
+        from: $FROM
+        to: $TO
+      - patterns:
+          - pattern: $TO
+          - pattern: $FROM as $TYPE
+        from: $FROM
+        to: $TO
+      - { pattern: "$FROM.$METHOD(($TO) => $BODY)", from: $FROM, to: $TO }
+      - { pattern: "$FROM.$METHOD(($TO, $INDEX) => $BODY)", from: $FROM, to: $TO }
+      - { pattern: "$FROM.reduce(($SUM, $TO) => $BODY, ...)", from: $FROM, to: $TO }
     pattern-sanitizers:
       # Once the code has compared the quantity with a low limit, we trust it. A high limit
       # (quantity > stock) doesn't count: -5 passes that check.
@@ -330,8 +377,21 @@ rules:
               # A helper whose name says that it checks: isValidQuantity(quantity)
               - patterns:
                   - pattern: $CHECK(..., $QUANTITY, ...)
-                  - metavariable-regex: { metavariable: $CHECK, regex: (?i).*(valid|assert|positive|check) }
+                  - metavariable-regex: { metavariable: $CHECK, regex: '(?i)^(?!.*(stock|inventory|checkout|revalid)).*(valid|assert|positive|check|ensure|verify|guard)' }
           - focus-metavariable: $QUANTITY
+      # A check of the whole list: if (lines.some((line) => line.quantity < 1)) refuse
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $LIST.$ALL(($ITEM) => $TEST)
+              - pattern: Object.values($LIST).$ALL(($ITEM) => $TEST)
+          - metavariable-regex: { metavariable: $ALL, regex: ^(some|every)$ }
+          - metavariable-regex: { metavariable: $TEST, regex: *low-limit }
+          - focus-metavariable: $LIST
+      # A row of our own database, although the request chose which one: promo.credits
+      - patterns:
+          - pattern: $DB.$FIND(...)
+          - metavariable-regex: { metavariable: $FIND, regex: ^(findUnique|findFirst|findMany|findUniqueOrThrow|findFirstOrThrow|delete)$ }
       # Only the listed quantities pass: if (!ALLOWED.includes(quantity)) refuse
       - by-side-effect: true
         patterns:
@@ -349,22 +409,47 @@ rules:
           - pattern-either:
               - pattern: $PRICE * $QUANTITY
               - pattern: $QUANTITY * $PRICE
-          - metavariable-regex: { metavariable: $PRICE, regex: '(?is).*(price|cost|amount|cents)\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\))?\W*$' }
+          - metavariable-regex: { metavariable: $PRICE, regex: &money '(?is).*(price|cost|amount|cents|fee|(hourly|daily|nightly|weekly|monthly)_?rate|rate_?per_?\w+|per_?(night|day|hour|seat|ticket|unit|item|person))\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\)|\s{0,3}\*\s{0,3}100\))?\W*$' }
           - metavariable-regex: { metavariable: $QUANTITY, regex: '(?is)^(?!.{0,300}(price|cost|amount|cents|discount|percent|rate|tax))' }
           - focus-metavariable: $QUANTITY
+      # Handed to a price calculation: calculateTotal(product.price, quantity)
+      - patterns:
+          - pattern: $CALC(..., $VALUE, ...)
+          - metavariable-regex: { metavariable: $CALC, regex: '(?i)^(\w+\.)?((calc|calculate|compute|get)\w{0,30}(total|price|cost|amount)\w{0,20}|line_?total)$' }
+          - metavariable-regex: { metavariable: $VALUE, regex: '(?i)^[\w.?]{0,80}(quantity|qty|seats|tickets|guests|nights|units)$' }
+          - focus-metavariable: $VALUE
+      # Taken from a stock or a balance: product.stock - quantity. With -5 it goes up.
+      - patterns:
+          - pattern-either:
+              - pattern: $BALANCE - $VALUE
+              - pattern: $BALANCE -= $VALUE
+          - metavariable-regex: { metavariable: $BALANCE, regex: '(?i)^[\w.?]{0,80}(stock|inventory|balance|credits|points|seats|spots|available|remaining)\w{0,10}$' }
+          - metavariable-regex: { metavariable: $VALUE, regex: &not-money '(?is)^(?!.{0,300}(price|cost|amount|cents|discount))' }
+          # A comparison only reads: if (product.stock - quantity < 0)
+          - pattern-not-inside: $BALANCE - $VALUE < $LIMIT
+          - focus-metavariable: $VALUE
+      # The same, done by the database: { stock: { decrement: quantity } }
+      - patterns:
+          - pattern-either:
+              - pattern: "({..., $KEY: {..., decrement: $VALUE, ...}, ...})"
+              - pattern: "({..., $KEY: {..., increment: $VALUE, ...}, ...})"
+          - metavariable-regex: { metavariable: $KEY, regex: '(?i)(stock|inventory|balance|credits|points|seats|spots|tickets|quantity|qty|available|remaining)' }
+          - metavariable-regex: { metavariable: $VALUE, regex: *not-money }
+          - focus-metavariable: $VALUE
       # Handed to a database function: supabase.rpc("create_order", { p_quantity: quantity })
+      # The function's name says that something is bought, so plain names count too.
       - patterns:
           - pattern: "({..., $KEY: $VALUE, ...})"
-          - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
+          - metavariable-regex: { metavariable: $KEY, regex: '(?i)\w*(quantity|qty|seats|tickets|guests|nights|units|credits|points|days|people|(?<!dis)(?<!ac)count)$' }
           - pattern-inside: $DB.rpc("$FUNCTION", ...)
-          - metavariable-regex: { metavariable: $FUNCTION, regex: (?i)\w*(order|purchase|checkout|booking|book|reserv|cart) }
+          - metavariable-regex: { metavariable: $FUNCTION, regex: '(?i)^(?!get|search|list|count|find)\w*(order|purchase|checkout|booking|book|reserv|cart|buy|spend|redeem|deduct|consume)' }
           - focus-metavariable: $VALUE
       - patterns:
           - pattern: "({..., $KEY: $VALUE, ...})"
           - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
           - *saved
-          - *write
-          - metavariable-regex: { metavariable: $TABLE, regex: (?i)\w*(order|purchase|booking|reservation|sale|cart|basket) }
+          - metavariable-regex: { metavariable: $WRITE, regex: ^(insert|update|upsert|create|createMany|updateMany|set|values)$ }
+          - metavariable-regex: { metavariable: $TABLE, regex: (?i)\w*(order|purchase|booking|reservation|sale|cart|basket|ticket|registration|rental|rsvp) }
           # Already reported where it is multiplied.
           - pattern-not-inside: |
               $TOTAL = <... $PRICE * $VALUE ...>;

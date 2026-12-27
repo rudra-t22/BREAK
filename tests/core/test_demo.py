@@ -14,7 +14,9 @@ import pytest
 from breaksec.cli import fix_repo
 from breaksec.safety import load_repo
 
-DEMO = Path(__file__).parents[2] / "demo"
+_HERE = str(Path(__file__).parents[2])
+# Vitest loads itself twice, and fails, if Windows says c:\\ in one place and C:\\ in another.
+DEMO = Path(_HERE[0].upper() + _HERE[1:]) / "demo"
 VITEST = DEMO / "node_modules" / "vitest" / "vitest.mjs"
 AFTER = DEMO / ".after"  # inside demo/, so that it finds demo/node_modules
 EXPLOITS = sorted(p.name for p in (DEMO / "tests").glob("*.exploit.test.*"))

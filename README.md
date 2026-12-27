@@ -98,7 +98,7 @@ BREAK reports 19 problems. For the login code, this is the main change it offers
 
 BREAK treats the repo it scans as hostile. It loads no settings from it and never runs Git inside
 it. Details: [architecture](docs/ARCHITECTURE.md) and
-[three security reviews of BREAK itself](docs/REVIEW.md).
+[four security reviews of BREAK itself](docs/REVIEW.md).
 
 ## How accurate is it?
 
@@ -111,14 +111,14 @@ real problems. **Recall:** how many real problems were found.
 | Data opened by an id from the request | 86% (12/14) | 86% (12/14) |
 | Secret keys in browser code | 100% (23/23) | 92% (23/25) |
 | Prices sent by the browser | 100% (12/12) | 92% (12/13) |
-| Quantities that can be negative | 100% (7/7) | 58% (7/12) |
-| Payments that can be faked | 89% (8/9) | 67% (8/12) |
-| Codes that can be used twice | 100% (6/6) | 50% (6/12) |
+| Quantities that can be negative | 73% (11/15) | 55% (11/20) |
+| Payments that can be faked | 95% (18/19) | 90% (18/20) |
+| Codes that can be used twice | 90% (9/10) | 45% (9/20) |
 | Users who can choose their own role | 100% (12/12) | 92% (12/13) |
 | Guessable login codes | 94% (17/18) | 81% (17/21) |
 | Prompt injection | 100% (12/12) | 92% (12/13) |
 | Unsafe HTML (XSS) | 73% (11/15) | 85% (11/13) |
-| File uploads without limits | 67% (10/15) | 83% (10/12) |
+| File uploads without limits | 85% (17/20) | 89% (17/19) |
 | `.env` files in Git | 100% (11/11) | 92% (11/12) |
 | Tables without row-level security | 100% (23/23) | 100% (23/23) |
 
@@ -130,10 +130,9 @@ the test expected. First scores, misses and harder tests: [results](docs/RESULTS
 ## Limitations
 
 - **It misses things.** It mostly looks at one file at a time, and only knows the patterns it was
-  written for. It misses half of the codes that can be used twice, and many quantity and
-  payment mistakes.
-- **It raises false alarms,** so read a finding before acting on it. In our tests, about one in three
-  upload reports was wrong.
+  written for. In our tests it missed about half of the codes that can be used twice and of
+  the quantity mistakes.
+- **It raises false alarms,** so read a finding before acting on it.
 - **"Verified" does not mean your app still works.** BREAK checks that the problem is gone and that
   the file can still be read as code, but it misses some syntax errors. Run your own tests.
 - **It doesn't read Git history.** A key that was ever committed must be replaced. A tool such as

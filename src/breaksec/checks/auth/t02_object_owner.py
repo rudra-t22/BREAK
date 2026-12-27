@@ -14,7 +14,14 @@ import re
 from collections.abc import Iterator
 
 from breaksec.checks.auth._t01_access import Access, Level
-from breaksec.checks.auth._t01_code import Piece, Source, imported_file, is_code, parse
+from breaksec.checks.auth._t01_code import (
+    Piece,
+    Source,
+    bound_names,
+    imported_file,
+    is_code,
+    parse,
+)
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import Query, queries
 from breaksec.checks.auth.t01_admin import is_admin_path
@@ -45,6 +52,9 @@ _COMPARES_VISITOR = re.compile(
     r"(?<![\w.])((?i:user|session|auth|me|viewer|profile|account|member|customer)\w{0,20})"
     r"(?:[?!]?\.\w{1,40}){0,4}(?:(?<=[iI]d)|(?<=email))(?=!?(?:\s*[!=]==|\s*[;)&|\n]))"
 )
+# These can have a price too, but they belong to somebody.
+_SOMEBODYS = re.compile(r"(?i)order|invoice|booking|reservation|payment|purchase|cart|quote|subscr")
+_LOADED_INTO = re.compile(r"\b(?:const|let)\s+([\w\s{}\[\]:,]{1,80}?)\s*=\s*await\s+$")
 # In the address of a route, not in the name of the project around app/ or pages/.
 _WEBHOOK = re.compile(r"(?i)webhook(?!.*/(?:app|pages)/)")
 _SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
@@ -83,6 +93,23 @@ def _tied_to_visitor(source: Source, piece: Piece, request: Request, calls: list
     return False
 
 
+def _is_for_sale(source: Source, piece: Piece, query: Query) -> bool:
+    """Does the code use the price of the row that it loads? Then anyone may see that row.
+
+    const { data: room } = await supabase.from("rooms")...; total = room.nightly_rate * nights
+    """
+    if query.writes or _SOMEBODYS.search(query.table):
+        return False
+    before = source.code[max(piece.start, query.start - 200) : query.start]
+    names = _LOADED_INTO.search(before)
+    return any(
+        re.compile(
+            rf"\b{re.escape(name)}[?!]?\.(?!purchase)\w{{0,30}}(?:[pP]rice|(?:[hH]ourly|[dD]aily|[nN]ightly|[wW]eekly|[mM]onthly|[rR]oom)_?[rR]ate(?![a-z]))"
+        ).search(source.code, query.start, piece.end)
+        for name in (bound_names(names[1]) if names else ())
+    )
+
+
 def _is_risky(query: Query, request: Request) -> bool:
     ids = [
         request.has(value)
@@ -114,6 +141,7 @@ def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Find
         calls = queries(source, piece.start, piece.end)
         request = Request(source, piece.start, piece.end) if calls else None
         risky = [query for query in calls if _is_risky(query, request)]
+        risky = [query for query in risky if not _is_for_sale(source, piece, query)]
         if not risky or _tied_to_visitor(source, piece, request, calls):
             continue
         if access.level(path, piece.start, piece.end) is not Level.ADMIN:

@@ -1,0 +1,4 @@
+components/avatar.tsx:15 t12
+lib/s3.ts:4 t12
+pages/api/image.ts:3 t12
+app/actions.ts:9 t12

@@ -1,0 +1,4 @@
+app/api/put/route.ts:3 t12
+app/api/put2/route.ts:4 t12
+app/api/post/route.ts:3 t12
+app/api/multi/route.ts:5 t12

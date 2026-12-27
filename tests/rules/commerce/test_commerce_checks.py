@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from breaksec.checks.commerce import t06_webhooks, t07_redemptions
+from breaksec.checks.commerce import t06_paid, t06_webhooks, t07_redemptions
 from breaksec.checks.commerce._code import without_comments
 from breaksec.models import Repo
 from breaksec.semgrep_runner import run_semgrep
@@ -114,3 +114,247 @@ def test_a_long_comment_does_not_hide_a_quantity():
     )
     result = run_semgrep(Repo(Path(), {"app/api/buy/route.ts": code % ("a" * 150_000)}))
     assert ("breaksec.t05.unchecked-quantity", 3) in {(f.rule_id, f.line) for f in result.findings}
+
+
+def lines(check, files):
+    return [(f.path, f.line) for f in check.check(Repo(Path(), files))]
+
+
+PAGE = "app/success/page.tsx"
+GRANTS = (
+    'import { grant } from "@/lib/billing";\n'
+    "export default async function Page() {\n  await grant((await getUser()).id);\n}\n"
+)
+GRANT = (
+    "export async function grant(id) {\n"
+    '  await supabase.from("profiles").update({ is_pro: true }).eq("id", id);\n}\n'
+)
+
+
+def test_paid_in_a_helper_counts_only_if_a_visitor_can_reach_it():
+    assert lines(t06_paid, {PAGE: GRANTS, "lib/billing.ts": GRANT}) == [("lib/billing.ts", 2)]
+    assert lines(t06_paid, {"lib/billing.ts": GRANT}) == []
+
+
+def test_the_proof_may_be_in_a_helper():
+    page = (
+        'import { paid } from "@/lib/pay";\n'
+        "export default async function Page({ searchParams }) {\n"
+        "  if (!(await paid(searchParams.id))) return null;\n"
+        '  await prisma.order.update({ where: { id: 1 }, data: { status: "paid" } });\n}\n'
+    )
+    pay = (
+        "export async function paid(id) {\n"
+        "  const s = await stripe.checkout.sessions.retrieve(id);\n"
+        '  return s.payment_status === "paid";\n}\n'
+    )
+    assert lines(t06_paid, {PAGE: page, "lib/pay.ts": pay}) == []
+    hollow = "export async function paid(id) {\n  return !!id;\n}\n"
+    assert lines(t06_paid, {PAGE: page, "lib/pay.ts": hollow}) == [(PAGE, 4)]
+
+
+def test_a_confirmed_booking_is_about_money_only_if_the_app_takes_money():
+    code = (
+        "export async function POST() {\n"
+        '  await supabase.from("reservations").update({ status: "confirmed" });\n}\n'
+    )
+    path = "app/api/book/route.ts"
+    assert lines(t06_paid, {path: code}) == []
+    assert lines(t06_paid, {path: code, "lib/pay.ts": 'import S from "stripe";'}) == [(path, 2)]
+
+
+@pytest.mark.parametrize(
+    ("file", "schema", "found"),
+    [
+        ("s.prisma", "model PromoRedemption {\n  id String @id\n  user String\n}\n", 1),
+        ("s.prisma", "model User {\n  email String @unique\n  x PromoRedemption[]\n}\n", 1),
+        ("s.prisma", "model PromoRedemption {\n  id Int @id\n  @@unique([a, b])\n}\n", 0),
+        (
+            "s.sql",
+            "create table promos (code text unique);\ncreate table promo_redemptions (x int);",
+            1,
+        ),
+        (
+            "s.sql",
+            "create table promo_redemptions (id int generated always as identity primary key);",
+            1,
+        ),
+        ("s.sql", "create table promo_redemptions (user_id uuid primary key);", 0),
+        (
+            "s.sql",
+            "create table promo_redemptions (id int);\n"
+            "alter table only public.promo_redemptions add unique (a);",
+            0,
+        ),
+        ("s.sql", "create unique index i on public.promo_redemptions (a, b);", 0),
+    ],
+)
+def test_a_unique_rule_counts_only_for_its_own_table(file, schema, found):
+    code = "await prisma.promoRedemption.create({ data })"
+    assert len(t07_redemptions.check(Repo(Path(), {"a.ts": code, file: schema}))) == found
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        '.from("orders").update(',
+        "a.b.update({data:",
+        "db.update(a).set({",
+        'rpc("a",',
+        "const x = ",
+        "{",
+        "(",
+        "a(",
+        "isPaid(",
+        "export function f(){a()}\n",
+        'export async function POST(){a.from("orders").update({paid:true})}\n',
+    ],
+)
+def test_many_database_calls_are_fast(unit):
+    text = "export const x = 'stripe-signature';\n" + unit * (200_000 // len(unit))
+    repo = Repo(Path(), {ROUTE: text, "app/x/route.ts": text[40:], "a.sql": text})
+    start = time.monotonic()
+    for check in (t06_paid, t06_webhooks, t07_redemptions):
+        check.check(repo)
+    assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    ("client", "reported"),
+    [("getSupabaseAdmin", True), ("getAdminClient", True), ("requireAdmin", False)],
+)
+def test_a_database_client_is_not_a_staff_check(client, reported):
+    write = f'await {client}();\nawait db.from("orders").update({{ status: "paid" }}).eq("id", id);'
+    page = f"export default async function Page({{ searchParams }}) {{\n{write}\n}}\n"
+    assert bool(t06_paid.check(Repo(Path(), {"app/success/page.tsx": page}))) is reported
+    assert bool(webhook(f"{READ}\n{write}")) is reported
+
+
+def test_another_method_in_a_webhook_file_is_checked():
+    text = (
+        "export async function PUT(req) {\n"
+        "  const { id } = await req.json();\n"
+        '  await prisma.order.update({ where: { id }, data: { status: "paid" } });\n'
+        "}\n"
+    )
+    assert [f.line for f in t06_paid.check(Repo(Path(), {ROUTE: text}))] == [3]
+
+
+# --- Fourth review: ordinary code that hid a real bug --------------------------------------
+
+UPDATE = 'await prisma.order.update({ where: { id }, data: { status: "paid" } });'
+
+
+def paid(text, path="app/api/finish/route.ts"):
+    return [f.rule_id for f in t06_paid.check(Repo(Path(), {path: text}))]
+
+
+def route(body):
+    start = "export async function POST(req) {\n  const { id, amount } = await req.json();\n"
+    return f"{start}{body}\n}}\n"
+
+
+def test_the_message_of_a_webhook_does_not_prove_itself():
+    helper = (
+        "async function fulfil(session) {\n"
+        '  if (session.payment_status !== "paid") return;\n'
+        '  await prisma.order.update({ where: { id: session.id }, data: { status: "paid" } });\n'
+        "}\n"
+    )
+    assert webhook(f"{READ}\nawait fulfil(event.data.object);\n}}\n{helper}function end() {{") == [
+        "webhook-not-verified"
+    ]
+    # Nor does a check in another method, or a check of something else.
+    get = "export async function GET() {\n  await requireAdmin();\n"
+    assert webhook(f"{READ}\n}}\n{get}") == ["webhook-not-verified"]
+    assert webhook(f"{READ}\nawait addressApi.verify(event.address);") == ["webhook-not-verified"]
+
+
+@pytest.mark.parametrize("name", ["finishOrder", "confirmPayment", "verifyPayment"])
+def test_a_name_does_not_prove_a_payment(name):
+    assert paid(f'"use server";\nexport async function {name}(id) {{\n  {UPDATE}\n}}\n', "app/a.ts")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'if (amount <= 0) return new Response("bad", { status: 400 });',
+        'sendMail(getAdminEmail(), "new order");',
+        "const user = await prisma.user.findFirst({ select: { isAdmin: true } });",
+        'if (message.role === "user") return;',
+        'const { data: order } = await supabase\n    .from("orders")\n    .select()\n'
+        '    .single();\n  if (order.status === "completed") return;',
+    ],
+)
+def test_ordinary_lines_do_not_prove_a_payment(line):
+    assert paid(route(f"  {line}\n  {UPDATE}"))
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["if (total === 0) {", 'if (user.role === "admin") {', "if (await getAdminUser()) {"],
+)
+def test_free_orders_and_staff_are_fine(line):
+    assert not paid(route(f"  {line}\n  {UPDATE}\n  }}"))
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        "export default handler;",
+        "export default withAuth(handler);",
+        "export const POST = withAuth(handler);",
+        "export { handler as POST };",
+    ],
+)
+def test_handlers_that_are_exported_later(export):
+    text = route(f"  {UPDATE}").replace("export async function POST", "async function handler")
+    assert paid(f"{text}\n{export}\n")
+
+
+COUPON = "const coupon = await prisma.coupon.findUnique({ where: { code } });\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "await prisma.order.create({ data: { userId } });\n"
+        "await prisma.coupon.update({ where: { id }, data: { used: true } });",
+        "await prisma.coupon.update({ where: { id }, data: { ...meta, used: true } });",
+        'await supabase.from("coupons").update({ used: true }).eq("id", id).gt("expires_at", now);',
+        'await supabase.rpc("warehouse_reserve", { id });\n'
+        "await prisma.coupon.update({ where: { id }, data: { used: true } });",
+        "await db.transaction(async (tx) => {\n  const [c] = await tx.select().from(coupons);\n"
+        "  await tx.update(coupons).set({ used: true }).where(eq(coupons.id, id));\n});",
+    ],
+)
+def test_nothing_here_stops_a_second_use(body):
+    schema = "model Order {\n  id Int @id\n  stripeSessionId String? @unique\n}\n"
+    files = {"app/api/redeem/route.ts": route(COUPON + body), "schema.prisma": schema}
+    assert t07_redemptions.check(Repo(Path(), files))
+
+
+def test_repeated_work_is_quick():
+    blank = "\n" * 80_000
+    many = "".join(
+        f"  await prisma.a{n}.update({{ where: {{ id }}, data }});\n" for n in range(200)
+    )
+    keys = ", ".join(f"k{n}: 1" for n in range(20_000))
+    calls = " ".join(f"help{n}();" for n in range(40))
+    helpers = "".join(f"export function help{n}() {{ {calls} }}\n" for n in range(40))
+    files = {
+        "a.ts": "const a=f(b)\n" * 14_000,
+        "app/b.ts": f'"use server";\nexport async function b(id) {{\n{blank}{many}}}\n',
+        "app/c.ts": '"use server";\nexport async function c(id) {\n'
+        f"  const data = {{ {keys} }};\n{many}}}\n",
+        "lib/help.ts": helpers,
+    }
+    for n in range(20):
+        names = ", ".join(f"help{i}" for i in range(40))
+        files[f"app/r{n}/route.ts"] = f'import {{ {names} }} from "@/lib/help";\n' + route(
+            f"  {calls}\n  {UPDATE}"
+        )
+    start = time.monotonic()
+    for module in (t06_paid, t06_webhooks, t07_redemptions):
+        module.check(Repo(Path(), files))
+    assert time.monotonic() - start < 30
