@@ -232,6 +232,25 @@ def test_a_planted_python_module_does_not_run(tmp_path, repo_dir):
         assert result.returncode == (0 if flags else 2)
 
 
+def test_a_planted_module_does_not_run_in_the_second_process(tmp_path, repo_dir):
+    """Like an installed `breaksec scan .`: started without -P, inside the scanned repo."""
+    for name in ("multiprocessing", "breaksec"):
+        (repo_dir / name).mkdir()
+        (repo_dir / name / "__init__.py").write_text("print('PLANTED')\nraise SystemExit(0)\n")
+    command = tmp_path / "command.py"
+    command.write_text(
+        "import sys\nfrom breaksec.cli import main\n"
+        "if __name__ == '__main__':\n    sys.exit(main(['scan', '.', '--plain']))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONSAFEPATH"}
+    env["PYTHONPATH"] = str(Path(safety.__file__).parents[1])
+    cmd = [sys.executable, str(command)]
+    result = subprocess.run(cmd, cwd=repo_dir, env=env, capture_output=True, text=True)
+    assert "PLANTED" not in result.stdout + result.stderr
+    assert "NOT CHECKED: t" not in result.stdout
+    assert "finding(s)" in result.stdout
+
+
 def test_names_with_control_characters_are_skipped(repo_dir):
     """Finding H1: a line break in a name could add changes to a patch."""
     (repo_dir / "a\x85b.ts").touch()  # Windows allows this one, but not a line break

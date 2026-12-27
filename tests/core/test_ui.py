@@ -127,3 +127,11 @@ def test_the_plain_list_is_always_complete(details, capsys):
 
 def test_the_logo_is_ascii():
     assert LOGO.isascii()
+
+
+def test_a_narrow_window_gets_a_plain_name():
+    for width, big in ((100, True), (50, False)):
+        s = screen()
+        s.console.width = width
+        s.result(ScanResult([]), "app", 1, 0.1)
+        assert ("o888bood8P'" in shown(s)) is big

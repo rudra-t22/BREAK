@@ -24,11 +24,14 @@ from breaksec.models import Finding, Label, ScanResult
 from breaksec.safety import printable, printable_name
 
 # Only ASCII, so that every terminal can show it.
-LOGO = """\
-##      ######  ######    ####  ##  ##
-######  ##  ##  ##      ##  ##  ####
-##  ##  ####    ####    ######  ##  ##
-######  ##  ##  ######  ##  ##  ##  ##"""
+LOGO = r"""
+oooooooooo.  ooooooooo.   oooooooooooo       .o.       oooo    oooo
+`888'   `Y8b `888   `Y88. `888'     `8      .888.      `888   .8P'
+ 888     888  888   .d88'  888             .8"888.      888  d8'
+ 888oooo888'  888ooo88P'   888oooo8       .8' `888.     88888[
+ 888    `88b  888`88b.     888    "      .88ooo8888.    888`88b.
+ 888    .88P  888  `88b.   888       o  .8'     `888.   888  `88b.
+o888bood8P'  o888o  o888o o888ooooood8 o88o     o8888o o888o  o888o"""
 MAX_PLACES = 5  # per problem in the short list
 # Label: symbol, words, colour. What BREAK is sure of comes before what it asks you to check.
 LOOK = {
@@ -111,8 +114,9 @@ class Screen:
         self.console.print(_safe(report.DISCLAIMER, "dim"))
 
     def _header(self, text: str) -> None:
-        self.console.print()
-        self.console.print(Text(LOGO, style="bold magenta"))
+        # In a narrow window the logo would wrap and be unreadable.
+        fits = self.console.width >= max(map(len, LOGO.splitlines()))
+        self.console.print(Text(LOGO if fits else "\nBREAK", style="bold magenta"))
         self.console.print()
         self.console.print(_safe(text, "dim"))
         self.console.print()

@@ -8,6 +8,7 @@ which sends its findings back one check at a time.
 from __future__ import annotations
 
 import multiprocessing
+import os
 import time
 from importlib import import_module
 from multiprocessing.connection import Connection
@@ -16,7 +17,7 @@ from breaksec.models import Finding, Repo
 
 CHECKS_TIMEOUT_SECONDS = 120  # for all checks together
 
-# "spawn" starts a fresh Python on every system. It keeps the -P flag.
+# "spawn" starts a fresh Python on every system.
 _PROCESSES = multiprocessing.get_context("spawn")
 
 
@@ -28,6 +29,9 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
     warnings: list[str] = []
     receiver, sender = _PROCESSES.Pipe(duplex=False)
     worker = _PROCESSES.Process(target=_work, args=(repo, names, sender), daemon=True)
+    # The new Python must not load modules from the current folder: that can be the scanned
+    # repo, with a planted multiprocessing.py. This is the same as starting it with -P.
+    os.environ["PYTHONSAFEPATH"] = "1"
     worker.start()
     sender.close()  # the worker has its own copy; now we notice when it dies
     deadline = time.monotonic() + CHECKS_TIMEOUT_SECONDS
