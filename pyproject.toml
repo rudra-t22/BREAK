@@ -1,4 +1,29 @@
-# Tool settings only. How BREAK is packaged for pip is decided in Phase 3.
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "breaksec"
+dynamic = ["version"] # from src/breaksec/__init__.py
+description = "Finds security mistakes common in AI-generated web apps, and fixes the safe ones"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14" # the only version we test
+dependencies = ["semgrep==1.190.0", "rich==15.0.0"] # the same as requirements.in
+
+[project.scripts]
+breaksec = "breaksec.cli:main"
+
+[tool.hatch.version]
+path = "src/breaksec/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/breaksec"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/breaksec", "README.md", "LICENSE"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests/core", "tests/rules"]
 pythonpath = ["src", "tests/core"]

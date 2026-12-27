@@ -20,6 +20,7 @@ from typing import Any
 from breaksec.models import Finding, Label, Repo, ScanResult
 from breaksec.safety import CODE_SUFFIXES, run_program
 
+BLOCKED_BY_WINDOWS = 0xC0E90002  # what a program returns if Windows refuses to load it
 RULES_DIR = Path(__file__).parent / "rules"
 SCAN_TIMEOUT_SECONDS = 300
 MAX_NESTING = 1_000
@@ -84,6 +85,11 @@ def _run(work: Path) -> dict[str, Any]:
         status, out, err = run_program(cmd, work, SCAN_TIMEOUT_SECONDS, env)
     except subprocess.TimeoutExpired:
         raise SemgrepError(f"stopped after {SCAN_TIMEOUT_SECONDS} seconds") from None
+    if status & 0xFFFFFFFF == BLOCKED_BY_WINDOWS:
+        raise SemgrepError(
+            "Windows Smart App Control blocked a part of Semgrep, because it isn't signed and "
+            "Windows doesn't know it. Nothing is wrong with your project"
+        )
     if status != 0:
         details = (err or out).decode("utf-8", "replace")[-2000:]
         raise SemgrepError(f"Semgrep exited with status {status}: {details}")

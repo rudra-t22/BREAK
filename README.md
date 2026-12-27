@@ -31,43 +31,38 @@ showing you the exact change and getting a yes.
 
 ## Install
 
-You need **Windows**, [Git](https://git-scm.com) and **Python 3.14**. Other Python versions are
-untested, and the pinned packages don't install on macOS or Linux yet.
+You need **Windows**, [Git](https://git-scm.com) and
+[**Python 3.14**](https://www.python.org/downloads/). Other Python versions are untested, and the
+pinned packages don't install on macOS or Linux yet.
 
-In PowerShell:
+1. Get BREAK: `git clone https://github.com/rudra-t22/zero-slop.git`
+2. Open the `zero-slop` folder and double-click **`install.cmd`**.
+3. Answer `y` when it asks to add BREAK to your PATH, and open a new terminal window.
 
-```powershell
-git clone https://github.com/rudra-t22/zero-slop.git
-cd zero-slop
-python -m venv .venv
-.venv\Scripts\python -m pip install --require-hashes -r requirements.txt
-```
+BREAK gets its own folder, `%LOCALAPPDATA%\breaksec`, and doesn't touch your other programs. The
+installer refuses any package that differs from the one we tested. To remove BREAK, run
+`.\install.cmd --uninstall`.
 
-`--require-hashes` makes pip refuse any package that differs from the one we tested.
+**"Smart App Control blocked a part of Semgrep":** this Windows protection stops unsigned programs that
+it doesn't know, and one of the files of Semgrep, which BREAK uses, is not signed. BREAK can't fully
+work on such a PC yet. We don't recommend turning the protection off for this.
 
 ## Use
 
-Run these in the `zero-slop` folder. The first line is needed once per PowerShell window.
+Go to your project and type:
 
 ```powershell
-$env:PYTHONPATH = "src"
-
-# List the problems. Changes nothing.
-.venv\Scripts\python -P -m breaksec scan C:\path\to\your\app
-
-# The same, and explain what each problem means and how to fix it.
-.venv\Scripts\python -P -m breaksec scan C:\path\to\your\app --details
-
-# Show each fix and ask before writing it.
-.venv\Scripts\python -P -m breaksec fix C:\path\to\your\app
-
-# Or save all fixes as a patch file, and change nothing else.
-.venv\Scripts\python -P -m breaksec fix C:\path\to\your\app --patch-out fixes.patch
+breaksec scan              # list the problems; changes nothing
+breaksec scan --details    # also explain each problem and how to fix it
+breaksec fix               # show each fix and ask before writing it
 ```
 
-Add `--format json` to `scan` for output that other programs can read. `-P` stops Python from
-loading files out of the folder you are in. After applying fixes, run your app's own tests: BREAK
-never runs them.
+You can also name a folder: `breaksec scan C:\path\to\your\app`. Other options:
+
+- `breaksec fix --patch-out fixes.patch` saves all fixes in a patch file and changes nothing else.
+- `breaksec scan --format json` gives output that other programs can read.
+
+After applying fixes, run your app's own tests: BREAK never runs them.
 
 | Exit code | Meaning |
 |---|---|
@@ -80,7 +75,7 @@ never runs them.
 `demo/` is a small app with all 14 mistakes. Never put it online.
 
 ```powershell
-.venv\Scripts\python -P -m breaksec scan demo
+breaksec scan demo
 ```
 
 BREAK reports 19 problems. For the login code, this is the main change it offers:
@@ -293,7 +288,10 @@ the test expected. First scores, misses and harder tests: [results](docs/RESULTS
 ## Development
 
 ```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install --require-hashes -r requirements.txt
 .venv\Scripts\python -m pip install --require-hashes -r requirements-dev.txt
+.\install.cmd --here    # optional: `breaksec` then runs the code in this folder
 .venv\Scripts\python -m pytest
 .venv\Scripts\ruff check src tests/core tests/rules tests/live
 ```

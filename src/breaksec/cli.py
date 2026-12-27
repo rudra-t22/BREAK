@@ -82,15 +82,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="breaksec", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     scan_cmd = commands.add_parser("scan", help="report problems; changes nothing")
-    scan_cmd.add_argument("repo", type=Path)
     scan_cmd.add_argument("--format", choices=["text", "json"], default="text")
     scan_cmd.add_argument(
         "--details", action="store_true", help="also explain each problem and how to fix it"
     )
     fix_cmd = commands.add_parser("fix", help="show each fix and ask before writing it")
-    fix_cmd.add_argument("repo", type=Path)
     fix_cmd.add_argument("--patch-out", type=Path, help="save all fixes here; change nothing else")
     for command in (scan_cmd, fix_cmd):
+        command.add_argument(
+            "repo", type=Path, nargs="?", default=".", help="the folder; without it, this folder"
+        )
         command.add_argument("--plain", action="store_true", help="simple text without colours")
     args = parser.parse_args(argv)
     use_safe_encoding()

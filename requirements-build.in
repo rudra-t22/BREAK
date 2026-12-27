@@ -1,0 +1,3 @@
+# Turns BREAK into an installable package. Locked with hashes in requirements-build.txt.
+-c requirements.txt
+hatchling==1.33.0

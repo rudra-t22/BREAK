@@ -123,6 +123,13 @@ def test_a_semgrep_failure_is_an_error_not_a_clean_result(fixer, app, tmp_path, 
     assert "INCOMPLETE" in out
 
 
+def test_a_block_by_windows_is_explained(fixer, app, monkeypatch, capsys):
+    (app / "a.js").write_text("bad();\n")
+    monkeypatch.setattr(semgrep_runner, "run_program", lambda *_: (0xC0E90002, b"", b""))
+    assert cli.main(["scan", str(app)]) == 2
+    assert "Smart App Control blocked" in capsys.readouterr().out
+
+
 def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsys):
     (app / "a.js").write_text("bad();\n")
     monkeypatch.setattr(semgrep_runner, "SCAN_TIMEOUT_SECONDS", 0.2)
