@@ -256,6 +256,8 @@ def test_long_comments_are_quick(text):
         ("workbooks", "price", False),
         ("rooms", "door_code", True),
         ("rooms", "generated", True),  # contains "rate", but is not a price
+        ("health_records", "heartRate", True),
+        ("assets", "purchasePrice", True),
         ("orders", "price", True),  # somebody's own order
     ],
 )

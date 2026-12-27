@@ -103,9 +103,9 @@ def _is_for_sale(source: Source, piece: Piece, query: Query) -> bool:
     before = source.code[max(piece.start, query.start - 200) : query.start]
     names = _LOADED_INTO.search(before)
     return any(
-        re.compile(rf"\b{re.escape(name)}[?!]?\.\w{{0,30}}(?:[pP]rice|[rR]ate(?![a-z]))").search(
-            source.code, query.start, piece.end
-        )
+        re.compile(
+            rf"\b{re.escape(name)}[?!]?\.(?!purchase)\w{{0,30}}(?:[pP]rice|(?:[hH]ourly|[dD]aily|[nN]ightly|[wW]eekly|[mM]onthly|[rR]oom)_?[rR]ate(?![a-z]))"
+        ).search(source.code, query.start, piece.end)
         for name in (bound_names(names[1]) if names else ())
     )
 

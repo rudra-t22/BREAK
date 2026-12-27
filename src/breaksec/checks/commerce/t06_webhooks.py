@@ -16,12 +16,13 @@ from functools import lru_cache
 from itertools import islice
 
 from breaksec.checks.commerce._code import (
+    OTHER_METHODS,
     Function,
+    Proofs,
     code_files_by_name,
     functions,
     imported_names,
     line_of,
-    proves_payment,
     without_comments,
 )
 from breaksec.models import Finding, Label, Repo
@@ -52,7 +53,9 @@ _CHECKS_SENDER = re.compile(
     r"""\bconstructEvent(?:Async)?\s{0,9}\(
       | \b(?:timingSafeEqual|createHmac)\s{0,9}\(
       | verify-webhook-signature | \bverification_status\b   # asks PayPal
-      | (?<!jwt)\.verify\s{0,9}\(     # Svix: new Webhook(secret).verify(...)
+      # Svix: new Webhook(secret).verify(...). Not addressApi.verify(...)
+      | (?:\)|\bwh|(?:webhook|hook|svix|crypto|subtle|hmac|signature|receiver|verifier)\w{0,20})
+        \.verify\s{0,9}\(
       | \bevents\.retrieve\s{0,9}\(   # asks Stripe for the event itself
       | \bwebhooks\.unmarshal\s{0,9}\(  # Paddle
       | \bWebhooks\(\s{0,9}\{\s{0,99}webhookSecret\b  # Polar's Webhooks({ webhookSecret, ... })
@@ -129,7 +132,8 @@ def check(repo: Repo) -> list[Finding]:
     findings = []
     by_name = code_files_by_name(repo)
     # A cap, so that a hostile file with thousands of functions stays fast.
-    proven = {f.path for f in islice(_webhook_functions(repo), 200) if proves_payment(repo, f)}
+    proofs = Proofs(repo, webhook=True)
+    proven = {f.path for f in islice(_webhook_functions(repo), 200) if proofs.has(f)}
     for path, text in repo.files.items():
         if not _ROUTE.search(path):
             continue
@@ -152,7 +156,12 @@ def is_webhook_file(path: str, code: str) -> bool:
 
 
 def _webhook_functions(repo: Repo) -> Iterator[Function]:
-    return (f for f in functions(repo) if is_webhook_file(f.path, f.source.code))
+    # A check in GET or PUT says nothing about the POST that the provider sends.
+    return (
+        f
+        for f in functions(repo)
+        if f.piece.name not in OTHER_METHODS and is_webhook_file(f.path, f.source.code)
+    )
 
 
 def _is_payment_webhook(path: str, code: str) -> bool:

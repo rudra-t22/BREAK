@@ -13,13 +13,14 @@ from __future__ import annotations
 import re
 
 from breaksec.checks.commerce._code import (
-    Function,
+    OTHER_METHODS,
+    Proofs,
     Write,
     functions,
     in_browser,
     is_entry,
+    parameter_names,
     plain,
-    proves_payment,
     reached_from,
     request_names,
     root,
@@ -68,8 +69,6 @@ _CODE_TABLE = re.compile(
     r"""["'`.](?:coupon|voucher|promo|gift|invite|invitation|trial_?code|referral)\w{0,20}""", re.I
 )
 
-_OTHER_METHODS = {"GET", "PUT", "PATCH", "DELETE"}
-
 _GUIDANCE = (
     "Mark orders as paid only in a webhook that checks Stripe's signature "
     "(stripe.webhooks.constructEvent, or constructEventAsync on Deno and edge runtimes). On a "
@@ -82,13 +81,7 @@ _GUIDANCE = (
 def check(repo: Repo) -> list[Finding]:
     every = list(functions(repo))
     reached = reached_from(repo, every)
-    proven: dict[tuple[str, int], bool] = {}
-
-    def proof(function: Function) -> bool:
-        if function.key not in proven:
-            proven[function.key] = proves_payment(repo, function)
-        return proven[function.key]
-
+    proofs = Proofs(repo)
     takes_money = any(_PROVIDERS.search(text) for text in repo.files.values())
     findings, lines = [], set()
     for function in every:
@@ -98,23 +91,22 @@ def check(repo: Repo) -> list[Finding]:
         if re.search(r"(?:^|/)admin/", path):
             continue
         # Providers send a POST. Another method in the same file is not the webhook.
-        if function.piece.name not in _OTHER_METHODS and is_webhook_file(
-            path, function.source.code
-        ):
+        if function.piece.name not in OTHER_METHODS and is_webhook_file(path, function.source.code):
             continue
         browser = in_browser(function)
         callers = [function] if browser or is_entry(function) else reached.get(function.key, [])
         if not callers:
             continue  # nobody we know of can start it
         found = writes(function.source, function.piece.start, function.piece.end)
+        names = request_names(function) if found else set()
         for write in found:
-            theirs = request_names(function)
+            theirs = set(names)
             if len(callers) > 1 or callers[0].key != function.key:
-                theirs |= set(re.findall(r"\w{1,60}", function.text.split("{")[0]))
+                theirs |= parameter_names(function)
             kind = _gives(write, theirs, takes_money)
             if not kind or (kind != "order" and _CODE_TABLE.search(function.text)):
                 continue
-            if not browser and (proof(function) or all(proof(c) for c in callers)):
+            if not browser and (proofs.has(function) or all(map(proofs.has, callers))):
                 continue
             line = function.source.line(write.start)
             if (path, line) not in lines:

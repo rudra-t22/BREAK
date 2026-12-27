@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 from breaksec.checks.auth._t01_code import Piece, Source, find_declaration, is_code, parse
@@ -55,6 +56,7 @@ def imported_names(code: str) -> set[str]:
 
 # --- Database writes ---------------------------------------------------------------------
 
+MAX_KEYS = 1_000  # per object: a real row has a few dozen columns
 MAX_WRITES = 200  # per file: real files have a handful, a hostile one could have millions
 
 # supabase.from("orders").update(      prisma.order.update(      db.update(orders).set(
@@ -174,11 +176,13 @@ def _chain(source: Source, opening: int) -> Iterator[tuple[str, int]]:
         yield call[1], opening
 
 
-def _keys(source: Source, brace: int) -> Iterator[tuple[str, int]]:
+@lru_cache(maxsize=500)  # many writes can save the same object
+def _keys(source: Source, brace: int) -> list[tuple[str, int]]:
     """The keys of the object that starts at `brace`: (name, where its value starts)."""
+    found = []
     end = source.pairs.get(brace, brace)
     position, begin = brace + 1, brace + 1
-    while position <= end and end > brace:
+    while position <= end and end > brace and len(found) < MAX_KEYS:
         char = source.bare[position]
         if position < end and char in "([{":
             position = source.pairs.get(position, position)
@@ -189,9 +193,10 @@ def _keys(source: Source, brace: int) -> Iterator[tuple[str, int]]:
             )
             if key:
                 value = key.end() if key[3] else key.start(2)  # { plan } is { plan: plan }
-                yield ("..." if key[1] else key[2]), begin + value
+                found.append(("..." if key[1] else key[2], begin + value))
             begin = position + 1
         position += 1
+    return found
 
 
 def _object_at(source: Source, position: int, scope: int) -> list[tuple[str, str]]:
@@ -209,7 +214,7 @@ def _object_at(source: Source, position: int, scope: int) -> list[tuple[str, str
         if not found:
             return []
         start = found.end() - 1
-    keys = list(_keys(source, start))
+    keys = _keys(source, start)
     if not keys:
         return []
     ends = [at for _, at in keys[1:]] + [source.pairs.get(start, start)]
@@ -224,10 +229,13 @@ def _object_at(source: Source, position: int, scope: int) -> list[tuple[str, str
 
 # --- Functions, and who can call them ----------------------------------------------------
 
+# Payment providers send a POST. These are for something else.
+OTHER_METHODS = {"GET", "PUT", "PATCH", "DELETE"}
 _ROUTE = re.compile(r"(?:^|/)(?:route\.\w+$|pages/api/|supabase/functions/)")
 _PAGE = re.compile(r"(?:^|/)(?:app/(?:.*/)?(?:page|layout)\.\w+$|pages/)")
 _BROWSER_ONLY = re.compile(r"\b(?:useState|useEffect|useRouter)\s{0,9}[(<]|\bonClick=")
 _CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})\s{0,9}\(")
+_PASSED = re.compile(r"[(,]\s{0,9}([A-Za-z_$][\w$]{0,60})\s{0,9}(?=[,)])")
 _NOT_APP_CODE = re.compile(
     r"(?:^|/)(?:tests?|__tests__|scripts|seeds?)/|\.(?:test|spec)\.|seed\.\w+$"
 )
@@ -246,8 +254,9 @@ class Function:
         return self.source.code[self.piece.start : self.piece.end]
 
     @property
-    def key(self) -> tuple[str, int]:
-        return self.path, self.piece.start
+    def key(self) -> tuple[str, int, int]:
+        # Also the end: the empty piece before the first declaration can start at the same place.
+        return self.path, self.piece.start, self.piece.end
 
 
 def functions(repo: Repo) -> Iterator[Function]:
@@ -260,7 +269,10 @@ def functions(repo: Repo) -> Iterator[Function]:
 
 def called(repo: Repo, function: Function) -> Iterator[Function]:
     """The functions of this repo that this function calls."""
-    for name in list(dict.fromkeys(_CALL.findall(function.text)))[:60]:
+    names = _CALL.findall(function.text)
+    if is_entry(function):  # export const POST = withAuth(handler)
+        names += _PASSED.findall(function.text)
+    for name in list(dict.fromkeys(names))[:60]:
         found = find_declaration(repo, function.path, name)
         if found:
             other = Function(found[0], parse(repo.files[found[0]]), found[1])
@@ -272,19 +284,35 @@ def in_browser(function: Function) -> bool:
     source = function.source
     if source.is_client:
         return True
-    hooks = function.path.endswith((".tsx", ".jsx")) and _BROWSER_ONLY.search(source.bare)
+    hooks = function.path.endswith((".tsx", ".jsx")) and _has_hooks(source)
     return bool(hooks) and not _ROUTE.search(function.path)
 
 
+@lru_cache(maxsize=500)
+def _names_exported_later(source: Source) -> frozenset[str]:
+    """`handler` for `export default handler` and for `export { handler as POST }`."""
+    names = re.findall(r"\bexport\s++default\s++([\w$]{1,60})", source.bare)
+    for block in re.findall(r"\bexport\s{0,9}\{([^{}]{0,500})\}", source.bare):
+        names += [part.split()[0] for part in block.split(",") if part.strip()]
+    return frozenset(names)
+
+
+@lru_cache(maxsize=500)
+def _has_hooks(source: Source) -> bool:
+    return bool(_BROWSER_ONLY.search(source.bare))
+
+
+@lru_cache(maxsize=20_000)
 def is_entry(function: Function) -> bool:
     """Can a visitor start this function by opening an address or sending a request?"""
     path, source, piece = function.path, function.source, function.piece
     text = function.text
-    if re.search(r"""^\s{0,200}["']use server["']""", text, re.M) and not source.is_server_actions:
+    if (
+        re.search(r"""^[ \t]{0,200}["']use server["']""", text, re.M)
+        and not source.is_server_actions
+    ):
         return True
-    exported = piece.exported or bool(
-        piece.name and re.search(rf"\bexport\s+default\s+{re.escape(piece.name)}\b", source.bare)
-    )
+    exported = piece.exported or bool(piece.name and piece.name in _names_exported_later(source))
     if source.is_server_actions:
         return exported
     if _ROUTE.search(path):
@@ -292,9 +320,9 @@ def is_entry(function: Function) -> bool:
     return bool(_PAGE.search(path)) and exported
 
 
-def reached_from(repo: Repo, every: list[Function]) -> dict[tuple[str, int], list[Function]]:
+def reached_from(repo: Repo, every: list[Function]) -> dict[tuple[str, int, int], list[Function]]:
     """For each helper, the functions that a visitor can start and that lead to it."""
-    reached: dict[tuple[str, int], list[Function]] = {}
+    reached: dict[tuple[str, int, int], list[Function]] = {}
     for entry in [f for f in every if is_entry(f)][:2_000]:
         todo, seen = [(entry, 0)], {entry.key}
         while todo:
@@ -338,6 +366,10 @@ def request_names(function: Function) -> set[str]:
     return names
 
 
+def parameter_names(function: Function) -> set[str]:
+    return set(re.findall(r"\w{1,60}", function.text.split("{")[0]))
+
+
 def root(value: str) -> str:
     """`body` for `body.items?.[0]`, "" for a text or number."""
     match = re.match(r"(?:await\s{1,9})?([A-Za-z_$][\w$]{0,60})", value)
@@ -374,37 +406,66 @@ _PROOF_NAME = re.compile(
 )
 # requireAdmin() asks who is there. getSupabaseAdmin() is only a database client.
 _STAFF = re.compile(
-    r"(?<![\w$])(?!\w{0,60}(?i:supabase|client|firebase|database))(?:require|is|assert|ensure|check|verify|get)\w{0,20}(?:Admin|Staff)\w{0,20}\s{0,9}\("
-    r"|\bisAdmin\b|\.role\s{0,9}[!=]==?|\brole\s{0,9}[!=]==?\s{0,9}[\"'](?:admin|staff)"
+    r"(?<![\w$])(?!\w{0,60}(?i:supabase|client|firebase|database))(?:(?:require|is|assert|ensure|check|verify)\w{0,20}(?:Admin|Staff)\w{0,20}|get(?:Current)?(?:Admin|Staff)(?:User|Session)?)\s{0,9}\("
+    r"|\bisAdmin\b(?!\s{0,9}:)|\brole\s{0,9}[!=]==?\s{0,9}[\"'\w.]{0,20}(?i:admin|staff|owner)"
 )
-_FREE = re.compile(r"(?i:total|amount|price|cost)\w{0,20}\s{0,9}(?:===?|<=)\s{0,9}0\b")
+_FREE = re.compile(
+    r"(?i:total|amount|price|cost)\w{0,20}\s{0,9}(?:===?|<=)\s{0,9}0\b(?![^;{}\n]{0,200}\)\s{0,99}\{?\s{0,99}(?:return|throw)\b)"
+)
 _FROM_DATABASE = re.compile(r"\.from\(|\.find(?:Unique|First|Many)|\bdb\.|\bprisma\.")
 
 
-def proves_payment(repo: Repo, function: Function, depth: int = 0) -> bool:
-    """Does this function (or a helper it calls) make sure that the payment really happened?"""
-    text = function.text
-    if _SIGNED.search(text) or _STAFF.search(text) or _FREE.search(text):
-        return True
-    theirs = request_names(function)  # `body.payment_status` proves nothing
-    theirs |= {
-        name
-        for match in list(_DECLARED.finditer(text))[:300]
-        if _FROM_DATABASE.search(match[2])  # nor does our own row
-        for name in re.findall(r"[\w$]{1,60}", match[1])
-    }
-    if any(m[1] not in theirs for m in _STATUS.finditer(text)):
-        return True
-    for answer in list(_PROVIDER_ANSWER.finditer(text))[:20]:
-        if re.search(rf"\b{answer[1]}\??\.status\s{{0,9}}[!=]==?\s{{0,9}}[\"']paid[\"']", text):
+class Proofs:
+    """Does a function, or a helper it calls, make sure that a payment really happened?
+
+    Answers for one repo, and remembers the answers. With `webhook=True`, everything a function
+    is given counts as sent by the visitor: until the signature is checked, it is.
+    """
+
+    def __init__(self, repo: Repo, webhook: bool = False) -> None:
+        self.repo, self.webhook = repo, webhook
+        self._known: dict[tuple[tuple[str, int, int], int], bool] = {}
+
+    def has(self, function: Function, depth: int = 0) -> bool:
+        key = (function.key, depth)
+        if key not in self._known:
+            self._known[key] = self._judge(function, depth)
+        return self._known[key]
+
+    def _judge(self, function: Function, depth: int) -> bool:
+        text = function.text
+        if _SIGNED.search(text) or _STAFF.search(text):
             return True
-    unpacked = _UNPACKED.search(text)
-    if unpacked:  # const { payment_status: state } = await ...; then state must be looked at
+        if _FREE.search(text) and not self.webhook:
+            return True
+        if self._asks_provider(function):
+            return True
+        helpers = list(called(self.repo, function)) if depth < 2 else []
+        # A function's own name proves nothing: `function confirmPayment(`.
+        readable = {helper.piece.name for helper in helpers} | {function.piece.name}
+        if any(m[0].split("(")[0].strip() not in readable for m in _PROOF_NAME.finditer(text)):
+            return True
+        return any(self.has(helper, depth + 1) for helper in helpers)
+
+    def _asks_provider(self, function: Function) -> bool:
+        """Does it look at the status in the payment provider's own answer?"""
+        text = function.text
+        theirs = request_names(function)  # `body.payment_status` proves nothing
+        if self.webhook:
+            theirs |= parameter_names(function)
+        for match in list(_DECLARED.finditer(text))[:300]:
+            value = text[match.start(2) : match.start(2) + 300].split(";")[0]
+            if _FROM_DATABASE.search(value):  # nor does our own row
+                theirs |= set(re.findall(r"[\w$]{1,60}", match[1]))
+        if any(m[1] not in theirs for m in _STATUS.finditer(text)):
+            return True
+        for answer in list(_PROVIDER_ANSWER.finditer(text))[:20]:
+            paid = rf"\b{answer[1]}\??\.status\s{{0,9}}[!=]==?\s{{0,9}}[\"']paid[\"']"
+            if re.search(paid, text):
+                return True
+        unpacked = _UNPACKED.search(text)
+        if not unpacked:
+            return False
+        # const { payment_status: state } = await ...; then state must be looked at
         name = unpacked[1] or r"(?:payment_status|status)"
-        if re.search(rf"\b{name}\b\s{{0,9}}[!=]=", text[unpacked.end() :]):
-            return True
-    helpers = list(called(repo, function)) if depth < 2 else []
-    known = {helper.piece.name for helper in helpers}
-    if any(m[0].split("(")[0].strip() not in known for m in _PROOF_NAME.finditer(text)):
-        return True
-    return any(proves_payment(repo, helper, depth + 1) for helper in helpers)
+        return bool(re.search(rf"\b{name}\b\s{{0,9}}[!=]=", text[unpacked.end() :]))

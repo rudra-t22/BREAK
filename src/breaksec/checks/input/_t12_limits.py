@@ -29,7 +29,7 @@ _WRITTEN = {
         r"\.type\b|\.mime\(|(?:[tT]ype|mime)\s{0,9}:\s{0,9}z\s{0,9}\.(?:enum|literal)\(",
     ),
     "library": (
-        r"\b(?:fileSize|maxFileSize|maxTotalFileSize)\b",
+        r"\b(?:fileSize|maxFileSize|maxTotalFileSize)\b(?!\s{0,9}:\s{0,9}[\w.?]{1,60}\.size\b)",
         r"\bfileFilter\b|\bfilter\s{0,9}:",
     ),
     "signature": (
@@ -58,14 +58,14 @@ def bucket_limits(repo: Repo) -> dict[str, set[str]]:
     for path in sorted(repo.files):
         if not path.lower().endswith(".sql"):
             continue
-        sql = re.sub(r"--[^\n]{0,500}", "", repo.files[path])
+        sql = re.sub(r"--[^\n]{0,500}|/\*.*?\*/", "", repo.files[path], flags=re.S)
         for insert in _BUCKET_INSERT.finditer(sql):
             flags = {flag for column, flag in _COLUMNS.items() if column in insert[1].lower()}
             # Each row starts with the id: ('avatars', 'avatars', true, 5242880, '{image/png}')
             for name, rest in re.findall(r"\(\s*'([^']{1,100})'([^;(]{0,500})", insert[2]):
                 buckets[name] = set() if re.search(r"\bnull\b", rest, re.I) else set(flags)
         for update in _BUCKET_UPDATE.finditer(sql):
-            columns = re.findall(r"\b(\w+)\s*=\s*(?!null)", update[1].lower())
+            columns = re.findall(r"\b(\w+)\s*=\s*+(?!null)", update[1].lower())
             for name in re.findall(r"'([^']{1,100})'", update[2]):
                 flags = {flag for column, flag in _COLUMNS.items() if column in columns}
                 buckets[name] = buckets.get(name, set()) | flags

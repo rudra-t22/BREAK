@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 
 from breaksec.checks.auth._t01_code import Source, is_code, parse
 from breaksec.checks.input import _t12_code as js
@@ -54,6 +55,8 @@ _MESSAGES = {
     "function, a library's setup or createBucket(). It may not limit both type and size.",
     "upload-from-browser": "This page sends the file from the browser straight to storage. Anyone "
     "can skip the checks in browser code, so only limits on the storage bucket itself count.",
+    "upload-not-followed": "This function is too long for BREAK to follow a file through it. Check "
+    "by hand that the type and the size are limited before the file is stored.",
 }
 
 # --- The places that store a file ---
@@ -82,8 +85,8 @@ _NOT_A_FILE = {"cloudinary": (), "disk": ("text", "form", "field")}
 
 @lru_cache(maxsize=500)
 def find_sinks(source: Source) -> list[Sink]:
-    matches = list(_STORES.finditer(source.bare))[:200]  # a hostile file has thousands
-    return [sink for match in matches if (sink := _sink(source, match))]
+    sinks = (_sink(source, match) for match in _STORES.finditer(source.bare))
+    return list(islice(filter(None, sinks), 200))  # more findings than anyone reads
 
 
 def _sink(source: Source, match: re.Match[str]) -> Sink | None:
@@ -166,7 +169,11 @@ class Scan:
             if not rule:
                 continue
             line = parse(self.repo.files[path]).line(sink.at)
-            unsure = rule in ("upload-checked-elsewhere", "upload-from-browser")
+            unsure = rule in (
+                "upload-checked-elsewhere",
+                "upload-from-browser",
+                "upload-not-followed",
+            )
             found[path, line] = Finding(
                 rule_id=f"breaksec.t12.{rule}",
                 path=path,

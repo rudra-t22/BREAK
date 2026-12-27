@@ -377,7 +377,7 @@ rules:
               # A helper whose name says that it checks: isValidQuantity(quantity)
               - patterns:
                   - pattern: $CHECK(..., $QUANTITY, ...)
-                  - metavariable-regex: { metavariable: $CHECK, regex: (?i).*(valid|assert|positive|check|ensure|verify|guard) }
+                  - metavariable-regex: { metavariable: $CHECK, regex: '(?i)^(?!.*(stock|inventory|checkout|revalid)).*(valid|assert|positive|check|ensure|verify|guard)' }
           - focus-metavariable: $QUANTITY
       # A check of the whole list: if (lines.some((line) => line.quantity < 1)) refuse
       - by-side-effect: true

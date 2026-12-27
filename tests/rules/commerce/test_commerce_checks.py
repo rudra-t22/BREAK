@@ -238,3 +238,123 @@ def test_another_method_in_a_webhook_file_is_checked():
         "}\n"
     )
     assert [f.line for f in t06_paid.check(Repo(Path(), {ROUTE: text}))] == [3]
+
+
+# --- Fourth review: ordinary code that hid a real bug --------------------------------------
+
+UPDATE = 'await prisma.order.update({ where: { id }, data: { status: "paid" } });'
+
+
+def paid(text, path="app/api/finish/route.ts"):
+    return [f.rule_id for f in t06_paid.check(Repo(Path(), {path: text}))]
+
+
+def route(body):
+    start = "export async function POST(req) {\n  const { id, amount } = await req.json();\n"
+    return f"{start}{body}\n}}\n"
+
+
+def test_the_message_of_a_webhook_does_not_prove_itself():
+    helper = (
+        "async function fulfil(session) {\n"
+        '  if (session.payment_status !== "paid") return;\n'
+        '  await prisma.order.update({ where: { id: session.id }, data: { status: "paid" } });\n'
+        "}\n"
+    )
+    assert webhook(f"{READ}\nawait fulfil(event.data.object);\n}}\n{helper}function end() {{") == [
+        "webhook-not-verified"
+    ]
+    # Nor does a check in another method, or a check of something else.
+    get = "export async function GET() {\n  await requireAdmin();\n"
+    assert webhook(f"{READ}\n}}\n{get}") == ["webhook-not-verified"]
+    assert webhook(f"{READ}\nawait addressApi.verify(event.address);") == ["webhook-not-verified"]
+
+
+@pytest.mark.parametrize("name", ["finishOrder", "confirmPayment", "verifyPayment"])
+def test_a_name_does_not_prove_a_payment(name):
+    assert paid(f'"use server";\nexport async function {name}(id) {{\n  {UPDATE}\n}}\n', "app/a.ts")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'if (amount <= 0) return new Response("bad", { status: 400 });',
+        'sendMail(getAdminEmail(), "new order");',
+        "const user = await prisma.user.findFirst({ select: { isAdmin: true } });",
+        'if (message.role === "user") return;',
+        'const { data: order } = await supabase\n    .from("orders")\n    .select()\n'
+        '    .single();\n  if (order.status === "completed") return;',
+    ],
+)
+def test_ordinary_lines_do_not_prove_a_payment(line):
+    assert paid(route(f"  {line}\n  {UPDATE}"))
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["if (total === 0) {", 'if (user.role === "admin") {', "if (await getAdminUser()) {"],
+)
+def test_free_orders_and_staff_are_fine(line):
+    assert not paid(route(f"  {line}\n  {UPDATE}\n  }}"))
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        "export default handler;",
+        "export default withAuth(handler);",
+        "export const POST = withAuth(handler);",
+        "export { handler as POST };",
+    ],
+)
+def test_handlers_that_are_exported_later(export):
+    text = route(f"  {UPDATE}").replace("export async function POST", "async function handler")
+    assert paid(f"{text}\n{export}\n")
+
+
+COUPON = "const coupon = await prisma.coupon.findUnique({ where: { code } });\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "await prisma.order.create({ data: { userId } });\n"
+        "await prisma.coupon.update({ where: { id }, data: { used: true } });",
+        "await prisma.coupon.update({ where: { id }, data: { ...meta, used: true } });",
+        'await supabase.from("coupons").update({ used: true }).eq("id", id).gt("expires_at", now);',
+        'await supabase.rpc("warehouse_reserve", { id });\n'
+        "await prisma.coupon.update({ where: { id }, data: { used: true } });",
+        "await db.transaction(async (tx) => {\n  const [c] = await tx.select().from(coupons);\n"
+        "  await tx.update(coupons).set({ used: true }).where(eq(coupons.id, id));\n});",
+    ],
+)
+def test_nothing_here_stops_a_second_use(body):
+    schema = "model Order {\n  id Int @id\n  stripeSessionId String? @unique\n}\n"
+    files = {"app/api/redeem/route.ts": route(COUPON + body), "schema.prisma": schema}
+    assert t07_redemptions.check(Repo(Path(), files))
+
+
+def test_repeated_work_is_quick():
+    blank = "\n" * 80_000
+    many = "".join(
+        f"  await prisma.a{n}.update({{ where: {{ id }}, data }});\n" for n in range(200)
+    )
+    keys = ", ".join(f"k{n}: 1" for n in range(20_000))
+    calls = " ".join(f"help{n}();" for n in range(40))
+    helpers = "".join(f"export function help{n}() {{ {calls} }}\n" for n in range(40))
+    files = {
+        "a.ts": "const a=f(b)\n" * 14_000,
+        "app/b.ts": f'"use server";\nexport async function b(id) {{\n{blank}{many}}}\n',
+        "app/c.ts": '"use server";\nexport async function c(id) {\n'
+        f"  const data = {{ {keys} }};\n{many}}}\n",
+        "lib/help.ts": helpers,
+    }
+    for n in range(20):
+        names = ", ".join(f"help{i}" for i in range(40))
+        files[f"app/r{n}/route.ts"] = f'import {{ {names} }} from "@/lib/help";\n' + route(
+            f"  {calls}\n  {UPDATE}"
+        )
+    start = time.monotonic()
+    for module in (t06_paid, t06_webhooks, t07_redemptions):
+        module.check(Repo(Path(), files))
+    assert time.monotonic() - start < 30

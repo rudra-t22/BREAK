@@ -41,9 +41,14 @@ class Value:
     part: str = ""  # name, type or size, if it is only a fact about the file
     known: frozenset[str] = frozenset()  # flags that hold for this copy only
     checks: list[Check] = field(default_factory=list)
+    # From where it was unpacked: a check of `body` is for all of { image, title }, but a check
+    # of `title` says nothing about `image`.
+    shared: list[Check] = field(default_factory=list)
 
     def flags(self, position: int) -> frozenset[str]:
-        return self.known | {c.flag for c in self.checks if c.start <= position <= c.end}
+        return self.known | {
+            c.flag for c in self.checks + self.shared if c.start <= position <= c.end
+        }
 
 
 _NAME = r"[A-Za-z_$][\w$]{0,60}"
@@ -61,6 +66,7 @@ _TYPED = re.compile(
 )
 _IF = re.compile(r"\b(if|switch)\s{0,9}(\()")
 _LEAVES = re.compile(r"\b(?:return|continue|break|throw)\b|\b(?:reject|notFound|redirect)\(")
+_STOPS = re.compile(r"\b(?:return|throw)\b|\b(?:reject|notFound|redirect)\(")
 _CALL = re.compile(r"(?<![\w$])(" + _NAME + r")\s{0,9}(\()")
 _RETURN = re.compile(r"\breturn\b|=>(?!\s{0,9}\{)")
 _PARAMETERS = re.compile(r"\bfunction\b[^()]{0,100}(\()|=\s{0,9}(?:async\s{0,9})?(\()")
@@ -172,8 +178,14 @@ class Flow:
         for sink in self.scan.find_sinks(self.source):
             if start <= sink.at < end:
                 events.append((sink.at, 4, self._store, sink))
-        for position, _, handler, match in sorted(events, key=lambda e: e[:2])[:MAX_EVENTS]:
+        events.sort(key=lambda e: e[:2])
+        for position, _, handler, match in events[:MAX_EVENTS]:
             handler(position, match)
+        for _, _, handler, sink in events[MAX_EVENTS:]:
+            if handler == self._store:
+                self.scan.results.setdefault((self.path, sink), []).append(
+                    ("upload-not-followed", False)
+                )
         return self
 
     def _store(self, position: int, sink) -> None:
@@ -191,7 +203,11 @@ class Flow:
             self.verdicts[name] = verdict
             if value and target[0] == "{":
                 kind = "text" if "body" in expression else value.kind
-                self.names[name] = replace(value, kind=kind, part=part_of(name))
+                part = part_of(name)
+                own = value.checks if part else []
+                self.names[name] = replace(
+                    value, kind=kind, part=part, checks=own, shared=value.checks
+                )
             elif value:
                 self.names[name] = value
             elif match[1]:
@@ -213,7 +229,11 @@ class Flow:
         inside = source.bare[body : body_end + 1]
         has_else = re.compile(r"[;}]?\s{0,99}else\b").match(source.bare, body_end)
         end = body_end
-        if match[1] == "switch" or has_else or _LEAVES.search(inside):
+        if has_else:
+            other = source.bare[has_else.end() : js.expression_end(source, has_else.end() + 1)]
+        # `break` only ends a switch, and an `else` may store the other files too.
+        stops = _STOPS if match[1] == "switch" else _LEAVES
+        if stops.search(inside) or (has_else and _LEAVES.search(other)):
             end = js.block_end(source, position, self.piece.end)
         for value, flag in found:
             value.checks.append(Check(flag, body, end, "throw" in inside))

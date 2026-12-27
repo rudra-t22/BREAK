@@ -98,7 +98,7 @@ BREAK reports 19 problems. For the login code, this is the main change it offers
 
 BREAK treats the repo it scans as hostile. It loads no settings from it and never runs Git inside
 it. Details: [architecture](docs/ARCHITECTURE.md) and
-[three security reviews of BREAK itself](docs/REVIEW.md).
+[four security reviews of BREAK itself](docs/REVIEW.md).
 
 ## How accurate is it?
 

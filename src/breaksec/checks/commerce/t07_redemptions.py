@@ -19,11 +19,11 @@ import re
 
 from breaksec.checks.commerce._code import (
     Function,
+    Proofs,
     Write,
     functions,
     line_of,
     plain,
-    proves_payment,
     without_comments,
     writes,
 )
@@ -54,7 +54,7 @@ _HAD_IT = re.compile(
     r"|last(?:daily)?(?:claim|reward|bonus|spin|checkin)\w{0,10}"
 )
 # A filter on the shop's owner or on the expiry date: housekeeping, not a redemption.
-_NOT_A_REDEMPTION = re.compile(r"owner|created_?by|merchant|seller|shop_?id|expir", re.IGNORECASE)
+_NOT_A_REDEMPTION = re.compile(r"owner|created_?by|merchant|seller|shop_?id", re.IGNORECASE)
 _OFF = {"false", "null", "undefined", "0"}
 # What a reward adds, and functions that add it.
 _BALANCE = re.compile(
@@ -131,7 +131,9 @@ def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[
     for write in found:
         columns = {column.lower().replace("_", ""): value for column, value in write.fields}
         if write.op == "rpc":
-            guarded = guarded or bool(re.search(r"redeem|claim|use_|consume", write.table))
+            guarded = guarded or bool(
+                re.search(r"(?:^|_)(?:redeem|claim|use|consume)", write.table)
+            )
         elif write.op == "update" and _requires_old_value(write, columns):
             guarded = True  # .update({ used: true }).eq("used", false)
         elif _marks_used(write, columns):
@@ -149,7 +151,9 @@ def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[
             # A unique rule works if the database shows it. Without its definition, trust code
             # that handles the database's refusal.
             unique = tables.get(write.table, bool(_EXPECTS_REFUSAL.search(text)))
-            if unique:
+            # An order with a unique Stripe id says nothing about the coupon.
+            about_codes = any(kind.search(write.table) for kind in (_USES, _CODES, _LEDGER))
+            if unique and about_codes:
                 guarded = True
             elif _USES.search(write.table):
                 bad.append(write)
@@ -163,8 +167,8 @@ def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[
 
 def _requires_old_value(write: Write, columns: dict[str, str]) -> bool:
     """Does the filter name a column that the update changes? Then it works only once."""
-    condition = write.condition.lower().replace("_", "")
-    return any(re.search(rf"\b{column}\b", condition) for column in columns)
+    named = re.findall(r"\w{1,80}", write.condition.lower().replace("_", ""))
+    return not columns.keys().isdisjoint(named)
 
 
 def _only_counts(write: Write) -> bool:
@@ -175,7 +179,9 @@ def _marks_used(write: Write, columns: dict[str, str]) -> bool:
     if write.op not in ("update", "upsert"):
         return False
     codes = _CODES.search(write.table) and not _USES.search(write.table)
-    if _NOT_A_REDEMPTION.search(write.condition):
+    one_code = re.search(r"(?<![\w.])(?:id|code)\b", write.condition)
+    cleans_up = re.search(r"(?i)expir", write.condition) and not one_code
+    if _NOT_A_REDEMPTION.search(write.condition) or cleans_up:
         return False
     for name, value in columns.items():
         if _HAD_IT.fullmatch(name) and value not in _OFF:
@@ -200,7 +206,7 @@ def _in_blind_transaction(function: Function, write: Write) -> bool:
     for match in re.finditer(r"\$?transaction\(", function.text):
         opening = function.piece.start + match.end() - 1
         if opening < write.start < source.pairs.get(opening, opening):
-            reads = re.compile(rf"(?i)\.{write.table}s?\.find|from\([\"'`]{write.table}")
+            reads = re.compile(rf"(?i)\.{write.table}s?\.find|from\([\"'`]?{write.table}")
             return not reads.search(function.text.replace("_", ""))
     return False
 
@@ -213,7 +219,7 @@ def _rewards_without_record(repo: Repo, function: Function, found: list[Write]) 
     ):
         return []
     rewards = [w for w in found if _is_reward(w) and not w.condition.count("null")]
-    if not rewards or _STAFF_ONLY.search(text) or proves_payment(repo, function):
+    if not rewards or _STAFF_ONLY.search(text) or Proofs(repo).has(function):
         return []  # nothing given, or bought, or given by the shop owner
     return rewards[:1]
 
