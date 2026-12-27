@@ -1,0 +1,372 @@
+# Threats 4 and 5: a price or quantity from the request that the server believes. The rules
+# follow values inside one function, from the request (sources) to the price calculation, the
+# charge or the saved order (sinks). They share one file because they share those lists.
+#
+# Threat 4 uses two labels: CLIENT = came from the request; PRICE = came from the request AND
+# is named like a price. Only PRICE is reported, because `total = product.price * quantity` is
+# normal: the quantity comes from the client, but the price doesn't.
+rules:
+  - id: breaksec.t04.client-price
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This price, discount or currency comes from the request. Anyone can change a request
+      before it is sent, so a customer can choose to pay 1 cent.
+    metadata:
+      label: detect-only
+      cwe: "CWE-602: Client-Side Enforcement of Server-Side Security"
+      owasp: "A06:2025 Insecure Design"
+      guidance: >-
+        Accept only product ids and quantities from the browser, and look up the price on the
+        server: in your database, or as a Stripe price id from your own list. Work out
+        discounts and totals there too. If customers may really choose the amount (a donation
+        or a tip), you can ignore this, but check a minimum amount on the server.
+    options:
+      # A call gives back its own data: getProduct(body.id) returns our price, not the
+      # client's. The calls that do pass a value on are listed under pattern-propagators.
+      taint_assume_safe_functions: true
+      taint_assume_safe_indexes: true # PRICES[body.id] is our price too
+    pattern-sources:
+      - label: CLIENT
+        pattern-either: &from-the-client
+          - patterns:
+              - pattern-either:
+                  - pattern: $REQ.json()
+                  - pattern: $REQ.formData()
+                  - pattern: $REQ.body
+                  - pattern: $REQ.query
+              - metavariable-regex: &request
+                  metavariable: $REQ
+                  regex: '(?i)^(\w+\.)?_?(req|request|nextRequest)$'
+          - pattern: $URL.searchParams
+          - patterns:
+              - pattern: $NAME
+              - metavariable-regex: { metavariable: $NAME, regex: ^(formData|searchParams)$ }
+          # Anyone can call a server action, with any arguments.
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      "use server";
+                      ...
+                      export async function $ACTION(..., $ARG, ...) { ... }
+                  - pattern-inside: |
+                      "use server";
+                      ...
+                      export const $ACTION = async (..., $ARG, ...) => { ... }
+                  - pattern-inside: |
+                      async function $ACTION(..., $ARG, ...) { "use server"; ... }
+              - focus-metavariable: $ARG
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      "use server";
+                      ...
+                      export async function $ACTION(..., {..., $ARG, ...}: $TYPE, ...) { ... }
+                  - pattern-inside: |
+                      "use server";
+                      ...
+                      export const $ACTION = async (..., {..., $ARG, ...}: $TYPE, ...) => { ... }
+              - pattern: $ARG
+      - label: PRICE
+        requires: CLIENT
+        patterns:
+          - pattern-either:
+              - pattern: $OBJECT.$PRICE
+              - pattern: $FORM.get("$PRICE")
+              # A sum over the client's list: items.reduce((sum, item) => sum + item.price, 0)
+              - pattern: $LIST.reduce(($SUM, $ITEM) => <... $ITEM.$PRICE ...>, ...)
+              - pattern: $LIST.reduce(($SUM, {..., $PRICE, ...}) => $NEW_SUM, ...)
+              - patterns:
+                  - pattern: $PRICE
+                  # A variable's own name says nothing about where its value came from.
+                  # So a plain name counts only if it was unpacked: `const { price } = body`.
+                  - pattern-not-inside: |
+                      const $PRICE = $VALUE;
+                      ...
+                  - pattern-not-inside: |
+                      let $PRICE = $VALUE;
+                      ...
+          - metavariable-regex: &price-name
+              metavariable: $PRICE
+              regex: (?i)^(\w*_)?(\w*(price|amount|total|discount|cost)(_?in)?(_?(cents|usd|eur))?|currency)$
+      # The same, unpacked straight from the request. Semgrep loses track of the value here if
+      # it gets another name (`price: p`), a default (`price = 5`) or a type with a field of
+      # the same name (`as { price: number }`). So this part compares the names as text.
+      - label: PRICE
+        patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  const {..., $PRICE: $NAME, ...} = $SOURCE;
+                  ...
+              - pattern-inside: |
+                  const {..., $PRICE = $NAME, ...} = $SOURCE;
+                  ...
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?is)^(.*\b_?(req|request|nextRequest)\.json\(\).*|body|payload)$
+          - metavariable-regex: *price-name
+          - pattern: $USE
+          - metavariable-comparison:
+              comparison: str($USE) == str($NAME) or str($USE) == str($PRICE)
+      # line_items: items.map(toLineItem), where toLineItem is in the same file.
+      - label: CLIENT
+        patterns:
+          - pattern-inside: |
+              function $HELPER($ITEM) { ... }
+              ...
+              export async function $METHOD($REQUEST) {
+                ...
+                const {..., $LIST, ...} = await $REQUEST.json();
+                ...
+                const $RESULT = <... $LIST.map($HELPER) ...>;
+                ...
+              }
+          - pattern-inside: function $HELPER($ITEM) { ... }
+          - focus-metavariable: $ITEM
+    pattern-propagators: &passes-the-value-on
+      # Conversions and schema.parse(...) pass the client's value on.
+      - patterns:
+          - pattern: $TO
+          - pattern: $CALL($FROM, ...)
+          - metavariable-regex:
+              metavariable: $CALL
+              regex: (?is)^(Number|String|parseInt|parseFloat|Math\.\w+|Number\.parse\w+|JSON\.parse|Object\.fromEntries|\w*cents\w*|.*\.(safe)?parse(Async)?)$
+        from: $FROM
+        to: $TO
+      - patterns:
+          - pattern: $TO
+          - pattern: $FROM.$METHOD(...)
+          # Not map() or reduce(): that would also mark everything inside their brackets.
+          - metavariable-regex: { metavariable: $METHOD, regex: ^(get|toFixed|toString|trim|replace|filter|slice)$ }
+        from: $FROM
+        to: $TO
+      - patterns:
+          - pattern: $TO
+          - pattern: $FROM as $TYPE
+        from: $FROM
+        to: $TO
+      # Each item of a list from the client is from the client.
+      - { pattern: "$FROM.$METHOD(($TO) => $BODY)", from: $FROM, to: $TO }
+      - { pattern: "$FROM.$METHOD(($TO, $INDEX) => $BODY)", from: $FROM, to: $TO }
+      - { pattern: "$FROM.reduce(($SUM, $TO) => $BODY, ...)", from: $FROM, to: $TO }
+    pattern-sinks:
+      # 1. A Stripe price made on the spot.
+      - requires: PRICE
+        patterns:
+          - pattern: "({..., $KEY: $VALUE, ...})"
+          - metavariable-regex: { metavariable: $KEY, regex: ^unit_amount(_decimal)?$ }
+          # Adding a product to the shop is not a payment.
+          - pattern-not-inside: $STRIPE.prices.create(...)
+          - pattern-not-inside: $STRIPE.products.create(...)
+          # The customer is meant to choose the size of a donation or tip.
+          - &checked
+            pattern-not-inside: # compared with our own price first
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        if (<... $VALUE !== $OURS ...>) $STOP
+                        ...
+                    - pattern: |
+                        if (<... $OURS !== $VALUE ...>) $STOP
+                        ...
+                - metavariable-regex: { metavariable: $OURS, regex: "^(?!undefined|null|typeof)[A-Za-z_]" }
+          - &donation
+            pattern-not-inside: '$STRIPE.$API.create(<... "=~/donat|^tip| tip/i" ...>)'
+          - focus-metavariable: $VALUE
+      # 2. Another payment call. `price` is not in the list: in Stripe it is a price's id.
+      - requires: PRICE
+        patterns:
+          - pattern: "({..., $KEY: $VALUE, ...})"
+          - metavariable-regex: { metavariable: $KEY, regex: ^(amount|value|custom_price)$ }
+          - pattern-inside: $STRIPE.$API.$METHOD(...)
+          - metavariable-regex: { metavariable: $API, regex: ^(.*\.)?(paymentIntents|charges|sessions|orders|payments)$ }
+          - metavariable-regex: { metavariable: $METHOD, regex: ^(create|update)$ }
+          - pattern-not-inside: "metadata: {...}" # only a note for the shop
+          - *checked
+          - *donation
+          - focus-metavariable: $VALUE
+      # 3. The currency: 1000 yen is much less than 1000 dollars. Not if the amount next to it
+      #    seems to be the client's too, because then that is already reported.
+      - requires: PRICE
+        patterns:
+          - pattern: "({..., currency: $VALUE, ...})"
+          - pattern-inside: $STRIPE.$API.create(...)
+          # The currency picks one of our own prices: unit_amount: product.prices[currency]
+          - pattern-not: "({..., currency: $VALUE, ..., unit_amount: $OURS[$VALUE], ...})"
+          - pattern-not:
+              patterns:
+                - pattern-either:
+                    - pattern: "({..., amount: $AMOUNT, ...})"
+                    - pattern: "({..., unit_amount: $AMOUNT, ...})"
+                - metavariable-regex:
+                    metavariable: $AMOUNT
+                    regex: (?i)^(Math\.\w+\(|Number\()*(body\.|item\.)?\w*(amount|price|total)\w{0,10}[\s)]*(\*.*)?$
+          - focus-metavariable: $VALUE
+      # 4. An order that is saved.
+      - requires: PRICE
+        patterns:
+          - &saved-price
+            patterns:
+              - pattern: "({..., $KEY: $VALUE, ...})"
+              - metavariable-regex: { metavariable: $KEY, regex: (?i)\w*(price|amount|total|discount|cost|currency) }
+              - &saved
+                pattern-either: # Supabase, Prisma, Drizzle
+                  - pattern-inside: $DB.from("$TABLE").$WRITE(...)
+                  - pattern-inside: $DB.$TABLE.$WRITE(...)
+                  - pattern-inside: $DB.$WRITE($TABLE).values(...)
+                  - pattern-inside: $DB.$WRITE($TABLE).set(...)
+              - &write
+                metavariable-regex: { metavariable: $WRITE, regex: ^(insert|update|upsert|create|createMany)$ }
+              - metavariable-regex:
+                  metavariable: $TABLE
+                  regex: (?i)^\w*(order|purchase|payment|booking|reservation|sale|checkout)(_?(item|line)s?)?s?$
+          - *checked
+          - pattern-not-inside: | # the next rule reports that
+              "use client";
+              ...
+          - focus-metavariable: $VALUE
+
+  - id: breaksec.t04.price-saved-by-browser
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This code runs in the browser and saves the price of an order. A customer can send the
+      same request with any price.
+    metadata:
+      label: detect-only
+      cwe: "CWE-602: Client-Side Enforcement of Server-Side Security"
+      owasp: "A06:2025 Insecure Design"
+      guidance: >-
+        Create the order in a route handler or server action. Send it only product ids and
+        quantities, and look up the prices there. Also take away the browser's right to write
+        prices: in Supabase, with row-level security policies.
+    patterns:
+      - pattern-inside: |
+          "use client";
+          ...
+      - *saved-price
+      - metavariable-regex: { metavariable: $VALUE, regex: "^[^\"'`\\d]" } # not a fixed value
+      - focus-metavariable: $VALUE
+
+  - id: breaksec.t05.unchecked-quantity
+    mode: taint
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This quantity comes from the request, and BREAK sees no lower limit for it. With a
+      quantity of -5, the total goes down, so a customer can pay less or even get money back.
+    metadata:
+      label: detect-only
+      cwe: "CWE-1284: Improper Validation of Specified Quantity in Input"
+      owasp: "A06:2025 Insecure Design"
+      guidance: >-
+        Check it on the server before you use it, and refuse the request if it is wrong:
+        if (!Number.isInteger(quantity) || quantity < 1) return an error. With zod:
+        z.number().int().positive(). With yup or Joi: number().integer().positive(). A limit in the form (min="1") doesn't help, because
+        anyone can send a request without your form.
+    options:
+      taint_assume_safe_functions: true
+      taint_assume_safe_indexes: true
+    pattern-sources:
+      - pattern-either: *from-the-client
+      # As in t04: a type or a default can hide an unpacked value, so compare the names as
+      # text. Checks are then invisible too, so any limit on a quantity in this block counts.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  const {..., $NAME, ...} = $SOURCE as $TYPE;
+                  ...
+              - pattern-inside: |
+                  const {..., $NAME = $DEFAULT, ...} = $SOURCE;
+                  ...
+          - metavariable-regex:
+              metavariable: $SOURCE
+              regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|body|payload)$
+          - metavariable-regex: { metavariable: $NAME, regex: &quantity-name '(?i)\w*(quantity|qty|seats)$' }
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        if (<... $CHECKED < $LOW ...>) $STOP
+                        ...
+                    - pattern: |
+                        if (<... $CHECKED <= $LOW ...>) $STOP
+                        ...
+                - metavariable-regex: { metavariable: $CHECKED, regex: *quantity-name }
+          - pattern: $USE
+          - metavariable-comparison: { comparison: str($USE) == str($NAME) }
+    pattern-propagators: *passes-the-value-on
+    pattern-sanitizers:
+      # Once the code has compared the quantity with a low limit, we trust it. A high limit
+      # (quantity > stock) doesn't count: -5 passes that check.
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: $QUANTITY < $LOW
+                      - pattern: $QUANTITY <= $LOW
+                      - pattern: $QUANTITY > $LOW
+                      - pattern: $QUANTITY >= $LOW
+                      # The same for a whole list: items.some((item) => item.quantity < 1)
+                      - pattern: "$QUANTITY.$TEST(($ITEM) => <... $ITEM.$FIELD < $LOW ...>)"
+                      - pattern: "$QUANTITY.$TEST(($ITEM) => <... $ITEM.$FIELD <= $LOW ...>)"
+                      - pattern: "$QUANTITY.$TEST(($ITEM) => <... $ITEM.$FIELD > $LOW ...>)"
+                      - pattern: "$QUANTITY.$TEST(($ITEM) => <... $ITEM.$FIELD >= $LOW ...>)"
+                      - pattern: |
+                          for (const $ITEM of $QUANTITY) {
+                            ...
+                            if (<... $ITEM.$FIELD < $LOW ...>) $STOP
+                            ...
+                          }
+                      - pattern: |
+                          for (const $ITEM of $QUANTITY) {
+                            ...
+                            if (<... $ITEM.$FIELD <= $LOW ...>) $STOP
+                            ...
+                          }
+                  - metavariable-regex: { metavariable: $LOW, regex: '(?i)([01]|[\w.]*min[\w.]*)$' }
+              # A helper whose name says that it checks: isValidQuantity(quantity)
+              - patterns:
+                  - pattern: $CHECK(..., $QUANTITY, ...)
+                  - metavariable-regex: { metavariable: $CHECK, regex: (?i).*(valid|assert|positive|check) }
+          - focus-metavariable: $QUANTITY
+      # Only the listed quantities pass: if (!ALLOWED.includes(quantity)) refuse
+      - by-side-effect: true
+        patterns:
+          - pattern: $ALLOWED.includes($QUANTITY)
+          - focus-metavariable: $QUANTITY
+      - pattern: Math.max(...)
+      - pattern: Math.abs(...)
+      - patterns:
+          - pattern: $CLAMP(...)
+          # A schema's limits are judged where the schema is: see t05-quantity-schema.yaml.
+          - metavariable-regex: { metavariable: $CLAMP, regex: '(?is)(.*clamp|.*\.(safe)?parse(Async)?)$' }
+          - pattern-not: JSON.parse(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $PRICE * $QUANTITY
+              - pattern: $QUANTITY * $PRICE
+          - metavariable-regex: { metavariable: $PRICE, regex: '(?is).*(price|cost|amount|cents)\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\))?\W*$' }
+          - metavariable-regex: { metavariable: $QUANTITY, regex: '(?is)^(?!.{0,300}(price|cost|amount|cents|discount|percent|rate|tax))' }
+          - focus-metavariable: $QUANTITY
+      # Handed to a database function: supabase.rpc("create_order", { p_quantity: quantity })
+      - patterns:
+          - pattern: "({..., $KEY: $VALUE, ...})"
+          - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
+          - pattern-inside: $DB.rpc("$FUNCTION", ...)
+          - metavariable-regex: { metavariable: $FUNCTION, regex: (?i)\w*(order|purchase|checkout|booking|book|reserv|cart) }
+          - focus-metavariable: $VALUE
+      - patterns:
+          - pattern: "({..., $KEY: $VALUE, ...})"
+          - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
+          - *saved
+          - *write
+          - metavariable-regex: { metavariable: $TABLE, regex: (?i)\w*(order|purchase|booking|reservation|sale|cart|basket) }
+          # Already reported where it is multiplied.
+          - pattern-not-inside: |
+              $TOTAL = <... $PRICE * $VALUE ...>;
+              ...
+          - focus-metavariable: $VALUE

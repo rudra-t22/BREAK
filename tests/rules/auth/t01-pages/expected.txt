@@ -1,0 +1,5 @@
+src/app/admin/page.tsx:6 t01
+src/app/(dashboard)/admin/users/[id]/page.tsx:5 t01
+src/app/admin/settings/page.tsx:7 t01
+src/app/admin/reports/page.tsx:5 t01
+pages/admin/index.tsx:8 t01

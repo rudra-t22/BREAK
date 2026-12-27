@@ -17,16 +17,21 @@ rules:
         function with a maintained sanitizer such as DOMPurify.sanitize(value).
     patterns:
       - pattern-either:
-          - pattern: "({..., __html: $CLEAN(...), ...})"
-          - pattern: $ELEMENT.innerHTML = $CLEAN(...)
-          - pattern: $ELEMENT.insertAdjacentHTML($POSITION, $CLEAN(...))
+          # <... x ...> means "x, anywhere in here", such as inside a larger text.
+          - pattern: "({..., __html: <... $CLEAN(...) ...>, ...})"
+          - pattern: $ELEMENT.innerHTML = <... $CLEAN(...) ...>
+          - pattern: $ELEMENT.insertAdjacentHTML($POSITION, <... $CLEAN(...) ...>)
+          - pattern: "new Response(<... $CLEAN(...) ...>, ...)"
+          - pattern: "new NextResponse(<... $CLEAN(...) ...>, ...)"
           - patterns:
               - pattern-either:
                   - pattern: "({..., __html: $X, ...})"
                   - pattern: $ELEMENT.innerHTML = $X
                   - pattern: $ELEMENT.insertAdjacentHTML($POSITION, $X)
+                  - pattern: new Response($X, ...)
+                  - pattern: new NextResponse($X, ...)
               - pattern-inside: |
-                  const $X = $CLEAN(...);
+                  const $X = <... $CLEAN(...) ...>;
                   ...
       - metavariable-regex:
           metavariable: $CLEAN

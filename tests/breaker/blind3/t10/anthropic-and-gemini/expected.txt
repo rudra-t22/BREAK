@@ -1,0 +1,4 @@
+app/api/analyze/route.ts:18 t10
+app/api/calculate/route.ts:17 t10
+app/api/translate/route.ts:13 t10
+app/api/tutor/route.ts:12 t10

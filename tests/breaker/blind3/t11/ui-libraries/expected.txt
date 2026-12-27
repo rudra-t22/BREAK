@@ -1,0 +1,4 @@
+components/activity-chart.tsx:21 t11
+components/member-map.tsx:15 t11
+lib/confirm-follow.ts:6 t11
+public/js/guestbook.js:4 t11

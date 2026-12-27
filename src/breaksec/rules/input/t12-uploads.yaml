@@ -1,0 +1,438 @@
+# Threat 12: file uploads without a type check or a size limit.
+#
+# These rules follow the uploaded file through the code (Semgrep calls this "taint mode")
+# and put labels on it:
+#   FILE      it came from a user
+#   FORM      it was read from a form, so it may be plain text and not a file
+#   REAL      the code uses it like a file
+#   SIZED     something compared its size with a limit
+#   TYPED     something looked at the type that the browser claims, or at the content
+#   CONTENT   something looked at the content itself
+#   SVG       the type check also lets SVG images through
+#   ENDING    something checked the end of its name
+#   ELSEWHERE a function from another file checked it, and BREAK can't see how
+#   NAME      this text is the name that the user gave the file
+#   NAME_PART this text was made from that name, for example ".png"
+# Each rule reports the places that store a FILE with a certain set of labels. The sets
+# don't overlap, so an upload gets one finding, about the first thing that is missing.
+rules:
+  - id: breaksec.t12.upload-unchecked
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This stores a user's file with no type check and no size limit. Users can upload web
+      pages or programs, and files big enough to fill the storage or crash the server.
+      (Dropzone's accept and maxSize only run in the browser. BREAK can't see bucket limits.)
+    metadata:
+      label: detect-only
+      cwe: &cwe-type "CWE-434: Unrestricted Upload of File with Dangerous Type"
+      owasp: &owasp "A06:2025 Insecure Design"
+      guidance: &guidance >-
+        On the server, before reading the file: refuse it if file.size is above your limit,
+        and allow only the types you need, such as ["image/png", "image/jpeg"]. The browser
+        only claims a type, so for files that others will see, check the first bytes too.
+        Store the file under a name that you make, such as crypto.randomUUID() plus an
+        ending that you choose. For multer, set limits.fileSize and fileFilter; for
+        formidable, maxFileSize and filter. You can ignore this if the storage bucket has
+        its own size limit and list of types, or if the code that calls this checks both.
+    mode: taint
+    # A picture that an AI made is not an upload, although the user's prompt led to it.
+    pattern-sanitizers: &not-uploads
+      - pattern: $CLIENT.images.generate(...)
+    pattern-sources: &labels
+      - label: FILE
+        pattern-either:
+          - pattern: $REQUEST.formData()
+          - patterns:
+              - pattern-either:
+                  - pattern: $REQUEST.arrayBuffer()
+                  - pattern: $REQUEST.blob()
+                  - pattern: $REQUEST.body
+              - metavariable-regex: &request { metavariable: $REQUEST, regex: ^(req|request)$ }
+          # Function parameters that hold a form or a file.
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: "(..., $PARAM: File, ...) => { ... }"
+                  - pattern-inside: "(..., $PARAM: FormData, ...) => { ... }"
+                  - pattern-inside: "function $FUNCTION(..., $PARAM: File, ...) { ... }"
+                  - pattern-inside: "function $FUNCTION(..., $PARAM: FormData, ...) { ... }"
+                  # react-dropzone hands over a list of files.
+                  - pattern-inside: "(..., $PARAM: File[], ...) => { ... }"
+                  - pattern-inside: "function $FUNCTION(..., $PARAM: File[], ...) { ... }"
+              - focus-metavariable: $PARAM
+          - pattern: acceptedFiles
+          # Files chosen or dropped in the browser, also when React state keeps them.
+          - pattern: $EVENT.target.files
+          - pattern: $EVENT.currentTarget.files
+          - pattern: $EVENT.dataTransfer.files
+          - pattern: $INPUT.current.files
+          - patterns:
+              - pattern-inside: |
+                  const [$PARAM, $SET] = useState<$TYPE>(...);
+                  ...
+              - metavariable-regex: { metavariable: $TYPE, regex: "^File\\b" }
+              - pattern: $PARAM
+          # Upload libraries store the file themselves.
+          - &library
+            pattern-either:
+              - pattern: multer(...)
+              - pattern: formidable(...)
+              - pattern: new IncomingForm(...)
+              - pattern: new $LIBRARY.IncomingForm(...)
+      # A form also holds text fields. Writing to disk counts only for a real file.
+      - label: FORM
+        pattern-either:
+          - pattern: $REQUEST.formData()
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: "(..., $PARAM: FormData, ...) => { ... }"
+                  - pattern-inside: "function $FUNCTION(..., $PARAM: FormData, ...) { ... }"
+              - focus-metavariable: $PARAM
+      - label: REAL
+        requires: FORM
+        by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $FILE.arrayBuffer()
+              - pattern: $FILE.stream()
+              - pattern: $FILE as File
+              - pattern: $FILE as Blob
+              - pattern: $FILE instanceof File
+              - pattern: $FILE instanceof Blob
+              - pattern: $FILE.name
+              - pattern: $FILE.type
+              - pattern: $FILE.size
+          - focus-metavariable: $FILE
+      # A file sent as text inside JSON.
+      - label: JSON
+        patterns:
+          - pattern: $REQUEST.json()
+          - metavariable-regex: *request
+      - label: FILE
+        requires: JSON
+        pattern: Buffer.from($TEXT, "base64")
+
+      - label: SIZED
+        requires: FILE
+        by-side-effect: true # from here on, the file keeps the label
+        patterns:
+          - pattern-either:
+              - pattern: $FILE.$SIZE > $MAX
+              - pattern: $FILE.$SIZE >= $MAX
+              - pattern: $FILE.$SIZE < $MAX
+              - pattern: $FILE.$SIZE <= $MAX
+          - metavariable-regex: { metavariable: $SIZE, regex: ^(size|byteLength|length)$ }
+          - metavariable-regex: { metavariable: $MAX, regex: "^(?!0$)" } # "is it empty?" is no limit
+          - focus-metavariable: $FILE
+      # A function in this file, or a zod schema, that looks at the size.
+      - label: SIZED
+        requires: FILE
+        by-side-effect: true
+        patterns:
+          - &called-with-file
+            pattern-either:
+              - pattern: $CHECK(..., $FILE, ...)
+              - pattern: $CHECK.parse($FILE)
+              - pattern: $CHECK.safeParse($FILE)
+              - pattern: "$CHECK.parse({..., $FILE, ...})"
+              - pattern: "$CHECK.safeParse({..., $FILE, ...})"
+          - pattern-either:
+              - patterns:
+                  - &function-here
+                    pattern-either:
+                      - pattern-inside: |
+                          function $CHECK(...) { $...BODY }
+                          ...
+                      - pattern-inside: |
+                          ...
+                          function $CHECK(...) { $...BODY }
+                  - metavariable-regex: { metavariable: $...BODY, regex: &reads-size '(?s).*(\.(size|byteLength)\b|z\.file\(\)[^,]{0,200}\.max\()' }
+              - patterns:
+                  - &const-here
+                    pattern-inside: |
+                      const $CHECK = $BODY;
+                      ...
+                  - metavariable-regex: { metavariable: $BODY, regex: *reads-size }
+          - focus-metavariable: $FILE
+      - label: SIZED
+        pattern-either:
+          - pattern: "multer({..., limits: {..., fileSize: $MAX, ...}, ...})"
+          - pattern: "formidable({..., maxFileSize: $MAX, ...})"
+          - pattern: "new IncomingForm({..., maxFileSize: $MAX, ...})"
+          - pattern: "new $LIBRARY.IncomingForm({..., maxFileSize: $MAX, ...})"
+
+      # Only a comparison or a list of allowed types is a check. Cutting the type apart or
+      # passing it on is not.
+      - label: TYPED
+        requires: FILE
+        by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $FILE.type === $ALLOWED
+              - pattern: $FILE.type !== $ALLOWED
+              - pattern: $FILE.type == $ALLOWED
+              - pattern: $FILE.type != $ALLOWED
+              - pattern: $LIST.includes($FILE.type)
+              - pattern: $LIST.indexOf($FILE.type)
+              - pattern: $LIST.has($FILE.type)
+              - pattern: $LIST[$FILE.type]
+              - pattern: $FILE.type in $LIST
+              - pattern: $FILE.type.startsWith(...)
+              - pattern: $FILE.type.match(...)
+              - pattern: $EXPRESSION.test($FILE.type)
+              - pattern: "switch ($FILE.type) { }"
+              - pattern: |
+                  const $COPY = $FILE.type;
+                  ...
+                  if (<... $LIST.includes($COPY) ...>) $STOP
+          - focus-metavariable: $FILE
+      - label: TYPED
+        requires: FILE
+        by-side-effect: true
+        patterns:
+          - *called-with-file
+          - pattern-either:
+              - patterns:
+                  - *function-here
+                  - metavariable-regex: { metavariable: $...BODY, regex: &reads-type '(?s).*(\.type\b|z\.file\(\)[^,]{0,200}\.mime\()' }
+              - patterns:
+                  - *const-here
+                  - metavariable-regex: { metavariable: $BODY, regex: *reads-type }
+          - focus-metavariable: $FILE
+      - label: TYPED
+        requires: FILE
+        by-side-effect: true
+        patterns: &looks-at-content
+          - pattern: $LOOK(..., $FILE, ...)
+          - metavariable-regex:
+              metavariable: $LOOK
+              regex: (?i)^(sharp|filetypefrom\w+|\w*(magic|signature|sniff|detect)\w*|is_?(png|jpe?g|image|pdf)\w*)$
+          - focus-metavariable: $FILE
+      - label: CONTENT
+        requires: FILE
+        by-side-effect: true
+        patterns: *looks-at-content
+      - label: TYPED
+        pattern-either:
+          - pattern: "multer({..., fileFilter: $FILTER, ...})"
+          - pattern: "multer({..., fileFilter(...) { ... }, ...})"
+          - pattern: "formidable({..., filter: $FILTER, ...})"
+          - pattern: "formidable({..., filter(...) { ... }, ...})"
+          - pattern: "new IncomingForm({..., filter: $FILTER, ...})"
+          - pattern: "new $LIBRARY.IncomingForm({..., filter: $FILTER, ...})"
+          # The type can also be checked after the library has read the form.
+          - patterns:
+              - pattern-either:
+                  - pattern: formidable(...)
+                  - pattern: new IncomingForm(...)
+                  - pattern: new $LIBRARY.IncomingForm(...)
+              - pattern-inside: |
+                  $FORM = $CALL;
+                  ...
+                  if (<... $FILE.mimetype ...>) $STOP
+      - label: SVG
+        requires: FILE
+        by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $FILE.type.startsWith("image/")
+              - patterns:
+                  - pattern: $LIST.includes($FILE.type)
+                  - pattern-inside: |
+                      const $LIST = $TYPES;
+                      ...
+                  - metavariable-regex: { metavariable: $TYPES, regex: ".*svg" }
+          - focus-metavariable: $FILE
+
+      - label: ENDING
+        requires: FILE
+        by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $FILE.name.endsWith(...)
+              - pattern: $FILE.name.match(...)
+              - pattern: $EXPRESSION.test($FILE.name)
+              - pattern: $LIST.includes($FILE)
+              - pattern: $LIST.has($FILE)
+          - pattern-not: $LIST.$METHOD($UPLOAD.type)
+          - focus-metavariable: $FILE
+      - label: NAME
+        requires: FILE
+        patterns:
+          - pattern: $FILE.name
+          - pattern-not-inside: $FILE.name.$CHANGE(...)
+          - pattern-not-inside: extname(...)
+          - pattern-not-inside: basename(...)
+          - pattern-not-inside: $PATH.extname(...)
+          - pattern-not-inside: $PATH.basename(...)
+      - label: NAME_PART
+        requires: FILE
+        pattern: $FILE.name
+
+      - label: ELSEWHERE
+        requires: FILE
+        by-side-effect: true
+        patterns:
+          - *called-with-file
+          - metavariable-regex:
+              metavariable: $CHECK
+              regex: (?i)^\w*(valid|check|verify|assert|ensure|allowed|schema)\w*$
+          - pattern-not-inside: |
+              function $CHECK(...) { ... }
+              ...
+          - pattern-not-inside: |
+              ...
+              function $CHECK(...) { ... }
+          - pattern-not-inside: |
+              const $CHECK = $VALUE;
+              ...
+          - focus-metavariable: $FILE
+    # A list of files: files.map((file) => ...).
+    pattern-propagators: &each-file
+      - pattern: $FILES.$EACH(async ($FILE, ...) => { ... })
+        from: $FILES
+        to: $FILE
+    pattern-sinks:
+      - requires: FILE and not SIZED and not TYPED and not ELSEWHERE
+        pattern-either: &cloud
+          - pattern: $STORAGE.upload(...)
+          - pattern: put(...)
+          - pattern: $STORAGE.put(...)
+          - pattern: new PutObjectCommand(...)
+          - pattern: $CLIENT.storage.from($BUCKET).update(...)
+          - pattern: $CLOUDINARY.uploader.upload_stream(...).end(...)
+      - requires: FILE and (REAL or not FORM) and not SIZED and not TYPED and not ENDING and not ELSEWHERE
+        pattern-either: &disk
+          - pattern: writeFile(...)
+          - pattern: writeFileSync(...)
+          - pattern: $FS.writeFile(...)
+          - pattern: $FS.writeFileSync(...)
+          - pattern: pipeline(...)
+          - *library
+
+  - id: breaksec.t12.upload-no-type-check
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This stores a user's file without checking its type. Users can upload a web page or a
+      program and send others the link. In cloud storage, a check of only the end of the
+      name is not enough: the type is stored separately, and the user chooses it too.
+    metadata: { label: detect-only, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
+    mode: taint
+    pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
+    pattern-propagators: *each-file
+    pattern-sinks:
+      - requires: FILE and SIZED and not TYPED and not ELSEWHERE
+        pattern-either: *cloud
+      - requires: FILE and (REAL or not FORM) and SIZED and not TYPED and not ENDING and not ELSEWHERE
+        pattern-either: *disk
+
+  - id: breaksec.t12.upload-no-size-limit
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      This stores a user's file without a size limit of your own. A few huge files can fill
+      the storage, run up the bill or crash the server. (By default, Next.js limits only
+      server actions, to 1 MB, and formidable allows 200 MB.)
+    metadata:
+      label: detect-only
+      cwe: "CWE-770: Allocation of Resources Without Limits or Throttling"
+      owasp: *owasp
+      guidance: *guidance
+    mode: taint
+    pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
+    pattern-propagators: *each-file
+    pattern-sinks:
+      - requires: FILE and TYPED and not SIZED and not ELSEWHERE
+        pattern-either: *cloud
+      - requires: FILE and (REAL or not FORM) and (TYPED or ENDING) and not SIZED and not ELSEWHERE
+        pattern-either: *disk
+
+  # The last four rules are about uploads that do have both checks.
+  - id: breaksec.t12.upload-user-file-name
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      This stores a file under a name, or with an ending, that the user chose. A name can
+      replace someone else's file, and on a disk "../" can lead out of the upload folder.
+      The type check doesn't help: the browser only claims a type, so a web page called
+      photo.html can say that it is an image.
+    metadata: { label: detect-only, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
+    mode: taint
+    pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
+    pattern-propagators: *each-file
+    pattern-sinks:
+      - requires: >-
+          FILE and SIZED and (TYPED or ENDING) and not ELSEWHERE
+          and (NAME or (NAME_PART and not ENDING))
+        pattern-either: *disk
+      # S3 replaces an existing file with the same name; Supabase does so with upsert.
+      - requires: FILE and SIZED and TYPED and not ELSEWHERE
+        patterns:
+          - pattern-either:
+              - pattern: "new PutObjectCommand({..., Key: $KEY, ...})"
+              - pattern: "$STORAGE.upload($KEY, $BODY, {..., upsert: true, ...})"
+          # Only the name, or a fixed folder and the name.
+          # (Semgrep leaves out the last "}" and "`" of a template.)
+          - metavariable-regex: { metavariable: $KEY, regex: '^(\w+\.name|`[\w/-]*\$\{\w+\.name\}?`?)$' }
+
+  - id: breaksec.t12.upload-allows-svg
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      The type check for this upload also allows SVG images. An SVG can contain scripts,
+      which run on your site when someone opens a file that your own server hosts.
+    metadata: { label: detect-only, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
+    mode: taint
+    pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
+    pattern-propagators: *each-file
+    pattern-sinks:
+      - requires: FILE and SIZED and SVG and not CONTENT and not ENDING and not NAME_PART and not ELSEWHERE
+        pattern-either: *disk
+
+  - id: breaksec.t12.upload-checked-elsewhere
+    languages: [javascript, typescript]
+    severity: INFO
+    message: >-
+      A function from another file checks this upload before it is stored. BREAK looks at one
+      file at a time, so it can't tell whether that function checks both type and size.
+    metadata: { label: manual-check, cwe: *cwe-type, owasp: *owasp, guidance: *guidance }
+    mode: taint
+    pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
+    pattern-propagators: *each-file
+    pattern-sinks:
+      - requires: FILE and ELSEWHERE and not (SIZED and TYPED)
+        pattern-either: *cloud
+      - requires: FILE and (REAL or not FORM) and ELSEWHERE and not (SIZED and TYPED)
+        pattern-either: *disk
+
+  - id: breaksec.t12.upload-from-browser
+    languages: [javascript, typescript]
+    severity: INFO
+    message: >-
+      This page sends the file from the browser straight to storage. Anyone can skip the
+      checks in browser code, so only limits on the storage bucket itself count.
+    metadata:
+      label: manual-check
+      cwe: *cwe-type
+      owasp: *owasp
+      guidance: >-
+        Give the bucket its own limits. In Supabase, set a file size limit and the allowed
+        MIME types on the bucket (file_size_limit and allowed_mime_types), and check its
+        access policies. BREAK can't see the bucket's settings.
+    mode: taint
+    pattern-sources: *labels
+    pattern-sanitizers: *not-uploads
+    pattern-propagators: *each-file
+    pattern-sinks:
+      - requires: FILE and SIZED and TYPED and not ELSEWHERE
+        patterns:
+          - pattern-inside: |
+              "use client";
+              ...
+          - pattern: $STORAGE.upload(...)

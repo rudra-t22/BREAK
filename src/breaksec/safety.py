@@ -30,11 +30,13 @@ SKIP_DIRS = {".git", "node_modules", ".next", ".venv"}
 # skipped only if Git tracks other files but nothing in them.
 GENERATED_DIRS = {"dist", "build", "out", "coverage"}
 CODE_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
-TEXT_SUFFIXES = CODE_SUFFIXES | {".sql"}
+TEXT_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma"}
 
 # Unicode categories for control, formatting (invisible or reordering), broken and
 # line-separator characters. In a terminal they could disguise what we print.
 _UNSAFE_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
+# Characters that look like nothing, although Unicode calls them letters, symbols or marks.
+_INVISIBLE = re.compile("[\u115f\u1160\u2800\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
 
 
 class UnsafePathError(RuntimeError):
@@ -46,15 +48,20 @@ def printable(text: str) -> str:
     text = text.replace("\r\n", "\n")  # normal Windows line endings are harmless
     return "".join(
         c
-        if c in "\n\t" or unicodedata.category(c) not in _UNSAFE_CATEGORIES
+        if c in "\n\t"
+        or (unicodedata.category(c) not in _UNSAFE_CATEGORIES and not _INVISIBLE.match(c))
         else f"\\x{ord(c):02x}"
         for c in text
     )
 
 
 def printable_name(path: str) -> str:
-    """Like printable, for file names, which must also stay on one line."""
-    return printable(path).replace("\n", "\\n").replace("\t", "\\t")
+    """Like printable, for file names, which must also stay on one line.
+
+    Many spaces could push the rest of a name to the next row, where it looks like our text.
+    """
+    name = printable(path).replace("\n", "\\n").replace("\t", "\\t")
+    return re.sub(r"\s{2,}", lambda spaces: "\\x20" * len(spaces[0]), name)
 
 
 def _is_link(entry: os.DirEntry[str] | Path) -> bool:

@@ -1,0 +1,2 @@
+app/api/badge/route.ts:10 t11
+pages/api/share/[username].ts:12 t11

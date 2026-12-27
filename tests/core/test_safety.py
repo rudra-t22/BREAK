@@ -106,6 +106,9 @@ def test_terminal_escapes_are_made_visible():
     assert printable("a\u200b\u061c") == "a\\x200b\\x61c"
     assert printable("é😀\r\n") == "é😀\n"
     assert printable_name("a\n0 findings.ts") == "a\\n0 findings.ts"
+    # Many spaces push the rest to a new row. Some letters and marks are invisible.
+    assert printable_name("a b   0 findings.ts") == "a b\\x20\\x20\\x200 findings.ts"
+    assert printable("a\u3164\ufe0f") == "a\\x3164\\xfe0f"
 
 
 def test_a_planted_program_is_not_used(repo_dir, monkeypatch):

@@ -7,16 +7,25 @@ BREAK reads the code of apps built with Next.js, TypeScript, Supabase and Stripe
 rules, not AI. It never runs your code or sends it anywhere, and it changes a file only after
 showing you the exact change and getting a yes.
 
-> **Status: early.** Five kinds of mistakes are covered so far. BREAK looks for specific known
-> mistakes, so a clean result does not mean that an app is secure.
+> **Status: early.** BREAK looks for 14 kinds of known mistakes, so a clean result does not mean
+> that an app is secure.
 
 ## What it finds
 
 | Mistake | What an attacker can do | What BREAK does |
 |---|---|---|
+| Admin pages and actions without a check | Use your admin tools | Explains the fix |
+| Data opened by an id from the request | Change the id and read other people's data | Asks you to check |
 | Secret keys in browser code | Copy your key and use it | Explains the fix |
+| Prices sent by the browser | Pay whatever they like | Explains the fix |
+| Quantities that can be negative | Lower the total, or get money back | Explains the fix |
+| Payments that can be faked | Get orders without paying | Explains the fix |
+| Codes that can be used twice | Use one coupon many times | Asks you to check |
+| Users who can choose their own role | Make themselves an admin | Explains the fix |
 | Guessable login codes | Predict a code and log in as someone else | Offers a fix |
+| Prompt injection | Make your AI feature follow their instructions | Asks you to check |
 | Unsafe HTML (XSS), for example in usernames | Run code in other visitors' browsers | Offers a fix if it is clearly safe, otherwise explains |
+| File uploads without limits | Upload harmful or huge files | Explains the fix |
 | `.env` files in Git | Read your keys in the repo | Offers a `.gitignore` fix; you replace the keys |
 | Supabase tables without row-level security | Read or change everyone's data | Explains the fix |
 
@@ -65,13 +74,13 @@ never runs them.
 
 ## Try it on the demo app
 
-`demo/` is a small app with all five mistakes. Never put it online.
+`demo/` is a small app with all 14 mistakes. Never put it online.
 
 ```powershell
 .venv\Scripts\python -P -m breaksec scan demo
 ```
 
-BREAK reports 7 problems. For the login code, this is the main change it offers:
+BREAK reports 19 problems. For the login code, this is the main change it offers:
 
 ```diff
 -  return Math.floor(100000 + Math.random() * 900000).toString();
@@ -89,7 +98,7 @@ BREAK reports 7 problems. For the login code, this is the main change it offers:
 
 BREAK treats the repo it scans as hostile. It loads no settings from it and never runs Git inside
 it. Details: [architecture](docs/ARCHITECTURE.md) and
-[two security reviews of BREAK itself](docs/REVIEW.md).
+[three security reviews of BREAK itself](docs/REVIEW.md).
 
 ## How accurate is it?
 
@@ -98,21 +107,33 @@ real problems. **Recall:** how many real problems were found.
 
 | Mistake | Precision | Recall |
 |---|---|---|
+| Admin pages and actions without a check | 83% (15/18) | 100% (15/15) |
+| Data opened by an id from the request | 86% (12/14) | 86% (12/14) |
 | Secret keys in browser code | 100% (23/23) | 92% (23/25) |
+| Prices sent by the browser | 100% (12/12) | 92% (12/13) |
+| Quantities that can be negative | 100% (7/7) | 58% (7/12) |
+| Payments that can be faked | 89% (8/9) | 67% (8/12) |
+| Codes that can be used twice | 100% (6/6) | 50% (6/12) |
+| Users who can choose their own role | 100% (12/12) | 92% (12/13) |
 | Guessable login codes | 94% (17/18) | 81% (17/21) |
-| Unsafe HTML (XSS) | 86% (19/22) | 86% (19/22) |
+| Prompt injection | 100% (12/12) | 92% (12/13) |
+| Unsafe HTML (XSS) | 73% (11/15) | 85% (11/13) |
+| File uploads without limits | 67% (10/15) | 83% (10/12) |
 | `.env` files in Git | 100% (11/11) | 92% (11/12) |
 | Tables without row-level security | 100% (23/23) | 100% (23/23) |
 
 These sets are small and made for this project, so **don't expect the same numbers on real apps**.
-For XSS and `.env`, a problem counts as found even if BREAK pointed to another line than the test
-expected. Raw numbers, misses and harder tests: [results](docs/RESULTS.md).
+Some rules were improved after their first score, without showing the test cases to the agents that
+wrote the rules. For `.env`, a problem counts as found even if BREAK pointed to another line than
+the test expected. First scores, misses and harder tests: [results](docs/RESULTS.md).
 
 ## Limitations
 
 - **It misses things.** It mostly looks at one file at a time, and only knows the patterns it was
-  written for. XSS is the weakest rule.
-- **It raises false alarms,** so read a finding before acting on it.
+  written for. It misses half of the codes that can be used twice, and many quantity and
+  payment mistakes.
+- **It raises false alarms,** so read a finding before acting on it. In our tests, about one in three
+  upload reports was wrong.
 - **"Verified" does not mean your app still works.** BREAK checks that the problem is gone and that
   the file can still be read as code, but it misses some syntax errors. Run your own tests.
 - **It doesn't read Git history.** A key that was ever committed must be replaced. A tool such as

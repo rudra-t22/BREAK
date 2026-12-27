@@ -1,0 +1,136 @@
+"""Threat 2: changing the id in a request shows or changes somebody else's data (IDOR).
+
+Reports a database call that picks a row by an id from the request, in a function where
+nothing connects that row to the signed-in user. Who may see what is a business rule that
+code can't tell us, so this is a hint for a person ("manual-check").
+
+Quiet on purpose: public tables such as products, browser code (there only the database's
+own rules can help), and everything below /admin (threat 1).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+
+from breaksec.checks.auth._t01_access import Access, Level
+from breaksec.checks.auth._t01_code import Piece, Source, imported_file, is_code, parse
+from breaksec.checks.auth._t01_request import Request
+from breaksec.checks.auth._t02_database import Query, queries
+from breaksec.checks.auth.t01_admin import is_admin_path
+from breaksec.models import Finding, Label, Repo
+
+_ID = re.compile(r"(?:^|_)(?:id|uuid)$|[a-z]Id$")
+# Hard to guess, or not an id of a private object.
+_NOT_AN_ID = re.compile(r"(?i)share|public|session|token|slug|stripe|external|checkout|categor")
+_OWNER = re.compile(
+    r"(?i)^(?:\w*_)?(?:user|owner|author|customer|org|organi[sz]ation|team|tenant|workspace|member"
+    r"|account|profile|creator|created_?by|seller|buyer|client|company)"
+)
+# Anyone may read these. Changing them still needs an owner.
+# But order_items or user_settings belong to somebody, although they end like a public table.
+_PUBLIC = re.compile(
+    r"(?i)^(?!(?:user|account|customer|order|cart|invoice|payment|purchase)_)(?:\w*_)?(?:blog|post|article|product|item|variant|categor|tag|comment|review|rating|page"
+    r"|event|course|lesson|recipe|movie|book|listing|propert|faq|plan|pric|menu|store|shop|venue"
+    r"|restaurant|service|image|photo|video|song|album|game|quiz|question|answer|job|countr|cit"
+    r"|template|feature|testimonial|setting|public)\w{0,6}$"
+)
+# assertOwner(order, user), canEdit(...), a webhook with a checked signature
+_HELPER = re.compile(
+    r"\b\w{0,40}(?:[oO]wner|[oO]wns|[oO]wned|[aA]ccess|[aA]uthoriz|[pP]ermission|[bB]elongs)\w{0,40}\s?\("
+    r"|\bcan[A-Z]\w{0,40}\s?\(|\bconstructEvent(?:Async)?\("
+)
+# order.userId !== user.id, or session.user.id === params.id
+_COMPARES_VISITOR = re.compile(
+    r"(?<![\w.])((?i:user|session|auth|me|viewer|profile|account|member|customer)\w{0,20})"
+    r"(?:[?!]?\.\w{1,40}){0,4}(?:(?<=[iI]d)|(?<=email))(?=!?(?:\s*[!=]==|\s*[;)&|\n]))"
+)
+# In the address of a route, not in the name of the project around app/ or pages/.
+_WEBHOOK = re.compile(r"(?i)webhook(?!.*/(?:app|pages)/)")
+_SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
+# A policy asks who is signed in: itself, or through a helper such as is_team_member(team_id).
+_ASKS_WHO = re.compile(
+    r"(?i)\bauth\.(?:uid|jwt)\(\)"
+    r"|\b(?:(?:is|has)_\w{0,40}(?:member|owner|admin|role|access|permission)|can_)\w{0,40}\s?\("
+)
+_POLICY = re.compile(r"(?is)\bcreate\s+policy\b.{0,300}?\son\s+(?:\"?public\"?\.)?\"?(\w+)")
+
+_GUIDANCE = (
+    "Check who may use this object. If it belongs to a user, take the user from the session "
+    "(never from the request) and add them to the query, such as "
+    '.eq("user_id", user.id) or where: { id, userId: user.id }. With Supabase, also check '
+    "that the table has a row-level security policy that uses auth.uid(). You can ignore "
+    "this if everyone may see or change the object."
+)
+_MESSAGE = (
+    "This {} an object by an id from the request, and BREAK saw nothing that checks whose object "
+    "it is. If ids can be guessed or leak, one user could reach another's data. With Supabase, "
+    "row-level security may already prevent this, unless this code uses the secret key."
+)
+
+
+def _tied_to_visitor(source: Source, piece: Piece, request: Request, calls: list[Query]) -> bool:
+    """Is any row in this function connected to a person who is not named by the request?"""
+    if _HELPER.search(source.bare, piece.start, piece.end):
+        return True
+    filters = [found for query in calls for found in query.filters]
+    if any(_OWNER.match(column) and not request.has(value) for column, value in filters):
+        return True
+    for match in _COMPARES_VISITOR.finditer(source.code, piece.start, piece.end):
+        near = source.code[max(match.start() - 8, 0) : match.end() + 8]
+        if "==" in near and match[1] not in request.names:
+            return True
+    return False
+
+
+def _is_risky(query: Query, request: Request) -> bool:
+    ids = [
+        request.has(value)
+        for column, value in query.filters
+        if _ID.search(column) and not _NOT_AN_ID.search(column)
+    ]
+    # { id: itemId, cartId: cart.id } only finds items in the visitor's own cart.
+    return bool(ids) and all(ids) and (query.writes or not _PUBLIC.search(query.table))
+
+
+def _tables_with_policies(repo: Repo) -> set[str]:
+    """Tables with a database rule about the signed-in user, in the repo's SQL files."""
+    sql = [text for path, text in repo.files.items() if path.lower().endswith(".sql")]
+    rules = [rule for text in sql for rule in text.split(";") if _ASKS_WHO.search(rule)]
+    return {match[1].lower() for match in map(_POLICY.search, rules) if match}
+
+
+def _skips_rls(repo: Repo, path: str, source: Source) -> bool:
+    """Does this file, or one it imports, use Supabase's secret key, which ignores RLS?"""
+    origins = {origin for _, origin in source.imports.values()}
+    files = [path, *(imported_file(repo, path, origin) for origin in origins)]
+    return any(file and _SKIPS_RLS.search(parse(repo.files[file]).code) for file in files)
+
+
+def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Finding]:
+    source = parse(access.repo.files[path])
+    found: list[Query] = []
+    for piece in source.pieces if not source.is_client else ():
+        calls = queries(source, piece.start, piece.end)
+        request = Request(source, piece.start, piece.end) if calls else None
+        risky = [query for query in calls if _is_risky(query, request)]
+        if not risky or _tied_to_visitor(source, piece, request, calls):
+            continue
+        if access.level(path, piece.start, piece.end) is not Level.ADMIN:
+            found += risky
+    if found and not _skips_rls(access.repo, path, source):  # the database can check the owner
+        found = [q for q in found if not (q.supabase and q.table.lower() in protected)]
+    for query in found:
+        message = _MESSAGE.format("changes or deletes" if query.writes else "loads")
+        rule, line = "breaksec.t02.object-by-request-id", source.line(query.start)
+        cwe = "CWE-639: Authorization Bypass Through User-Controlled Key"
+        owasp = "API1:2023 Broken Object Level Authorization"
+        yield Finding(rule, path, line, message, _GUIDANCE, Label.MANUAL_CHECK, cwe, owasp)
+
+
+def check(repo: Repo) -> list[Finding]:
+    access, protected = Access(repo), _tables_with_policies(repo)
+    paths = [path for path in repo.files if is_code(path) and not is_admin_path(path)]
+    # A webhook is called by another company's server, so there is no signed-in visitor.
+    paths = [path for path in paths if not _WEBHOOK.search(path)]
+    return [finding for path in paths for finding in _check_file(access, path, protected)]

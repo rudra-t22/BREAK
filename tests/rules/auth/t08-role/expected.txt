@@ -1,0 +1,6 @@
+app/api/register/route.ts:13 t08
+app/api/register/route.ts:23 t08
+app/api/register/route.ts:24 t08
+app/register/actions.ts:9 t08
+app/signup/page.tsx:19 t08
+app/signup/page.tsx:23 t08

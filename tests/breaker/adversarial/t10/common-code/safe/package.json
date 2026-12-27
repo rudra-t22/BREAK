@@ -1,0 +1,8 @@
+{
+  "name": "app",
+  "private": true,
+  "dependencies": {
+    "next": "15.1.0",
+    "ai": "4.3.0"
+  }
+}

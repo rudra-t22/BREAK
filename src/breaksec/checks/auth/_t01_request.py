@@ -1,0 +1,110 @@
+"""Which values in a function come from the visitor's request? Used by threats 1, 2 and 8.
+
+Follows simple steps only: `const { id } = await params`, `const body = await req.json()`,
+`const orderId = Number(body.orderId)`. A value that went through any other call is not
+followed, because it is probably something else, such as a row from the database.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+from breaksec.checks.auth._t01_code import INLINE_ACTION, Source, bound_names
+
+# Names that Next.js apps use for request data.
+_ALWAYS = {"params", "searchParams", "formData"}
+_FROM_REQUEST = re.compile(
+    r"^(?:_?req(?:uest)?\.(?:json\(|formData\(|body\b|query\b|nextUrl\b)"
+    r"|(?:props|ctx|context)\.(?:params|searchParams|query)\b"
+    r"|\w{1,80}\.searchParams\b|(?:React\.)?useState\b)"  # a form in the browser
+)
+# Also chosen by the visitor. Supabase lets users change their own user_metadata.
+_FAKEABLE = re.compile(
+    r"^(?:_?req(?:uest)?\.(?:cookies|headers)\b|(?:cookies|headers|getCookie)\("
+    r"|(?:window\.)?(?:local|session)Storage\b)|\.(?:user_metadata|unsafeMetadata)\b"
+)
+# The start of an expression, without the parts that don't change where a value comes from.
+# Decoding a login token doesn't check its signature.
+_VALUE = re.compile(
+    r"\s*(?:\(\s*)?(?:await\s+)?(?:(?:Number|parseInt|String|BigInt|JSON\.parse"
+    r"|Object\.fromEntries|jwtDecode|jwt_decode|decodeJwt|jwt\.decode)(?:<\w+>)?\(\s*)?"
+    r"(?:\(\s*)?(?:await\s+)?(?:new URL\([^()]{0,100}\)\.)?([A-Za-z_$][\w$.?!]{0,200}\(?)"
+)
+# `role === "x" ? a : b` picks one of our own values.
+_COMPARED = re.compile(r"(?:(?<=\()[^,;{}\n]{0,80}\))?[^,;)}\n]{0,80}(?:[!=]==?|\s\?\s)")
+_READS = (".get(", ".getAll(", ".getItem(", ".toString(")
+_SCHEMA = re.compile(r"\s*(?:await\s+)?(?!JSON)([\w.]{1,80})\.(?:parse|safeParse)(?:Async)?\(")
+_ASSIGN = re.compile(
+    r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}]|\{[^{}]{0,200}\}){0,500}\}|\[[^\[\]]{0,200}\])"
+    r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*"
+)
+_PARAMETERS = re.compile(r"(?:function\b[^(]{0,100}|=\s*(?:async\s*)?)\(")
+_PARAMETER = re.compile(r"\b(\w++)\s*+(?:\?\s*+)?(?=[:,)}=])")
+# { params: { id } } in the parameters, as in older versions of Next.js.
+_PARAMS_PATTERN = re.compile(r"\b(?:params|searchParams)\s*:\s*\{([^{}]{0,300})\}")
+
+
+class Request:
+    """The names in one function that hold request data, and where each name gets its value."""
+
+    def __init__(
+        self,
+        source: Source,
+        start: int,
+        end: int,
+        keeps_input: Callable[[str], bool] = lambda schema: True,  # after schema.parse(input)
+        fakeable: bool = False,  # follow cookies, headers and user_metadata too
+    ) -> None:
+        self.source = source
+        self.names = set(_ALWAYS)
+        self.values: dict[str, int] = {}
+        # (what is on the left, where the right side starts) for each const, let and var
+        self.assigned = [(m[1], m.end()) for m in _ASSIGN.finditer(source.code, start, end)]
+        self._keeps_input = keeps_input
+        self._fakeable = fakeable
+        self._add_parameters(start, end)
+        for target, at in self.assigned:
+            names = bound_names(target)
+            self.values.update(dict.fromkeys(names, at))
+            if self.has(at):
+                self.names.update(names)
+            else:  # the same name can be used again, for something harmless
+                self.names.difference_update(set(names) - _ALWAYS)
+
+    def _add_parameters(self, start: int, end: int) -> None:
+        code = self.source.code
+        first = _PARAMETERS.search(code, start, end)
+        if first:
+            opener = first.end() - 1
+            parameters = code[opener : self.source.pairs.get(opener, opener) + 1]
+            for match in _PARAMS_PATTERN.finditer(parameters):
+                self.names.update(bound_names(match[1]))
+            # Anyone can call a server action with any arguments.
+            if self.source.is_server_actions and code.startswith("export", start):
+                self.names.update(_PARAMETER.findall(parameters))
+        for match in INLINE_ACTION.finditer(code, start, end):
+            self.names.update(_PARAMETER.findall(match[1]))
+
+    def has(self, position: int) -> bool:
+        """Is the expression that starts here a value from the request?"""
+        schema = _SCHEMA.match(self.source.code, position)
+        if schema:
+            if not self._keeps_input(schema[1]):
+                return False
+            position = schema.end()
+        value = _VALUE.match(self.source.code, position)
+        compared = value and _COMPARED.match(self.source.code, value.end())
+        return not compared and self.follows(position)
+
+    def follows(self, position: int) -> bool:
+        """The same, but the value may be compared with something."""
+        value = _VALUE.match(self.source.code, position)
+        if not value:
+            return False
+        path = value[1].replace("?", "").replace("!", "")
+        if _FROM_REQUEST.match(path) or (self._fakeable and _FAKEABLE.search(path)):
+            return True
+        # body.id and formData.get("id"), but not some other function: lookup(id).
+        is_call = path.endswith("(") and not path.endswith(_READS)
+        return path.rstrip("(").split(".")[0] in self.names and not is_call

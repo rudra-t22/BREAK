@@ -1,0 +1,585 @@
+# Threat 11: XSS. A value is put into a page as HTML (or as code), not as text.
+#
+# Most rules here share one idea: report every such place, unless the value is clearly
+# harmless. "Harmless" is described once, in the first rule (&harmless and &made-safe),
+# and reused by the others.
+rules:
+  # Only React uses an object with a "__html" key. Matching the object, not the JSX
+  # attribute, also finds React.createElement props and objects built in a helper.
+  - id: breaksec.t11.react-dangerous-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: &html-message >-
+      This value is put into the page as raw HTML. If a user can choose it (a username,
+      a bio, a comment), they can run their own code in other visitors' browsers.
+    metadata:
+      label: auto-fix
+      cwe: &cwe "CWE-79: Cross-site Scripting"
+      owasp: &owasp "A05:2025 Injection"
+      guidance: &html-guidance >-
+        For plain text, remove dangerouslySetInnerHTML and render the value as {value};
+        React escapes it. If it has to be HTML, clean it first with a maintained
+        sanitizer such as DOMPurify.sanitize(value). Never put user input in a script
+        or style tag this way.
+    patterns:
+      - &react-sink
+        pattern-either:
+          - pattern: "({..., __html: $X, ...})"
+          - pattern: $OBJECT.__html = $X
+      # Constant text, including a constant defined earlier in the file.
+      - pattern-not: "({..., __html: '...', ...})"
+      - pattern-not: $OBJECT.__html = '...'
+      - pattern-not:
+          patterns:
+            - *react-sink
+            - metavariable-regex:
+                metavariable: $X
+                # (?x) allows spaces and comments. "*+" and "++" never give back what they
+                # matched, so that a hostile file can't make this slow.
+                regex: &harmless |
+                  (?x)^
+                  (?(DEFINE)
+                    # What stands between the brackets of a call, with one more level inside.
+                    (?<args> (?: [^()`] | \( [^()`]*+ \) )*+ )
+                    (?<atom>
+                      # Text written in the code. A name in capitals is a constant.
+                      "[^"\\\n]*+" | '[^'\\\n]*+' | `[^`$\\]*+`
+                    | [A-Z][A-Z0-9_]*+ (?: \.\w++ | \[ [\w.]++ \] )? (?![\w.(\[])
+                    | process\.env\.NEXT_PUBLIC_\w++
+                      # Numbers.
+                    | \d++
+                    | (?: \w++ [?!]? \. )++ (?: length | size ) (?!\w)
+                    | [\w.\ ()+*/-]{1,100}? \.toFixed \( \d*+ \)
+                    | (?: Number | parseInt | parseFloat | Math\.\w++ ) \( (?&args) \)
+                      # Cleaned or escaped: DOMPurify.sanitize(...), escapeHtml(...).
+                    | (?: \w++ \. )*+ (?i: sanitize | sanitize_?html | escape_?html | xss | filterxss )
+                      \( (?&args) \)
+                    | JSON\.stringify \( (?&args) \) \.replace \( /</g, [^()]*+ \)
+                      # These escape the text that they are given.
+                    | (?: katex\. )? render(?: ToString | ToStaticMarkup ) \( (?&args) \)
+                    | (?: await\s++ )? (?: \w++ \. )*+ codeToHtml \( (?&args) \)
+                    | hljs\.highlight (?: Auto )? \( (?&args) \) \.value
+                    )
+                    # One of these, or a choice between two of them.
+                    (?<value> (?: [^`{}?]{1,100}+ \? \s*+ (?&atom) \s*+ : \s*+ )? (?&atom)
+                      (?: \s*+ (?: \?\? | \|\| ) \s*+ (?&atom) )? )
+                  )
+                  (?: \w++ \s*+ \+= \s*+ )?
+                  (?: (?&value) | ` (?: [^`$\\] | \\. | \$(?!\{) | \$\{ \s*+ (?&value) (?: \s*+ \} | $ ) )*+ `? )
+                  # (Semgrep leaves out the last "}" and "`" of a template.)
+                  (?: \s++ as \s++ string )? $
+      - pattern-not:
+          patterns:
+            - *react-sink
+            - &made-safe
+              pattern-either:
+                # A const with a harmless value.
+                - patterns:
+                    - pattern-inside: |
+                        const $X = $VALUE;
+                        ...
+                    - metavariable-regex: { metavariable: $VALUE, regex: *harmless }
+                - patterns:
+                    - pattern-either:
+                        - pattern-inside: |
+                            const $X = useMemo(() => $CLEAN(...), ...);
+                            ...
+                        - pattern-inside: |
+                            const $X = useMemo(() => { const $RAW = $VALUE; return $CLEAN(...); }, ...);
+                            ...
+                    - metavariable-regex: &sanitizer
+                        metavariable: $CLEAN
+                        regex: (?i)^(.*\.)?(sanitize|sanitize_?html|escape_?html|xss|filterxss)$
+                # React state or a let: every value that is put into it must be harmless.
+                - patterns:
+                    - pattern-inside: |
+                        const [$X, $SET] = useState($START);
+                        ...
+                    - metavariable-regex: { metavariable: $START, regex: *harmless }
+                    - pattern-not-inside:
+                        patterns:
+                          - pattern: |
+                              const [$X, $SET] = useState(...);
+                              ...
+                              <... $SET($VALUE) ...>;
+                              ...
+                          - &not-harmless
+                            metavariable-pattern:
+                              metavariable: $VALUE
+                              patterns:
+                                - pattern: $ANYTHING
+                                - pattern-not-regex: *harmless
+                - patterns:
+                    - pattern-inside: |
+                        let $X = $START;
+                        ...
+                    - metavariable-regex: { metavariable: $START, regex: *harmless }
+                    - pattern-not-inside:
+                        patterns:
+                          - pattern: |
+                              let $X = $START;
+                              ...
+                              <... $X = $VALUE ...>;
+                              ...
+                          - *not-harmless
+            # Not if the name means something else here: a parameter of this function.
+            - &not-a-parameter
+              pattern-not-inside:
+                pattern-either:
+                  - pattern: function $FUNCTION(..., $X, ...) { ... }
+                  - pattern: function $FUNCTION({..., $X, ...}) { ... }
+                  - pattern: "function $FUNCTION({..., $X, ...}: $TYPE) { ... }"
+      # A value from another file is made when the app starts, so it can't hold what one
+      # visitor sent.
+      - pattern-not:
+          patterns:
+            - *react-sink
+            - &imported
+              pattern-either:
+                - pattern-inside: |
+                    import { $NAME } from '...';
+                    ...
+                - pattern-inside: |
+                    import $NAME from '...';
+                    ...
+            # Semgrep sees $X and the imported name as two different names.
+            - &same-name
+              metavariable-comparison: { comparison: str($X) == str($NAME) }
+            - *not-a-parameter
+      # A constant object in this file: icons[kind], icons.star.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: "({..., __html: $LIST[$KEY], ...})"
+                - pattern: "({..., __html: $LIST.$KEY, ...})"
+            - &constant-object
+              patterns:
+                - pattern-inside: |
+                    const $LIST = $VALUE;
+                    ...
+                - metavariable-regex:
+                    metavariable: $VALUE
+                    # Only keys, text without ${...}, numbers, true, false and null.
+                    regex: &only-data ^(?:"[^"]*"|'[^'\n]*'|`[^`$]*`|[\s,:{}\[\]]|\bas const\b|\b(?:[\w$]+(?=\s*:)|[\d.]+|true|false|null)\b)*+$
+      # JSON for a script tag has its own rule below, because the advice differs.
+      - pattern-not: "({..., __html: JSON.stringify(...), ...})"
+      # shadcn/ui's chart.tsx, which is in many apps: colours from the app's own config.
+      - pattern-not: "({..., __html: Object.entries(THEMES).map(...).join(...), ...})"
+      # An object that an element in this file uses by name. See react-html-by-name.
+      - pattern-not-inside:
+          patterns:
+            - pattern-either:
+                - pattern: |
+                    const $NAME = $OBJECT;
+                    ...
+                    <... <$TAG ... dangerouslySetInnerHTML={$NAME} ... /> ...>;
+                - pattern: |
+                    const $NAME = $OBJECT;
+                    ...
+                    <... <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... /> ...>;
+            # Only what the next rule can follow: { __html: ... } itself, or a function that
+            # does nothing else than return it. Anything else is reported right here.
+            - metavariable-regex: { metavariable: $OBJECT, regex: '^[^{]*+\{\s*+(?:return\b[^{]*+\{\s*+)?__html' }
+            - focus-metavariable: $OBJECT
+      - pattern-not-inside:
+          patterns:
+            - pattern-either:
+                - pattern: |
+                    function $NAME(...) { $...BODY }
+                    ...
+                    <... <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... /> ...>;
+                - pattern: |
+                    ...
+                    <... <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... /> ...>;
+                    ...
+                    function $NAME(...) { $...BODY }
+            - metavariable-regex: { metavariable: $...BODY, regex: '^\s*+return\b[^{]*+\{\s*+__html' }
+            - focus-metavariable: $...BODY
+
+  # The same problem, when the { __html: ... } object has a name or comes from a helper.
+  # It points at the element, because that is what has to change.
+  - id: breaksec.t11.react-html-by-name
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: *html-message
+    metadata: { label: detect-only, cwe: *cwe, owasp: *owasp, guidance: *html-guidance }
+    patterns:
+      - &named-sink
+        patterns:
+          - pattern-either:
+              - pattern: <$TAG ... dangerouslySetInnerHTML={$NAME} ... />
+              - pattern: <$TAG ... dangerouslySetInnerHTML={$NAME(...)} ... />
+          - pattern-either:
+              - pattern-inside: |
+                  const $NAME = {__html: $X};
+                  ...
+              - pattern-inside: |
+                  const $NAME = useMemo(() => ({__html: $X}), ...);
+                  ...
+              - pattern-inside: |
+                  const $NAME = (...) => ({__html: $X});
+                  ...
+              - pattern-inside: |
+                  const $NAME = (...) => { return {__html: $X}; };
+                  ...
+              - pattern-inside: |
+                  function $NAME(...) { return {__html: $X}; }
+                  ...
+              - pattern-inside: |
+                  ...
+                  function $NAME(...) { return {__html: $X}; }
+          - pattern: <$TAG ... dangerouslySetInnerHTML={$VALUE} ... />
+          - focus-metavariable: $VALUE
+      - pattern-not: { patterns: [*named-sink, &is-harmless { metavariable-regex: { metavariable: $X, regex: *harmless } }] }
+
+  - id: breaksec.t11.react-json-script
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      JSON.stringify does not escape "<", so a value containing "</script>" ends the
+      script tag early and can add its own HTML to the page.
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Escape "<" after making the JSON:
+        JSON.stringify(data).replace(/</g, "\\u003c"). The JSON keeps its meaning. You
+        can ignore this if every value in the data is written in your own code.
+    patterns:
+      - pattern: "({..., __html: JSON.stringify($DATA, ...), ...})"
+      # Data written in the code.
+      - pattern-not-inside:
+          patterns:
+            - pattern: |
+                const $DATA = $VALUE;
+                ...
+            - metavariable-regex: { metavariable: $VALUE, regex: *only-data }
+
+  - id: breaksec.t11.dom-inner-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This value is written into the page as raw HTML. If a user can choose it, they can
+      run their own code in other visitors' browsers.
+    metadata:
+      label: auto-fix
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        For plain text, use textContent instead of innerHTML. If it has to be HTML, clean
+        it first with a maintained sanitizer such as DOMPurify.sanitize(value).
+    patterns:
+      - &dom-sink
+        patterns:
+          - pattern-either:
+              - pattern: $ELEMENT.$PROPERTY = $X
+              - pattern: $ELEMENT.$PROPERTY += $X
+              - pattern: $ELEMENT["$PROPERTY"] = $X
+              - pattern: $ELEMENT["$PROPERTY"] += $X
+          - metavariable-regex: { metavariable: $PROPERTY, regex: ^(innerHTML|outerHTML)$ }
+      # A textarea holds only text, so this is a safe way to decode "&amp;".
+      - pattern-not-inside: |
+          const $ELEMENT = document.createElement("textarea");
+          ...
+      - pattern-not: $ELEMENT.$PROPERTY = '...'
+      - pattern-not: $ELEMENT.$PROPERTY += '...'
+      - pattern-not: { patterns: [*dom-sink, *is-harmless] }
+      - pattern-not: { patterns: [*dom-sink, *made-safe, *not-a-parameter] }
+      - pattern-not: { patterns: [*dom-sink, *imported, *same-name, *not-a-parameter] }
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: $ELEMENT.$PROPERTY = $LIST[$KEY]
+                - pattern: $ELEMENT.$PROPERTY = $LIST.$KEY
+            - *constant-object
+
+  # A separate rule, because textContent cannot simply replace these calls.
+  - id: breaksec.t11.dom-html-call
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This call writes a value into the page as raw HTML. If a user can choose it, they
+      can run their own code in other visitors' browsers.
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        For plain text, use insertAdjacentText, or create an element and set its
+        textContent (in jQuery: .text(value)). If it has to be HTML, clean it first with a
+        maintained sanitizer such as DOMPurify.sanitize(value). Avoid document.write.
+    patterns:
+      - &call-sink
+        pattern-either:
+          - pattern: $ELEMENT.insertAdjacentHTML($POSITION, $X)
+          - pattern: $ELEMENT.createContextualFragment($X)
+          - pattern: $ELEMENT.setHTMLUnsafe($X)
+          - patterns:
+              - pattern-either:
+                  - pattern: document.$WRITE(..., $X, ...)
+                  - pattern: $WINDOW.document.$WRITE(..., $X, ...)
+              - metavariable-regex: { metavariable: $WRITE, regex: ^(write|writeln)$ }
+          # jQuery objects: $("#box"), jQuery(...), $box.
+          - patterns:
+              - pattern: $QUERY.html($X)
+              - metavariable-regex: &jquery { metavariable: $QUERY, regex: '^(\$|jQuery\()' }
+          # jQuery's append() reads text with a tag in it as HTML.
+          - patterns:
+              - pattern: $QUERY.$INSERT($X)
+              - metavariable-regex: *jquery
+              - metavariable-regex:
+                  metavariable: $INSERT
+                  regex: ^(append|prepend|before|after|replaceWith)$
+              - metavariable-regex: { metavariable: $X, regex: &starts-with-tag '^["''`(]\s*+<' }
+          # Nodes that the browser made from HTML text: el.append(doc.body).
+          - patterns:
+              - pattern-inside: |
+                  const $DOC = new DOMParser().parseFromString($X, ...);
+                  ...
+              - pattern: $ELEMENT.$INSERT(..., <... $DOC.$PART ...>, ...)
+              - metavariable-regex:
+                  metavariable: $INSERT
+                  regex: ^(append|appendChild|prepend|before|after|replaceWith|replaceChildren|insertBefore)$
+              - metavariable-regex: { metavariable: $PART, regex: ^(body|documentElement|querySelector)$ }
+      - pattern-not: $ELEMENT.insertAdjacentHTML($POSITION, '...')
+      - pattern-not: $ELEMENT.$WRITE('...')
+      - pattern-not: { patterns: [*call-sink, *is-harmless] }
+      - pattern-not: { patterns: [*call-sink, *made-safe, *not-a-parameter] }
+      - pattern-not: { patterns: [*call-sink, *imported, *same-name, *not-a-parameter] }
+
+  - id: breaksec.t11.map-popup-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Map popups, tooltips and icons read this value as HTML. If a user can choose it, such
+      as the name of a place, they can run their own code in other visitors' browsers.
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        For plain text, make an element, set its textContent and give the map that element:
+        bindPopup(element) in Leaflet, setDOMContent(element) or setText(value) in Mapbox
+        and MapLibre. If it has to be HTML, clean it first with a maintained sanitizer such
+        as DOMPurify.sanitize(value).
+    patterns:
+      - &map-sink
+        pattern-either:
+          - pattern: $LAYER.bindPopup($X, ...)
+          - pattern: $LAYER.bindTooltip($X, ...)
+          - pattern: $LAYER.setPopupContent($X)
+          - pattern: $LAYER.setTooltipContent($X)
+          - pattern: $POPUP.setHTML($X)
+          - pattern: "L.divIcon({..., html: $X, ...})"
+          - pattern: "new google.maps.InfoWindow({..., content: $X, ...})"
+      - pattern-not: { patterns: [*map-sink, *is-harmless] }
+      - pattern-not: { patterns: [*map-sink, *made-safe, *not-a-parameter] }
+      - pattern-not: { patterns: [*map-sink, *imported, *same-name, *not-a-parameter] }
+      # An element, not text.
+      - pattern-not-inside: |
+          const $X = document.createElement(...);
+          ...
+
+  - id: breaksec.t11.iframe-srcdoc
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This iframe shows a value as a web page, and without a sandbox that page counts as
+      part of your site. If a user can choose the value, they can run their own code there.
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Add sandbox="" to the iframe, or sandbox="allow-scripts" if the page needs scripts.
+        Never combine allow-scripts with allow-same-origin: that switches the sandbox off.
+    patterns:
+      - &iframe-sink
+        pattern: <iframe ... srcDoc={$X} ... />
+      - pattern-either:
+          - patterns:
+              - *iframe-sink
+              - pattern-not: <iframe ... sandbox=$SANDBOX ... />
+          - patterns:
+              - pattern: <iframe ... sandbox="$SANDBOX" ... />
+              - metavariable-regex:
+                  metavariable: $SANDBOX
+                  regex: (?=.*allow-scripts).*allow-same-origin
+      - pattern-not: <iframe ... srcDoc="..." ... />
+      - pattern-not: { patterns: [*iframe-sink, *is-harmless] }
+      - pattern-not: { patterns: [*iframe-sink, *made-safe, *not-a-parameter] }
+      - pattern-not: { patterns: [*iframe-sink, *imported, *same-name, *not-a-parameter] }
+      - focus-metavariable: $X
+
+  - id: breaksec.t11.script-children
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This value becomes part of a script. If a user can choose it, a quote in it is enough
+      to end the text and add their own code.
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Keep the script constant and give it the data another way, for example in a data-
+        attribute or by calling the function from useEffect. If the data has to be in the
+        script, write it as JSON.stringify(value).replace(/</g, "\\u003c"), without quotes
+        around it.
+    patterns:
+      - &script-sink
+        patterns:
+          - pattern: <$SCRIPT ...>...{$X}...</$SCRIPT>
+          - metavariable-regex: { metavariable: $SCRIPT, regex: "^[Ss]cript$" }
+      - pattern-not: { patterns: [*script-sink, pattern: "<$SCRIPT ...>...{'...'}...</$SCRIPT>"] }
+      - pattern-not: { patterns: [*script-sink, *is-harmless] }
+      - pattern-not: { patterns: [*script-sink, *made-safe, *not-a-parameter] }
+      - pattern-not: { patterns: [*script-sink, *imported, *same-name, *not-a-parameter] }
+      - focus-metavariable: $X
+
+  - id: breaksec.t11.markdown-raw-html
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      rehypeRaw makes the HTML inside this Markdown real. If a user can write the Markdown,
+      they can add HTML that runs code in other visitors' browsers.
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Remove rehypeRaw: Markdown works without it. If the HTML is needed, add
+        rehypeSanitize after it: rehypePlugins={[rehypeRaw, rehypeSanitize]}. The order
+        matters. You can ignore this if only your own team writes the Markdown.
+    patterns:
+      - pattern: "[..., rehypeRaw, ...]" # also finds [rehypeRaw, options]
+      - pattern-not: "[..., rehypeRaw, ..., rehypeSanitize, ...]"
+      - pattern-not: "[..., rehypeRaw, ..., [rehypeSanitize, ...], ...]"
+      - pattern-not-inside: "[..., [rehypeRaw, ...], ..., rehypeSanitize, ...]"
+      - pattern-not-inside: "[..., [rehypeRaw, ...], ..., [rehypeSanitize, ...], ...]"
+
+  - id: breaksec.t11.html-response
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This sends a web page (or an SVG image, which can also hold scripts) that is built from
+      a value as it is. If a user can choose the value, for example with a link, they can run
+      their own code in the visitor's browser.
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        Return a React page instead, because React escapes values. If it has to be HTML text,
+        escape every value (& < > " ') with a small escapeHtml function, or clean the HTML
+        with a maintained sanitizer.
+    patterns:
+      - &response-sink
+        patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern: "new $RESPONSE($X, {..., headers: $HEADERS, ...})"
+                  - metavariable-regex: { metavariable: $HEADERS, regex: "(?is).*(text/html|image/svg)" }
+              # Express and pages/api: only if the text starts with a tag.
+              - patterns:
+                  - pattern-either:
+                      - pattern: $RES.send($X)
+                      - pattern: $RES.end($X)
+                      - pattern: $RES.status(...).send($X)
+                  - metavariable-regex: { metavariable: $X, regex: *starts-with-tag }
+      - pattern-not: "new $RESPONSE('...', ...)"
+      - pattern-not: { patterns: [*response-sink, *is-harmless] }
+      - pattern-not: { patterns: [*response-sink, *made-safe, *not-a-parameter] }
+      - pattern-not: { patterns: [*response-sink, *imported, *same-name, *not-a-parameter] }
+      - pattern-not: "new $RESPONSE(await render(...), ...)"
+      - pattern-not-inside: |
+          const $X = await render(...);
+          ...
+
+  # "javascript:alert(1)" is a URL too. This rule follows a value from the address bar, or
+  # a website that a user typed in, to a place that opens it.
+  - id: breaksec.t11.user-chosen-url
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      This opens a URL that a user can choose. A URL that starts with "javascript:" runs code
+      on your site instead. (React 19 blocks that in links, but older versions don't, and
+      nothing blocks it in window.location.)
+    metadata:
+      label: detect-only
+      cwe: *cwe
+      owasp: *owasp
+      guidance: >-
+        For a page of your own site, accept only paths: check that the value starts with "/"
+        and not with "//". For other sites, check that new URL(value).protocol is "https:"
+        or "http:".
+    mode: taint
+    # LINK: a user can choose it. CHECKED: something looked at how it starts.
+    pattern-sources:
+      - label: LINK
+        pattern-either:
+          - pattern: useSearchParams()
+          - pattern: new URLSearchParams(...)
+          - pattern: $URL.searchParams
+          - pattern: location.hash
+          - pattern: location.search
+          - pattern: window.location.hash
+          - pattern: window.location.search
+          - pattern: $ROUTER.query
+          - pattern: searchParams
+          - patterns:
+              - pattern: $PERSON.$FIELD
+              - metavariable-regex:
+                  metavariable: $FIELD
+                  regex: (?i)^(website|homepage|portfolio|personal_?site)(_?(url|link))?$
+      - label: CHECKED
+        requires: LINK
+        by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: $URL.startsWith(...)
+              - pattern: $EXPRESSION.test($URL)
+              - pattern: $LIST.includes($URL)
+              - pattern: $LIST.has($URL)
+              - pattern: $URL.protocol
+              - pattern: $URL.origin
+              - patterns:
+                  - pattern: $CHECK($URL, ...)
+                  - metavariable-regex: &checks-by-name
+                      metavariable: $CHECK
+                      regex: (?i).{0,40}(safe|valid|saniti[sz]e)
+          - focus-metavariable: $URL
+    pattern-sanitizers:
+      # A fixed start, such as `/search?q=${q}` or "https://x.com/" + name.
+      - patterns:
+          - pattern: $TEMPLATE
+          - pattern: "`...${$VALUE}...`"
+          - metavariable-regex: { metavariable: $TEMPLATE, regex: "^`[^$]" }
+      - patterns:
+          - pattern-inside: $START + $REST
+          - pattern: $REST
+          - focus-metavariable: $REST
+      - pattern: encodeURIComponent(...)
+      - pattern: $URL.pathname
+      - pattern: "$LINK?.startsWith(...) ? $LINK : $OTHER" # Semgrep loses the label at "?."
+      - patterns:
+          - pattern: $CHECK(...)
+          - metavariable-regex: *checks-by-name
+    pattern-sinks:
+      - requires: LINK and not CHECKED
+        patterns:
+          - pattern-either:
+              - pattern: window.location = $LINK
+              - pattern: window.location.href = $LINK
+              - pattern: location.href = $LINK
+              - pattern: document.location.href = $LINK
+              - pattern: window.location.assign($LINK)
+              - pattern: window.location.replace($LINK)
+              - pattern: location.assign($LINK)
+              - pattern: location.replace($LINK)
+              - pattern: window.open($LINK, ...)
+              - pattern: <$TAG ... href={$LINK} ... />
+              - pattern: <iframe ... src={$LINK} ... />
+          - pattern-not-inside: if (<... $LINK?.startsWith(...) ...>) $THEN
+          - focus-metavariable: $LINK
