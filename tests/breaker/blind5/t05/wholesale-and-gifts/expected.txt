@@ -1,0 +1,3 @@
+app/api/payment-intent/route.ts:15 t05
+lib/validation/quote.ts:9 t05
+app/api/gift-cards/route.ts:16 t05

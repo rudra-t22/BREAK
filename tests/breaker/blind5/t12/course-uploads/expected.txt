@@ -1,0 +1,2 @@
+components/assignment-upload.tsx:16 t12
+components/cover-picker.tsx:17 t12

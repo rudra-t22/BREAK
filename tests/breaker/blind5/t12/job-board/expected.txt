@@ -1,0 +1,2 @@
+pages/api/resume.ts:22 t12
+pages/api/company/logo.ts:28 t12
