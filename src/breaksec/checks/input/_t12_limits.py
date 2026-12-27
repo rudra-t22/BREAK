@@ -1,114 +1,108 @@
-"""Limits that are not written next to the upload: storage buckets and upload libraries."""
+"""Limits that are not an `if` next to the upload: bucket settings, options and schemas."""
 
 from __future__ import annotations
 
 import re
 
-from breaksec.checks.auth._t01_code import Source, imported_file, is_code, parse
-from breaksec.checks.input._t12_code import argument_texts
-from breaksec.checks.input._t12_flow import SIZE, TYPE
+from breaksec.checks.auth._t01_code import find_declaration, parse
 from breaksec.models import Repo
 
+# What can protect an upload.
+SIZE, TYPE = "size", "type"
+ENDING = "name"  # only the end of the file's name was checked
+ELSEWHERE = "elsewhere"  # code that BREAK can't read checked something
+
 _BUCKET_INSERT = re.compile(
-    r"insert\s+into\s+(?:\"?storage\"?\.)\"?buckets\"?\s*\(([^()]{1,300})\)\s*values\s*", re.I
-)
-_BUCKET_UPDATE = re.compile(
-    r"update\s+(?:\"?storage\"?\.)\"?buckets\"?\s+set\s+([^;]{1,600}?)(?:\bwhere\b([^;]{1,300}))?(?:;|$)",
+    r"insert\s+into\s+\"?storage\"?\.\"?buckets\"?\s*\(([^()]{1,300})\)\s*values\s*([^;]{1,4000})",
     re.I,
 )
-_BUCKET_JS = re.compile(r"\.(?:createBucket|updateBucket)\s{0,9}(\()")
+_BUCKET_UPDATE = re.compile(
+    r"update\s+\"?storage\"?\.\"?buckets\"?\s+set\s+([^;]{1,600}?)\bwhere\b([^;]{1,300})", re.I
+)
 _COLUMNS = {"file_size_limit": SIZE, "allowed_mime_types": TYPE}
 
+# How a size limit and a type limit are written in...
+_WRITTEN = {
+    "schema": (  # .refine((f) => f.size < MAX), z.file().max(5), fileSize: z.number().max(5)
+        r"\.size\b[^,\n]{0,40}?<|>=?\s{0,9}\w{0,40}\.size\b|\.file\(\)[\s\S]{0,200}?\.max\("
+        r"|(?:[sS]ize|[lL]ength)\s{0,9}:\s{0,9}z[\s\S]{0,80}?\.max\(",
+        r"\.type\b|\.mime\(|(?:[tT]ype|mime)\s{0,9}:\s{0,9}z\s{0,9}\.(?:enum|literal)\(",
+    ),
+    "library": (
+        r"\b(?:fileSize|maxFileSize|maxTotalFileSize)\b",
+        r"\bfileFilter\b|\bfilter\s{0,9}:",
+    ),
+    "signature": (
+        r"maximumSizeInBytes|content-length-range|ContentLength:\s{0,9}\d",
+        r"allowedContentTypes|Content-?Type[\"']?\s{0,9}[:,]\s{0,9}[\"']",
+    ),
+}
 
-def _fields(row: str) -> list[str]:
-    """'a', 5, array['x', 'y']  ->  the three values."""
-    return re.findall(r"""(?:'(?:[^']|'')*'|\[[^\]]*\]|\([^()]*\)|[^,'\[(])+""", row)
+
+def written_limits(place: str, text: str) -> frozenset[str]:
+    """Which limits this text of a schema, a library's options or a signature contains."""
+    size, kind = _WRITTEN[place]
+    found = {SIZE: re.search(size, text), TYPE: re.search(kind, text)}
+    return frozenset(flag for flag in found if found[flag])
+
+
+def library_limits(code: str) -> frozenset[str]:
+    """The limits of multer or formidable, if this file sets it up."""
+    set_up_here = re.search(r"\b(?:multer|formidable|IncomingForm)\s{0,9}\(", code)
+    return written_limits("library", code) if set_up_here else frozenset({ELSEWHERE})
 
 
 def bucket_limits(repo: Repo) -> dict[str, set[str]]:
-    """Bucket name -> which of the two limits the bucket has. SQL and createBucket count."""
+    """Supabase bucket -> which of the two limits the SQL files give it."""
     buckets: dict[str, set[str]] = {}
     for path in sorted(repo.files):
-        text = repo.files[path]
-        if path.lower().endswith(".sql"):
-            _read_sql(re.sub(r"--[^\n]{0,500}", "", text), buckets)
-        elif is_code(path) and "Bucket(" in text:
-            source = parse(text)
-            for match in _BUCKET_JS.finditer(source.bare):
-                texts = argument_texts(source, match.start(1))
-                if len(texts) > 1 and (name := re.match(r"[\"'`]([\w.-]{1,60})", texts[0])):
-                    flags = buckets.setdefault(name[1], set())
-                    for key, flag in (("fileSizeLimit", SIZE), ("allowedMimeTypes", TYPE)):
-                        if key in texts[1]:
-                            flags.add(flag)
+        if not path.lower().endswith(".sql"):
+            continue
+        sql = re.sub(r"--[^\n]{0,500}", "", repo.files[path])
+        for insert in _BUCKET_INSERT.finditer(sql):
+            flags = {flag for column, flag in _COLUMNS.items() if column in insert[1].lower()}
+            # Each row starts with the id: ('avatars', 'avatars', true, 5242880, '{image/png}')
+            for name, rest in re.findall(r"\(\s*'([^']{1,100})'([^;(]{0,500})", insert[2]):
+                buckets[name] = set() if re.search(r"\bnull\b", rest, re.I) else set(flags)
+        for update in _BUCKET_UPDATE.finditer(sql):
+            columns = re.findall(r"\b(\w+)\s*=\s*(?!null)", update[1].lower())
+            for name in re.findall(r"'([^']{1,100})'", update[2]):
+                flags = {flag for column, flag in _COLUMNS.items() if column in columns}
+                buckets[name] = buckets.get(name, set()) | flags
     return buckets
 
 
-def _read_sql(sql: str, buckets: dict[str, set[str]]) -> None:
-    for match in _BUCKET_INSERT.finditer(sql):
-        columns = [c.strip(' \n\t"').lower() for c in match[1].split(",")]
-        rest = sql[match.end() : match.end() + 4000].split(";")[0]
-        rest = re.split(r"\bon\s+conflict\b", rest, flags=re.I)[0]
-        for row in re.findall(
-            r"\(((?:'[^']{0,200}'|\[[^\]]{0,500}\]|\([^()]{0,100}\)|[^()'\[])+)\)", rest
-        ):
-            values = dict(zip(columns, (v.strip() for v in _fields(row)), strict=False))
-            name = values.get("id", values.get("name", "")).strip("'")
-            flags = buckets.setdefault(name, set())
-            flags |= {f for c, f in _COLUMNS.items() if values.get(c, "null").lower() != "null"}
-    for match in _BUCKET_UPDATE.finditer(sql):
-        where = re.findall(r"'([^']{1,100})'", match[2] or "")
-        for name in where or list(buckets):
-            flags = buckets.setdefault(name, set())
-            for column, flag in _COLUMNS.items():
-                value = re.search(rf"\b{column}\s*=\s*([^\s,;]+)", match[1], re.I)
-                if value:
-                    flags.discard(flag) if value[1].lower() == "null" else flags.add(flag)
+def limits_of(buckets: dict[str, set[str]], code: str, receiver: str) -> set[str]:
+    """The limits of the bucket in `supabase.storage.from("avatars")`."""
+    name = re.search(r"\.from\(\s{0,9}([\"'`]?)([\w.-]{1,60})", receiver)
+    if name and not name[1]:  # .from(BUCKET)
+        name = re.search(
+            rf"\b{re.escape(name[2])}\s{{0,9}}=\s{{0,9}}([\"'`])([\w.-]{{1,60}})", code
+        )
+    if name:
+        return buckets.get(name[2], set())
+    # A name that BREAK can't read is only safe if every bucket has the limit.
+    return set.intersection(*buckets.values()) if buckets else set()
 
 
-def resolve_text(repo: Repo, path: str, text: str, depth: int = 0) -> str:
-    """An options object with the constants that it names, so `limits: LIMITS` can be read."""
-    if depth > 1:
-        return text
-    source: Source = parse(repo.files[path])
-    text = text.replace("...", " ")  # { ...LIMITS }
-    for name in list(
-        dict.fromkeys(re.findall(r"(?<![\w$.])[A-Za-z_$]\w{1,40}(?![\w$]|\s{0,9}:)", text))
-    )[:20]:
-        piece, where = source.by_name.get(name), path
-        if not piece and name in source.imports:
-            original, origin = source.imports[name]
-            where = imported_file(repo, path, origin)
-            piece = parse(repo.files[where]).by_name.get(original) if where else None
-        if piece and piece.end - piece.start < 1500 and len(text) < 8000:
-            code = parse(repo.files[where]).code[piece.start : piece.end]
-            text += "\n" + resolve_text(repo, where, code, depth + 1)
+def with_constants(repo: Repo, path: str, text: str, depth: int = 2) -> str:
+    """Options or a schema, plus the declarations of the names in it: `limits: LIMITS`."""
+    names = re.findall(r"(?:(?<![\w$.])|\.\.\.)([A-Za-z_$][\w$]{1,40})(?![\w$]|\s{0,9}:)", text)
+    for name in list(dict.fromkeys(names))[:20] if depth else []:
+        found = find_declaration(repo, path, name)
+        if found and found[1].end - found[1].start < 2000 and len(text) < 8000:
+            declaration = parse(repo.files[found[0]]).code[found[1].start : found[1].end]
+            text += "\n" + with_constants(repo, found[0], declaration, depth - 1)
     return text
 
 
-def multer_options(text: str) -> tuple[set[str], bool]:
-    """(the limits that this multer(...) has, does it write the file itself?)"""
-    flags = set()
-    if re.search(r"\bfileSize\b", text):
-        flags.add(SIZE)
-    # A fileFilter that never looks at the file accepts everything.
-    if "fileFilter" in text and (
-        re.search(r"\.mimetype\b|\boriginalname\b|\bmimetype\b", text)
-        or not re.search(r"cb\(\s{0,9}null\s{0,9},\s{0,9}true", text)
-    ):
-        flags.add(TYPE)
-    stores = bool(
-        re.search(
-            r"\bdest\b|diskStorage|multerS3|\bstorage\b(?!\s{0,9}[:(]\s{0,9}multer\.memory)", text
-        )
-    )
-    return flags, stores and "memoryStorage" not in text
-
-
-def formidable_options(text: str) -> tuple[set[str], bool]:
-    flags = set()
-    if re.search(r"\bmax(?:File|TotalFile)Size\b", text):
-        flags.add(SIZE)
-    if re.search(r"(?<![\w.])filter\b", text):
-        flags.add(TYPE)
-    return flags, "uploadDir" in text
+def signed_limits(repo: Repo, path: str, opener: int, checked: set[str]) -> frozenset[str]:
+    """What a signed upload enforces. `checked`: what the code checked before it signed."""
+    source = parse(repo.files[path])
+    options = source.code[opener : source.pairs.get(opener, opener)]
+    options = with_constants(repo, path, options)
+    # A size or type that the code checked counts only if it is part of the signature.
+    signed = {ELSEWHERE}
+    signed |= {SIZE} if "ContentLength" in options else set()
+    signed |= {TYPE} if re.search(r"Content-?Type", options) else set()
+    return written_limits("signature", options) | (signed & checked)

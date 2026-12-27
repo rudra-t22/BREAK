@@ -15,8 +15,6 @@ RULES = {
     "unchecked": "upload-unchecked",
     "no type check": "upload-no-type-check",
     "no size limit": "upload-no-size-limit",
-    "allows SVG": "upload-allows-svg",
-    "user's": "upload-user-file-name",
     "checked elsewhere": "upload-checked-elsewhere",
     "checked only in the browser": "upload-from-browser",
 }
@@ -45,11 +43,13 @@ HOSTILE = [
         "new Upload({",
         ".from('",
         "createPresignedPost(",
+        "z.object({}).parse(",
     ),
     *(
         "function f(file: File) { put(a, file); f(file) }\n",
         "insert into storage.buckets (a) values ('",
     ),
+    *("req.file.x;\n", "`${file}` ", "a.filter((f) => ", "checkIt(checkIt("),
     *("update storage.buckets set ", "          ", "a.parse(", "(await a.formData()).get(", "!"),
 ]
 

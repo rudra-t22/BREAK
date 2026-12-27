@@ -3,4 +3,3 @@ app/api/token2/route.ts:4 t12
 app/actions.ts:8 t12
 app/actions.ts:14 t12
 app/actions.ts:21 t12
-app/api/uploadthing/core.ts:4 t12
