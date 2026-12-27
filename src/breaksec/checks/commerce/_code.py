@@ -372,8 +372,9 @@ _PROOF_NAME = re.compile(
     r"(?<![\w$])(?i:verify|validate|isvalid|confirm|check|assert|ensure|require|is|has)\w{0,30}?"
     r"(?i:payment|paid|signature|webhook|checkout|purchase|transaction|subscri)\w{0,30}\s{0,9}\("
 )
+# requireAdmin() asks who is there. getSupabaseAdmin() is only a database client.
 _STAFF = re.compile(
-    r"(?<![\w$])(?:require|is|assert|ensure|check|verify|get)\w{0,20}(?:Admin|Staff)\w{0,20}\s{0,9}\("
+    r"(?<![\w$])(?!\w{0,60}(?i:supabase|client|firebase|database))(?:require|is|assert|ensure|check|verify|get)\w{0,20}(?:Admin|Staff)\w{0,20}\s{0,9}\("
     r"|\bisAdmin\b|\.role\s{0,9}[!=]==?|\brole\s{0,9}[!=]==?\s{0,9}[\"'](?:admin|staff)"
 )
 _FREE = re.compile(r"(?i:total|amount|price|cost)\w{0,20}\s{0,9}(?:===?|<=)\s{0,9}0\b")

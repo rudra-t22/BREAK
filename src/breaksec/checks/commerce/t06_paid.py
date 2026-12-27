@@ -68,6 +68,8 @@ _CODE_TABLE = re.compile(
     r"""["'`.](?:coupon|voucher|promo|gift|invite|invitation|trial_?code|referral)\w{0,20}""", re.I
 )
 
+_OTHER_METHODS = {"GET", "PUT", "PATCH", "DELETE"}
+
 _GUIDANCE = (
     "Mark orders as paid only in a webhook that checks Stripe's signature "
     "(stripe.webhooks.constructEvent, or constructEventAsync on Deno and edge runtimes). On a "
@@ -93,7 +95,12 @@ def check(repo: Repo) -> list[Finding]:
         if len(findings) >= 500:  # more than BREAK shows; a hostile repo could make millions
             break
         path = function.path
-        if re.search(r"(?:^|/)admin/", path) or is_webhook_file(path, function.source.code):
+        if re.search(r"(?:^|/)admin/", path):
+            continue
+        # Providers send a POST. Another method in the same file is not the webhook.
+        if function.piece.name not in _OTHER_METHODS and is_webhook_file(
+            path, function.source.code
+        ):
             continue
         browser = in_browser(function)
         callers = [function] if browser or is_entry(function) else reached.get(function.key, [])

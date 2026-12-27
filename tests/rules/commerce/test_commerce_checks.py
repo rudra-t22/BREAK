@@ -217,3 +217,24 @@ def test_many_database_calls_are_fast(unit):
     for check in (t06_paid, t06_webhooks, t07_redemptions):
         check.check(repo)
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize(
+    ("client", "reported"),
+    [("getSupabaseAdmin", True), ("getAdminClient", True), ("requireAdmin", False)],
+)
+def test_a_database_client_is_not_a_staff_check(client, reported):
+    write = f'await {client}();\nawait db.from("orders").update({{ status: "paid" }}).eq("id", id);'
+    page = f"export default async function Page({{ searchParams }}) {{\n{write}\n}}\n"
+    assert bool(t06_paid.check(Repo(Path(), {"app/success/page.tsx": page}))) is reported
+    assert bool(webhook(f"{READ}\n{write}")) is reported
+
+
+def test_another_method_in_a_webhook_file_is_checked():
+    text = (
+        "export async function PUT(req) {\n"
+        "  const { id } = await req.json();\n"
+        '  await prisma.order.update({ where: { id }, data: { status: "paid" } });\n'
+        "}\n"
+    )
+    assert [f.line for f in t06_paid.check(Repo(Path(), {ROUTE: text}))] == [3]
