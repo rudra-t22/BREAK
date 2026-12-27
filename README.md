@@ -43,9 +43,9 @@ BREAK gets its own folder, `%LOCALAPPDATA%\breaksec`, and doesn't touch your oth
 installer refuses any package that differs from the one we tested. To remove BREAK, run
 `.\install.cmd --uninstall`.
 
-**"Smart App Control blocked a part of Semgrep":** this Windows protection stops unsigned programs that
-it doesn't know, and one of the files of Semgrep, which BREAK uses, is not signed. BREAK can't fully
-work on such a PC yet. We don't recommend turning the protection off for this.
+**If you see "Smart App Control blocked a part of Semgrep":** this Windows protection stops unsigned
+programs that it doesn't know yet. The version of Semgrep that BREAK installs works with it on our PC.
+If it is blocked on yours, please open an issue. Don't turn the protection off for this.
 
 ## Use
 

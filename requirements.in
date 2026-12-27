@@ -1,4 +1,6 @@
 # What BREAK needs to run. Locked with hashes in requirements.txt.
-semgrep==1.190.0
+# Before changing it: do a new install on a PC with Smart App Control. Windows blocks files that
+# are too new to be known (1.190.0 had one).
+semgrep==1.189.0
 # The terminal look. Semgrep needs it too, so it adds nothing new.
 rich==15.0.0
