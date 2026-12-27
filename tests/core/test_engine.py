@@ -3,13 +3,14 @@
 import json
 import shutil
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from breaksec import cli, engine, semgrep_runner
+from breaksec import check_runner, cli, engine, semgrep_runner
 from breaksec.diff import unified_diff
-from breaksec.models import Fix, Repo
+from breaksec.models import Finding, Fix, Label, Repo
 from breaksec.safety import load_repo
 
 RULE = """
@@ -129,20 +130,59 @@ def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsy
     assert "stopped after" in capsys.readouterr().out
 
 
-def test_a_crashing_check_does_not_hide_other_findings(fixer, app, monkeypatch, capsys):
-    def crash(_):
-        raise ValueError("text from the scanned repo")
+@pytest.fixture
+def install_check(tmp_path, monkeypatch):
+    """Add a check with this code. It is a real file, because checks run in a new process."""
 
-    crashing = SimpleNamespace(__name__="breaksec.checks.x.crashing", check=crash)
-    monkeypatch.setattr(engine, "_modules", lambda p: [crashing] if p is engine.checks else [])
+    def install(code):
+        (tmp_path / "extra_check.py").write_text(f"def check(repo):\n    {code}\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        extra = SimpleNamespace(__name__="extra_check")
+        monkeypatch.setattr(engine, "_modules", lambda p: [extra] if p is engine.checks else [])
+
+    return install
+
+
+def test_a_crashing_check_does_not_hide_other_findings(fixer, app, install_check, capsys):
+    install_check("raise ValueError('text from the scanned repo')")
     (app / "a.js").write_text("good();\n")
     assert cli.main(["scan", str(app)]) == 2
     (app / "a.js").write_text("bad();\n")
     assert cli.main(["scan", str(app)]) == 1
     out = capsys.readouterr().out
-    assert out.count("NOT CHECKED: crashing crashed (ValueError)") == 2
+    assert out.count("NOT CHECKED: extra_check crashed (ValueError)") == 2
     assert "breaksec.t99.test-rule" in out
     assert "text from the scanned repo" not in out
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        ("while True: pass", "stopped after 3 seconds"),
+        ("import os; os._exit(0)", "the checks ended too early"),
+    ],
+)
+def test_a_check_that_never_answers(fixer, app, install_check, monkeypatch, capsys, code, reason):
+    monkeypatch.setattr(check_runner, "CHECKS_TIMEOUT_SECONDS", 3)
+    install_check(code)
+    (app / "a.js").write_text("bad();\n")
+    start = time.monotonic()
+    assert cli.main(["scan", str(app)]) == 1
+    assert time.monotonic() - start < 30
+    out = capsys.readouterr().out
+    assert f"NOT CHECKED: extra_check: {reason}" in out
+    assert "breaksec.t99.test-rule" in out
+
+
+def test_a_please_check_hides_nothing_certain():
+    def found(rule):
+        return Finding(rule, "app/api/pay/route.ts", 3, "", "", Label.DETECT_ONLY, "", "")
+
+    paid = found(engine.PAID)
+    hint = found("breaksec.t06.webhook-check-not-found")
+    unsigned = found(engine.UNSIGNED_WEBHOOK)
+    assert engine._one_per_mistake([hint, paid]) == [hint, paid]
+    assert engine._one_per_mistake([unsigned, paid]) == [unsigned]
 
 
 def test_unparsable_code_gives_a_warning(fixer, app, capsys):

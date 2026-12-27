@@ -134,7 +134,7 @@ def _check_piece(access: Access, path: str, start: int, end: int) -> Iterator[tu
     for position in stored + sign_ups:
         word = _FIRST_WORD.match(code, position)
         value = request.values.get(word[1], 0)  # const updates = { role }; ...update(updates)
-        at = value if code[value] == "{" else word.start(1)
+        at = value if code[value : value + 1] == "{" else word.start(1)
         if position in sign_ups:
             for block in _METADATA.finditer(code, at, source.pairs.get(at, at)):
                 yield from _check_object(request, block.end(), harmless, sign_up=True)

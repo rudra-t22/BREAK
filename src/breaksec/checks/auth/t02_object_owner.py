@@ -45,6 +45,8 @@ _COMPARES_VISITOR = re.compile(
     r"(?<![\w.])((?i:user|session|auth|me|viewer|profile|account|member|customer)\w{0,20})"
     r"(?:[?!]?\.\w{1,40}){0,4}(?:(?<=[iI]d)|(?<=email))(?=!?(?:\s*[!=]==|\s*[;)&|\n]))"
 )
+# In the address of a route, not in the name of the project around app/ or pages/.
+_WEBHOOK = re.compile(r"(?i)webhook(?!.*/(?:app|pages)/)")
 _SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
 # A policy asks who is signed in: itself, or through a helper such as is_team_member(team_id).
 _ASKS_WHO = re.compile(
@@ -107,27 +109,28 @@ def _skips_rls(repo: Repo, path: str, source: Source) -> bool:
 
 def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Finding]:
     source = parse(access.repo.files[path])
+    found: list[Query] = []
     for piece in source.pieces if not source.is_client else ():
         calls = queries(source, piece.start, piece.end)
         request = Request(source, piece.start, piece.end) if calls else None
         risky = [query for query in calls if _is_risky(query, request)]
         if not risky or _tied_to_visitor(source, piece, request, calls):
             continue
-        if access.level(path, piece.start, piece.end) is Level.ADMIN:
-            continue
-        if not _skips_rls(access.repo, path, source):  # then the database can check the owner
-            risky = [q for q in risky if not (q.supabase and q.table.lower() in protected)]
-        for query in risky:
-            message = _MESSAGE.format("changes or deletes" if query.writes else "loads")
-            rule, line = "breaksec.t02.object-by-request-id", source.line(query.start)
-            cwe = "CWE-639: Authorization Bypass Through User-Controlled Key"
-            owasp = "API1:2023 Broken Object Level Authorization"
-            yield Finding(rule, path, line, message, _GUIDANCE, Label.MANUAL_CHECK, cwe, owasp)
+        if access.level(path, piece.start, piece.end) is not Level.ADMIN:
+            found += risky
+    if found and not _skips_rls(access.repo, path, source):  # the database can check the owner
+        found = [q for q in found if not (q.supabase and q.table.lower() in protected)]
+    for query in found:
+        message = _MESSAGE.format("changes or deletes" if query.writes else "loads")
+        rule, line = "breaksec.t02.object-by-request-id", source.line(query.start)
+        cwe = "CWE-639: Authorization Bypass Through User-Controlled Key"
+        owasp = "API1:2023 Broken Object Level Authorization"
+        yield Finding(rule, path, line, message, _GUIDANCE, Label.MANUAL_CHECK, cwe, owasp)
 
 
 def check(repo: Repo) -> list[Finding]:
     access, protected = Access(repo), _tables_with_policies(repo)
     paths = [path for path in repo.files if is_code(path) and not is_admin_path(path)]
     # A webhook is called by another company's server, so there is no signed-in visitor.
-    paths = [path for path in paths if "webhook" not in path.lower()]
+    paths = [path for path in paths if not _WEBHOOK.search(path)]
     return [finding for path in paths for finding in _check_file(access, path, protected)]

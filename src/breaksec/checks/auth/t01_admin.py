@@ -24,9 +24,9 @@ _ADMIN_FOLDER = re.compile(
 _ROUTE = re.compile(r"^((?:[^/]+/)*?)(?:src/)?(app|pages)/(.+)$")
 _METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 _RENAMED = re.compile(r"\b(\w{1,80}) as (GET|POST|PUT|PATCH|DELETE)\b")  # export { a as GET }
-_DEFAULT_NAME = re.compile(r"export\s+default\s+(?:\w+\()*(\w+)\)*\s*;?\s*$")
+_DEFAULT_NAME = re.compile(r"export\s++default\s++(?:\w++\()*+(\w++)\)*+\s*+;?\s*+$")
 _ONLY_REDIRECTS = re.compile(
-    r"\{\s*(?:return\s+)?(?:permanentR|r)edirect\([^()]*\);?\s*\}\s*;?\s*$"
+    r"\{\s*+(?:return\s++)?(?:permanentR|r)edirect\([^()]*+\);?\s*+\}\s*+;?\s*+$"
 )
 
 # What we saw -> (the rule, the message)

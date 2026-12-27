@@ -8,6 +8,7 @@ import pytest
 from breaksec.checks.commerce import t06_webhooks, t07_redemptions
 from breaksec.checks.commerce._code import without_comments
 from breaksec.models import Repo
+from breaksec.semgrep_runner import run_semgrep
 
 ROUTE = "app/api/webhooks/stripe/route.ts"
 
@@ -40,6 +41,13 @@ READ = "const event = await request.json();"
 )
 def test_webhooks(body, expected):
     assert webhook(body) == expected
+
+
+def test_a_slash_and_a_star_are_not_always_a_comment():
+    lines = ['const clean = (u) => u.replace(/\\/*$/, "");', "const files = <p>image/*</p>;"]
+    for line in lines:
+        assert webhook(f"{line}\n{READ}\n/* end */") == ["webhook-not-verified"]
+        assert redemptions(f"{line}\n{INSERT}\n/* end */") == 1
 
 
 def test_the_check_may_be_in_an_imported_file():
@@ -95,3 +103,14 @@ def test_hostile_files_are_fast(unit):
     t06_webhooks.check(repo)
     t07_redemptions.check(repo)
     assert time.monotonic() - start < 3
+
+
+def test_a_long_comment_does_not_hide_a_quantity():
+    code = (
+        "export async function POST(req) {\n"
+        "  const body = await req.json();\n"
+        "  return product.price * (body.quantity /*%s*/);\n"
+        "}\n"
+    )
+    result = run_semgrep(Repo(Path(), {"app/api/buy/route.ts": code % ("a" * 150_000)}))
+    assert ("breaksec.t05.unchecked-quantity", 3) in {(f.rule_id, f.line) for f in result.findings}

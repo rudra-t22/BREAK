@@ -87,7 +87,7 @@ _IGNORED = re.compile(
 _IF = re.compile(r"\bif\s?(?=\()")
 # `return isAdmin ? <Panel /> : ...`, also as the first thing inside the page's outer tags.
 _CHOOSES = re.compile(
-    r"\breturn\s*\(?\s*(?:<[^<>{}]{0,200}>\s*){0,3}\{?((?:[^;{}<>\n?]|\?\.){1,200})\?(?![.?])"
+    r"\breturn\s*+(?:\(\s*+)?(?:<[^<>{}]{0,200}>\s*+){0,3}\{?((?:[^;{}<>\n?]|\?\.){1,200})\?(?![.?])"
 )
 # A helper may only answer yes or no, and so does next-auth's `authorized` callback.
 _ANSWERS = re.compile(r"(?:\breturn\s|=>\s(?!\{))((?:(?!=>)[^;{}\n]){1,300}==[^;{}\n]{1,200})")

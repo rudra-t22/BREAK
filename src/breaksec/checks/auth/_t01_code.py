@@ -19,9 +19,10 @@ from breaksec.safety import CODE_SUFFIXES
 
 # Comments, strings and regular expressions, whichever starts first. The "+" after a "*"
 # means "never go back and try again", which keeps hostile files from taking long.
+# A "/*" right after a letter, "\" or "[" is no comment: image/* or .replace(/\/*$/, "").
 _TOKEN = re.compile(
     r"""
-      (?P<comment> (?<!:)//[^\n]* | /\*(?:[^*]|\*(?!/))*+(?P<closed>\*/)? )
+      (?P<comment> (?<!:)//[^\n]* | (?<![\w\\\[])/\*(?:[^*]|\*(?!/))*+(?P<closed>\*/)? )
     | (?<!\\)"(?:[^"\\\n]|\\.)*+"
     | (?<![\w\\])'(?:[^'\\\n]|\\.)*+'          # not the apostrophe in "don't"
     | (?<!\\)`(?:[^`\\]|\\[\s\S])*+`
@@ -30,6 +31,7 @@ _TOKEN = re.compile(
     re.VERBOSE,
 )
 _NOT_NEWLINE = re.compile(r"[^\n]")
+_EXPORT = re.compile(r"^export\b", re.MULTILINE)
 _BRACKET = re.compile(r"[()\[\]{}]|^(?:export|import|function|async)\b", re.MULTILINE)
 _CLOSES = {")": "(", "]": "[", "}": "{"}
 
@@ -95,6 +97,9 @@ def _blank(token: re.Match[str]) -> str:
         if text.startswith("/*") and not token["closed"]:
             return text
         return _NOT_NEWLINE.sub(" ", text)
+    # Two loose backticks in the text of a page must not hide the code between them.
+    if text[0] == "`" and _EXPORT.search(text):
+        return text
     return text[0] + _NOT_NEWLINE.sub(" ", text[1:-1]) + text[-1]
 
 

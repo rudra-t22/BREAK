@@ -26,7 +26,7 @@ _DRIZZLE = re.compile(r"\b(?:db|tx|database)(?=\s*\.\s*(?:select|update|delete|i
 _DRIZZLE_TABLE = re.compile(r"\.\s*(?:from|update|delete|insert)\(\s*(\w{1,80})\s*\)")
 _MODEL = re.compile(r"\b([A-Z]\w{0,80})(?=\.create\()")  # Mongoose: User.create(...)
 
-_METHOD = re.compile(r"\s*\.\s*(\w{1,40})\s*(?:<[^<>()]{0,100}>)?\s*(?=\()")
+_METHOD = re.compile(r"\s*+\.\s*+(\w{1,40})\s*+(?:<[^<>()]{0,100}>)?\s*+(?=\()")
 _WRITES = re.compile(r"insert|update|upsert|delete|create")
 _STORES = {"insert", "update", "upsert", "set", "values", "create"}
 
@@ -35,8 +35,7 @@ _WHERE = re.compile(r"\bwhere\s*:\s*(?=\{)|\.match\(\s*(?=\{)")
 # `name: value`, `"name": value` or just `name`
 _ENTRY = re.compile(r"(?<=[{,\s])[\"']?(\w{1,80})[\"']?\s*(?::|(?=[,}]))")
 
-MAX_CHAIN = 40  # calls in one chain
-MAX_QUERY = 10_000  # characters; both limits only matter in hostile files
+MAX_CHAIN = 40  # calls in one chain; only matters in hostile files
 
 
 @dataclass(frozen=True)
@@ -51,7 +50,7 @@ class Query:
 
 def entries(source: Source, opener: int) -> Iterator[tuple[str, int, int]]:
     """(name, where the name starts, where the value starts) for `{ name: value, name }`."""
-    end = min(source.pairs.get(opener, opener) + 1, opener + MAX_QUERY)
+    end = source.pairs.get(opener, opener) + 1
     for match in _ENTRY.finditer(source.code, opener, end):
         short = not match[0].endswith(":")  # { id } means { id: id }
         yield match[1], match.start(1), match.start(1) if short else match.end()
@@ -77,7 +76,7 @@ def queries(source: Source, start: int, end: int) -> list[Query]:
             if not methods or not table or "storage" in match[0]:
                 continue
             name, opener = methods[-1]
-            last = min(source.pairs.get(opener, opener), match.start() + MAX_QUERY)
+            last = source.pairs.get(opener, opener)
             filters = [
                 (m[1] or m[2], m.end()) for m in _EQ.finditer(source.code, match.end(), last)
             ]

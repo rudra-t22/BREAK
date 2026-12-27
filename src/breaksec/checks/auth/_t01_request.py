@@ -40,7 +40,7 @@ _ASSIGN = re.compile(
     r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*"
 )
 _PARAMETERS = re.compile(r"(?:function\b[^(]{0,100}|=\s*(?:async\s*)?)\(")
-_PARAMETER = re.compile(r"(\w+)\s*\??\s*(?=[:,)}=])")
+_PARAMETER = re.compile(r"\b(\w++)\s*+(?:\?\s*+)?(?=[:,)}=])")
 # { params: { id } } in the parameters, as in older versions of Next.js.
 _PARAMS_PATTERN = re.compile(r"\b(?:params|searchParams)\s*:\s*\{([^{}]{0,300})\}")
 

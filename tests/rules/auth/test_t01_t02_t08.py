@@ -82,6 +82,26 @@ def test_comments_and_odd_characters_hide_nothing():
     assert lines("const a = <p>/*</p>;\n" + page, "app/admin/page.tsx") == [("t01", 2)]
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        'const clean = (u) => u.replace(/\\/*$/, "");',
+        "const files = <p>Allowed: image/*</p>;",
+        "const ok = (u) => /[/*]/.test(u);",
+        "const help = <p>Press ` to open</p>;",
+    ],
+)
+def test_ordinary_text_hides_no_code(line):
+    text = f"{line}\n{PAGE}{line}\n/* end */\n"
+    assert lines(text, "app/admin/page.tsx") == [("t01", 2)]
+
+
+def test_an_unfinished_line_does_not_stop_the_check():
+    route = "export async function POST(req) {\n  await User.create(await req.json());\n}\n"
+    files = {"app/a/route.ts": route, "b.ts": "User.create(a)\n  const a ="}
+    assert [f.path for f in scan(files)] == ["app/a/route.ts"]
+
+
 def test_a_helper_that_calls_itself():
     text = "function a() {\n  return b();\n}\nfunction b() {\n  return a();\n}\n"
     page = "export default function Page() {\n  a();\n  return <p />;\n}\n"
@@ -97,6 +117,11 @@ def test_a_webhook_has_no_signed_in_visitor():
     )
     assert scan({"app/api/shipments/route.ts": route}) != []
     assert scan({"app/api/webhooks/carrier/route.ts": route}) == []
+    # Only the address counts, not the name of the project.
+    assert scan({"apps/webhook-app/app/api/shipments/route.ts": route}) != []
+    # A long comment inside the query hides nothing.
+    long = route.replace("{ where", "/* " + "a" * 12_000 + " */ { where")
+    assert scan({"app/api/shipments/route.ts": long}) != []
 
 
 def test_message_names_the_key_that_skips_rls():
@@ -205,3 +230,20 @@ def test_hostile_files_are_quick(unit):
     began = time.perf_counter()
     scan(files)
     assert time.perf_counter() - began < 15  # about 4 seconds at most on a normal PC
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "export default function Page() {\n  return /* %s */ 1;\n}\n",
+        "export async function POST(req) {\n  User.create({}).x /* %s */ 1;\n}\n",
+        '"use server";\nexport async function save(a /* %s */ 1) {}\n',
+        "export default a /* %s */ 1",
+        'export default function Page() {redirect("/")} /* %s */ 1',
+    ],
+)
+def test_long_comments_are_quick(text):
+    files = dict.fromkeys(["app/admin/page.tsx", "app/x/route.ts"], text % ("a" * 190_000))
+    began = time.perf_counter()
+    scan(files)
+    assert time.perf_counter() - began < 5

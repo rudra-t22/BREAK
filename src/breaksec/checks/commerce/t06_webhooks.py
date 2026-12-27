@@ -11,8 +11,14 @@ have to look for the signature check in another file.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
-from breaksec.checks.commerce._code import imported_files, line_of, without_comments
+from breaksec.checks.commerce._code import (
+    code_files_by_name,
+    imported_names,
+    line_of,
+    without_comments,
+)
 from breaksec.models import Finding, Label, Repo
 
 # Files that answer web requests: App Router, Pages Router and Supabase functions.
@@ -67,13 +73,17 @@ _HOW = (
 
 def check(repo: Repo) -> list[Finding]:
     findings = []
+    by_name = code_files_by_name(repo)
     for path, text in repo.files.items():
         if not _ROUTE.search(path):
             continue
         code = without_comments(text)
         handler = _HANDLER.search(code)
         if handler and _is_payment_webhook(path, code):
-            finding = _judge(repo, path, code, line_of(code, handler.start()))
+            helpers = [
+                repo.files[p] for name in imported_names(code) for p in by_name.get(name, [])
+            ]
+            finding = _judge(helpers, path, code, line_of(code, handler.start()))
             findings += [finding] if finding else []
     return findings
 
@@ -84,7 +94,12 @@ def _is_payment_webhook(path: str, code: str) -> bool:
     return "webhook" in path.lower() and bool(_ABOUT_MONEY.search(f"{path}\n{code}"))
 
 
-def _judge(repo: Repo, path: str, code: str, line: int) -> Finding | None:
+@lru_cache(maxsize=1_000)  # many webhooks can import the same files
+def _checks_sender(text: str) -> bool:
+    return bool(_CHECKS_SENDER.search(without_comments(text)))
+
+
+def _judge(helpers: list[str], path: str, code: str, line: int) -> Finding | None:
     reads_body = _READS.search(code)
     if _CHECKS_SENDER.search(code):
         if "constructEvent" not in code or not _UNCHECKED_EVENT.search(code):
@@ -99,8 +114,7 @@ def _judge(repo: Repo, path: str, code: str, line: int) -> Finding | None:
             "Remove the way around the check, also for a missing secret: then answer with an "
             "error. To test on your own PC, `stripe listen` gives you a secret.",
         )
-    helpers = imported_files(repo, code)
-    helper_checks = any(_CHECKS_SENDER.search(without_comments(repo.files[p])) for p in helpers)
+    helper_checks = any(map(_checks_sender, helpers))
     if reads_body and not helper_checks:
         message = f"This payment webhook doesn't check who sent the message, so {_FORGED}"
         return _finding("webhook-not-verified", Label.DETECT_ONLY, path, line, message, _HOW)

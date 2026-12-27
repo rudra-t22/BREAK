@@ -1,0 +1,63 @@
+"""Run the Python checks in a second process, so that a hostile file can't keep BREAK busy.
+
+Semgrep has its own time limit. A slow regular expression in Python can't be interrupted,
+except by ending the process that it runs in. So the checks run in a process of their own,
+which sends its findings back one check at a time.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import time
+from importlib import import_module
+from multiprocessing.connection import Connection
+
+from breaksec.models import Finding, Repo
+
+CHECKS_TIMEOUT_SECONDS = 120  # for all checks together
+
+# "spawn" starts a fresh Python on every system. It keeps the -P flag.
+_PROCESSES = multiprocessing.get_context("spawn")
+
+
+def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
+    """The findings of these check modules, and a warning for each one that didn't finish."""
+    if not names:
+        return [], []
+    findings: list[Finding] = []
+    warnings: list[str] = []
+    receiver, sender = _PROCESSES.Pipe(duplex=False)
+    worker = _PROCESSES.Process(target=_work, args=(repo, names, sender), daemon=True)
+    worker.start()
+    sender.close()  # the worker has its own copy; now we notice when it dies
+    deadline = time.monotonic() + CHECKS_TIMEOUT_SECONDS
+    problem = ""
+    try:
+        for name in names:
+            short = name.rsplit(".", 1)[-1]
+            if not problem:
+                try:
+                    if receiver.poll(max(deadline - time.monotonic(), 0)):
+                        found, error = receiver.recv()
+                        findings += found
+                        if error:
+                            warnings.append(f"NOT CHECKED: {short} crashed ({error})")
+                        continue
+                    problem = f"stopped after {CHECKS_TIMEOUT_SECONDS} seconds"
+                except (EOFError, OSError):
+                    problem = "the checks ended too early"
+            warnings.append(f"NOT CHECKED: {short}: {problem}")
+    finally:
+        worker.kill()
+        worker.join()
+        receiver.close()
+    return findings, warnings
+
+
+def _work(repo: Repo, names: list[str], sender: Connection) -> None:
+    for name in names:
+        try:
+            answer = (import_module(name).check(repo), "")
+        except Exception as error:  # a hostile file must not be able to stop the scan
+            answer = ([], type(error).__name__)  # not its text, which can quote the repo
+        sender.send(answer)

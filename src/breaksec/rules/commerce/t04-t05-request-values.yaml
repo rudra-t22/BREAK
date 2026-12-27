@@ -350,7 +350,7 @@ rules:
               - pattern: $PRICE * $QUANTITY
               - pattern: $QUANTITY * $PRICE
           - metavariable-regex: { metavariable: $PRICE, regex: '(?is).*(price|cost|amount|cents)\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\))?\W*$' }
-          - metavariable-regex: { metavariable: $QUANTITY, regex: (?is)^(?!.*(price|cost|amount|cents|discount|percent|rate|tax)) }
+          - metavariable-regex: { metavariable: $QUANTITY, regex: '(?is)^(?!.{0,300}(price|cost|amount|cents|discount|percent|rate|tax))' }
           - focus-metavariable: $QUANTITY
       # Handed to a database function: supabase.rpc("create_order", { p_quantity: quantity })
       - patterns:
