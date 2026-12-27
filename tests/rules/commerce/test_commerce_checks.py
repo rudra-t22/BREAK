@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from breaksec.checks.commerce import t06_webhooks, t07_redemptions
+from breaksec.checks.commerce import t06_paid, t06_webhooks, t07_redemptions
 from breaksec.checks.commerce._code import without_comments
 from breaksec.models import Repo
 from breaksec.semgrep_runner import run_semgrep
@@ -114,3 +114,106 @@ def test_a_long_comment_does_not_hide_a_quantity():
     )
     result = run_semgrep(Repo(Path(), {"app/api/buy/route.ts": code % ("a" * 150_000)}))
     assert ("breaksec.t05.unchecked-quantity", 3) in {(f.rule_id, f.line) for f in result.findings}
+
+
+def lines(check, files):
+    return [(f.path, f.line) for f in check.check(Repo(Path(), files))]
+
+
+PAGE = "app/success/page.tsx"
+GRANTS = (
+    'import { grant } from "@/lib/billing";\n'
+    "export default async function Page() {\n  await grant((await getUser()).id);\n}\n"
+)
+GRANT = (
+    "export async function grant(id) {\n"
+    '  await supabase.from("profiles").update({ is_pro: true }).eq("id", id);\n}\n'
+)
+
+
+def test_paid_in_a_helper_counts_only_if_a_visitor_can_reach_it():
+    assert lines(t06_paid, {PAGE: GRANTS, "lib/billing.ts": GRANT}) == [("lib/billing.ts", 2)]
+    assert lines(t06_paid, {"lib/billing.ts": GRANT}) == []
+
+
+def test_the_proof_may_be_in_a_helper():
+    page = (
+        'import { paid } from "@/lib/pay";\n'
+        "export default async function Page({ searchParams }) {\n"
+        "  if (!(await paid(searchParams.id))) return null;\n"
+        '  await prisma.order.update({ where: { id: 1 }, data: { status: "paid" } });\n}\n'
+    )
+    pay = (
+        "export async function paid(id) {\n"
+        "  const s = await stripe.checkout.sessions.retrieve(id);\n"
+        '  return s.payment_status === "paid";\n}\n'
+    )
+    assert lines(t06_paid, {PAGE: page, "lib/pay.ts": pay}) == []
+    hollow = "export async function paid(id) {\n  return !!id;\n}\n"
+    assert lines(t06_paid, {PAGE: page, "lib/pay.ts": hollow}) == [(PAGE, 4)]
+
+
+def test_a_confirmed_booking_is_about_money_only_if_the_app_takes_money():
+    code = (
+        "export async function POST() {\n"
+        '  await supabase.from("reservations").update({ status: "confirmed" });\n}\n'
+    )
+    path = "app/api/book/route.ts"
+    assert lines(t06_paid, {path: code}) == []
+    assert lines(t06_paid, {path: code, "lib/pay.ts": 'import S from "stripe";'}) == [(path, 2)]
+
+
+@pytest.mark.parametrize(
+    ("file", "schema", "found"),
+    [
+        ("s.prisma", "model PromoRedemption {\n  id String @id\n  user String\n}\n", 1),
+        ("s.prisma", "model User {\n  email String @unique\n  x PromoRedemption[]\n}\n", 1),
+        ("s.prisma", "model PromoRedemption {\n  id Int @id\n  @@unique([a, b])\n}\n", 0),
+        (
+            "s.sql",
+            "create table promos (code text unique);\ncreate table promo_redemptions (x int);",
+            1,
+        ),
+        (
+            "s.sql",
+            "create table promo_redemptions (id int generated always as identity primary key);",
+            1,
+        ),
+        ("s.sql", "create table promo_redemptions (user_id uuid primary key);", 0),
+        (
+            "s.sql",
+            "create table promo_redemptions (id int);\n"
+            "alter table only public.promo_redemptions add unique (a);",
+            0,
+        ),
+        ("s.sql", "create unique index i on public.promo_redemptions (a, b);", 0),
+    ],
+)
+def test_a_unique_rule_counts_only_for_its_own_table(file, schema, found):
+    code = "await prisma.promoRedemption.create({ data })"
+    assert len(t07_redemptions.check(Repo(Path(), {"a.ts": code, file: schema}))) == found
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        '.from("orders").update(',
+        "a.b.update({data:",
+        "db.update(a).set({",
+        'rpc("a",',
+        "const x = ",
+        "{",
+        "(",
+        "a(",
+        "isPaid(",
+        "export function f(){a()}\n",
+        'export async function POST(){a.from("orders").update({paid:true})}\n',
+    ],
+)
+def test_many_database_calls_are_fast(unit):
+    text = "export const x = 'stripe-signature';\n" + unit * (200_000 // len(unit))
+    repo = Repo(Path(), {ROUTE: text, "app/x/route.ts": text[40:], "a.sql": text})
+    start = time.monotonic()
+    for check in (t06_paid, t06_webhooks, t07_redemptions):
+        check.check(repo)
+    assert time.monotonic() - start < 5

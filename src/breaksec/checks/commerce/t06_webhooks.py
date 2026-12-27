@@ -11,12 +11,17 @@ have to look for the signature check in another file.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from functools import lru_cache
+from itertools import islice
 
 from breaksec.checks.commerce._code import (
+    Function,
     code_files_by_name,
+    functions,
     imported_names,
     line_of,
+    proves_payment,
     without_comments,
 )
 from breaksec.models import Finding, Label, Repo
@@ -32,12 +37,12 @@ _HANDLER = re.compile(
     re.MULTILINE | re.VERBOSE,
 )
 # What only a payment webhook mentions: Stripe's events and signature header, and events of
-# Lemon Squeezy, Razorpay, Paddle and Polar. t06-paid-without-proof.yaml has the same list:
-# it stays quiet there, so that one mistake gives one finding.
+# Lemon Squeezy, Razorpay, Paddle, PayPal and Polar.
 _PAYMENT_EVENT = re.compile(
     r"""["'`](?:(?:checkout\.session|payment_intent|invoice|charge|customer\.subscription)\.\w
       | stripe-signature | order_created | payment\.captured | transaction\.completed
-      | order\.paid)""",
+      | order\.paid | (?:PAYMENT\.(?:CAPTURE|SALE)|CHECKOUT\.ORDER|BILLING\.SUBSCRIPTION)\.
+      | subscription_(?:created|payment_success))""",
     re.VERBOSE | re.IGNORECASE,
 )
 _ABOUT_MONEY = re.compile(
@@ -46,6 +51,7 @@ _ABOUT_MONEY = re.compile(
 _CHECKS_SENDER = re.compile(
     r"""\bconstructEvent(?:Async)?\s{0,9}\(
       | \b(?:timingSafeEqual|createHmac)\s{0,9}\(
+      | verify-webhook-signature | \bverification_status\b   # asks PayPal
       | (?<!jwt)\.verify\s{0,9}\(     # Svix: new Webhook(secret).verify(...)
       | \bevents\.retrieve\s{0,9}\(   # asks Stripe for the event itself
       | \bwebhooks\.unmarshal\s{0,9}\(  # Paddle
@@ -61,6 +67,25 @@ _READS = re.compile(_READS_BODY)
 # constructEvent gives back the event, so nothing else should make one from the message.
 _UNCHECKED_EVENT = re.compile(rf"\bevent\s{{0,9}}(?::[\w. ]{{1,50}})?=\s{{0,9}}{_READS_BODY}")
 
+# Looks like a check, but proves nothing: a value compared with itself, a comparison whose
+# answer is thrown away, or a check whose error is caught and ignored.
+_SAME_TWICE = re.compile(
+    r"""\btimingSafeEqual\(\s{0,9}([^,\n]{1,80}),\s{0,9}\1\s{0,9}\)
+      | (?<![\w.$])([A-Za-z_$][\w$.]{0,60})\s{0,9}[!=]==?\s{0,9}\2(?![\w.$(\[])""",
+    re.VERBOSE,
+)
+_ANSWER_THROWN_AWAY = re.compile(r"^[ \t]*(?:await\s{1,9})?(?:crypto\.)?timingSafeEqual\(", re.M)
+_ERROR_IGNORED = re.compile(
+    r"\bconstructEvent(?:Async)?\([^{}]{0,400}\}\s{0,99}catch\s{0,9}(?:\([^()]{0,60}\))?\s{0,9}"
+    r"\{(?![^{}]{0,300}\b(?:return|throw|status)\b)[^{}]{0,300}\}"
+)
+# if (signature) { check it } : a message without a signature is not checked at all.
+_ONLY_IF_SIGNED = re.compile(
+    r"\bif\s{0,9}\(\s{0,9}(?:sig|signature|secret|webhookSecret|process\.env\.\w{0,40}SECRET)"
+    r"(?:\s{0,9}&&\s{0,9}[\w.]{1,60}){0,2}\s{0,9}\)\s{0,9}\{[^{}]{0,300}"
+    r"(?:constructEvent|timingSafeEqual)[^{}]{0,300}(?:\{[^{}]{0,200}\}[^{}]{0,200})?\}(?!\s{0,9}else)"
+)
+
 _FORGED = "anyone can send a message here that says an order is paid, and get it for free."
 _HOW = (
     "Check Stripe's signature before you use anything in the message: "
@@ -71,9 +96,40 @@ _HOW = (
 )
 
 
+# The answer of a check, saved under a name: const ok = verifySignature(...)
+_SAVED_ANSWER = re.compile(
+    r"\b(?:const|let)\s{1,9}(\w{1,60})\s{0,9}=\s{0,9}(?:await\s{1,9})?(?:crypto\.)?"
+    r"(?:timingSafeEqual|(?:verify|validate|isValid)\w{0,40}(?:Signature|Webhook|Hmac))\("
+)
+_DIGEST = re.compile(r"\b(?:const|let)\s{1,9}(\w{1,60})\s{0,9}=[^;\n]{0,200}\bcreateHmac\(")
+
+
+def _is_hollow(code: str) -> bool:
+    """Is there something that looks like a check, but lets every message through?"""
+    if _SAME_TWICE.search(code) or _ANSWER_THROWN_AWAY.search(code):
+        return True
+    for match in list(_SAVED_ANSWER.finditer(code))[:20]:
+        name = match[1]  # it has to decide something: if (!ok), ok ? a : b, return ok
+        before = rf"(?:!|\bif\s{{0,9}}\(|&&|\|\||\breturn\s)\s{{0,9}}{name}\b"
+        decides = rf"{before}|\b{name}\s{{0,9}}(?:\?|[!=]=|&&|\|\|)"
+        if not re.search(decides, code):
+            return True
+    for match in list(_DIGEST.finditer(code))[:20]:
+        name = match[1]  # our own signature has to be compared with theirs
+        compared = (
+            rf"[!=]==?\s{{0,9}}{name}\b|\b{name}\b\s{{0,9}}[!=]="
+            rf"|(?:Equal|compare|from)\([^;\n]{{0,100}}\b{name}\b|\breturn\s{{1,9}}{name}\b"
+        )
+        if not re.search(compared, code):
+            return True
+    return False
+
+
 def check(repo: Repo) -> list[Finding]:
     findings = []
     by_name = code_files_by_name(repo)
+    # A cap, so that a hostile file with thousands of functions stays fast.
+    proven = {f.path for f in islice(_webhook_functions(repo), 200) if proves_payment(repo, f)}
     for path, text in repo.files.items():
         if not _ROUTE.search(path):
             continue
@@ -83,9 +139,20 @@ def check(repo: Repo) -> list[Finding]:
             helpers = [
                 repo.files[p] for name in imported_names(code) for p in by_name.get(name, [])
             ]
-            finding = _judge(helpers, path, code, line_of(code, handler.start()))
+            line = line_of(code, handler.start())
+            finding = _judge(helpers, path, code, line, path in proven)
             findings += [finding] if finding else []
     return findings
+
+
+@lru_cache(maxsize=1_000)  # asked once for every function of a file
+def is_webhook_file(path: str, code: str) -> bool:
+    """Is this the webhook's own file? Then this check judges it, not t06_paid.py."""
+    return bool(_ROUTE.search(path) and _is_payment_webhook(path, code))
+
+
+def _webhook_functions(repo: Repo) -> Iterator[Function]:
+    return (f for f in functions(repo) if is_webhook_file(f.path, f.source.code))
 
 
 def _is_payment_webhook(path: str, code: str) -> bool:
@@ -99,22 +166,28 @@ def _checks_sender(text: str) -> bool:
     return bool(_CHECKS_SENDER.search(without_comments(text)))
 
 
-def _judge(helpers: list[str], path: str, code: str, line: int) -> Finding | None:
+def _judge(
+    helpers: list[str], path: str, code: str, line: int, asks_provider: bool
+) -> Finding | None:
     reads_body = _READS.search(code)
-    if _CHECKS_SENDER.search(code):
-        if "constructEvent" not in code or not _UNCHECKED_EVENT.search(code):
+    hollow = _is_hollow(code)
+    if _CHECKS_SENDER.search(code) and not hollow:
+        unchecked = "constructEvent" in code and _UNCHECKED_EVENT.search(code)
+        if not (unchecked or _ERROR_IGNORED.search(code) or _ONLY_IF_SIGNED.search(code)):
             return None
         return _finding(
             "webhook-check-skippable",
             Label.MANUAL_CHECK,
             path,
             line,
-            "This webhook checks the signature, but it can also take the event straight from "
-            f"the message. If that can happen on your real site, {_FORGED}",
+            "This webhook checks the signature, but it can also carry on when the check fails "
+            f"or is left out. If that can happen on your real site, {_FORGED}",
             "Remove the way around the check, also for a missing secret: then answer with an "
             "error. To test on your own PC, `stripe listen` gives you a secret.",
         )
     helper_checks = any(map(_checks_sender, helpers))
+    if asks_provider and not hollow:
+        return None  # it asks the provider what really happened, and looks at the answer
     if reads_body and not helper_checks:
         message = f"This payment webhook doesn't check who sent the message, so {_FORGED}"
         return _finding("webhook-not-verified", Label.DETECT_ONLY, path, line, message, _HOW)
