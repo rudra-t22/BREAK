@@ -18,21 +18,44 @@ rules:
         positive(). If you sell by weight or length, don't ask for a whole number, and set the
         smallest amount you sell with .min(). A highest amount (.max) is a good idea too.
     patterns:
-      - pattern: "$KEY: $VALUE"
-      - metavariable-regex: { metavariable: $KEY, regex: '(?i)^(?!max|total|available|remaining)\w*(quantity|qty|seats)$' }
-      - metavariable-regex: { metavariable: $VALUE, regex: (?s)^(z|yup|Yup|Joi)\s*\.(coerce\s*\.)?(number|int)\( }
+      - pattern-either:
+          # Names that always mean "how many does the customer want".
+          - patterns:
+              - &field
+                pattern-either: # a field, or a schema that fields use by name
+                  - pattern: "$KEY: $VALUE"
+                  - pattern: const $KEY = $VALUE
+              - metavariable-regex:
+                  metavariable: $KEY
+                  regex: '(?i)^(?!max|min|total|available|remaining|stock)\w*(quantity|qty|seats|tickets|guests|nights|attendees|(ticket|seat|guest|night|unit|item)_?count)$'
+          # "days" or "units" can mean many things. Report them only if the schema has a
+          # highest value: its writer thought about the range and forgot the lower end.
+          - patterns:
+              - *field
+              - metavariable-regex:
+                  metavariable: $KEY
+                  regex: '(?i)^(extra|rental|booking|stay|num_?|numberOf)?_?(days|hours|weeks|units|people|persons|adults|children|copies)$'
+              - metavariable-regex:
+                  metavariable: $VALUE
+                  regex: (?s).*\.\s*(max|maxValue|lte?)\(
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: (?s)^((z|yup|Yup|Joi)\s*\.(coerce\s*\.)?(number|int|int32)\(|v\s*\.(number\(|pipe\(\s*v\s*\.number\())
       # It has a lower limit, or a function that may check it.
-      - pattern-not:
+      - pattern-not-inside:
           patterns:
-            - pattern: "$KEY: $VALUE"
+            - pattern-either:
+                - pattern: "$KEY: $VALUE"
+                - pattern: const $KEY = $VALUE
             - metavariable-regex:
                 metavariable: $VALUE
-                regex: (?s).*\.\s*(min|positive|nonnegative|gte?|moreThan|greater|refine|superRefine|transform|pipe|test)\(
-      # The shop's own stock, not what a customer orders. A correction may be negative.
+                regex: (?s).*\.\s*(min|minValue|gtValue|positive|nonnegative|gte?|moreThan|greater|refine|superRefine|check|custom|transform|pipe\(\s*z|test)\(
+      # The shop's own stock, not what a customer orders (a correction may be negative), or a
+      # search filter or an answer from a server, which nobody pays for.
       - pattern-not-inside:
           patterns:
             - pattern: $SCHEMA = $OBJECT
-            - metavariable-regex: { metavariable: $SCHEMA, regex: (?i)\w*(product|stock|inventory|warehouse|adjust) }
+            - metavariable-regex: { metavariable: $SCHEMA, regex: (?i)\w*(product|stock|inventory|warehouse|adjust|search|filter|query|response|stats) }
       - pattern-not-inside: # `if (quantity < 1)` later in the file is a limit too
           patterns:
             - pattern-either:
