@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14" # the only version we test
-dependencies = ["semgrep==1.190.0", "rich==15.0.0"] # the same as requirements.in
+dependencies = ["semgrep==1.189.0", "rich==15.0.0"] # the same as requirements.in
 
 [project.scripts]
 breaksec = "breaksec.cli:main"
