@@ -265,6 +265,7 @@ rules:
         if (!Number.isInteger(quantity) || quantity < 1) return an error. With zod:
         z.number().int().positive(). With yup or Joi: number().integer().positive(). A limit in the form (min="1") doesn't help, because
         anyone can send a request without your form.
+        You can ignore this if the database itself refuses it: check (quantity > 0).
     options:
       taint_assume_safe_functions: true
       taint_assume_safe_indexes: true
