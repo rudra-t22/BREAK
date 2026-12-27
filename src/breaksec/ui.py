@@ -11,7 +11,7 @@ makes control characters visible, and Rich's own [bold]-style markup is switched
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 
 from rich.console import Console
@@ -23,28 +23,18 @@ from breaksec import report
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.safety import printable, printable_name
 
-LOGO = "█▄▄ █▀█ █▀▀ ▄▀█ █▄▀\n█▄█ █▀▄ ██▄ █▀█ █ █"
-# Label: symbol, words, colour
+# Only ASCII, so that every terminal can show it.
+LOGO = """\
+##      ######  ######    ####  ##  ##
+######  ##  ##  ##      ##  ##  ####
+##  ##  ####    ####    ######  ##  ##
+######  ##  ##  ######  ##  ##  ##  ##"""
+MAX_PLACES = 5  # per problem in the short list
+# Label: symbol, words, colour. What BREAK is sure of comes before what it asks you to check.
 LOOK = {
-    Label.AUTO_FIX: ("●", "FIXABLE", "green"),
     Label.DETECT_ONLY: ("●", "FIX BY HAND", "red"),
+    Label.AUTO_FIX: ("●", "FIXABLE", "green"),
     Label.MANUAL_CHECK: ("▲", "PLEASE CHECK", "yellow"),
-}
-TITLES = {
-    "t01": "Admin page or action without a check",
-    "t02": "Data opened by an id from the request",
-    "t03": "Secret key where others can see it",
-    "t04": "Price decided by the customer",
-    "t05": "Quantity can be negative",
-    "t06": "Payment that can be faked",
-    "t07": "Code that can be used twice",
-    "t08": "User can make themselves an admin",
-    "t09": "Guessable login code",
-    "t10": "Prompt injection",
-    "t11": "Unsafe HTML (XSS)",
-    "t12": "Unsafe file upload",
-    "t13": "Secret file and Git",
-    "t14": "Database open to everyone",
 }
 
 
@@ -60,19 +50,21 @@ class Screen:
     def busy(self, text: str) -> AbstractContextManager[object]:
         return self.console.status(text) if self.fancy else nullcontext()
 
-    def result(self, result: ScanResult, name: str, files: int, seconds: float) -> None:
+    def result(
+        self, result: ScanResult, name: str, files: int, seconds: float, details: bool = False
+    ) -> None:
         if not self.fancy:
-            print(report.as_text(result))
+            print(report.as_text(result, details))
             return
         self._header(f"scanned {printable_name(name)} · {files} files · {seconds:.1f}s")
-        for group in _groups(result.findings):
-            self._group(group)
+        if details:
+            for group in _groups(result.findings, lambda f: (f.rule_id, f.message)):
+                self._group(group)
+        else:
+            for group in _groups(result.findings, lambda f: (report.title(f), f.label)):
+                self._short_group(group)
         self.footer(result)
-        fixable = sum(f.label is Label.AUTO_FIX for f in result.findings)
-        if fixable:
-            self.console.print(
-                _safe(f"Next: run fix instead of scan to see up to {fixable} fixes.", "bold")
-            )
+        self._next_steps(result, details)
 
     def finding(self, finding: Finding) -> None:
         if self.fancy:
@@ -119,31 +111,53 @@ class Screen:
         self.console.print(_safe(report.DISCLAIMER, "dim"))
 
     def _header(self, text: str) -> None:
-        can_draw = "utf" in self.console.encoding.lower()
         self.console.print()
-        self.console.print(Text(LOGO if can_draw else "BREAK", style="bold magenta"))
+        self.console.print(Text(LOGO, style="bold magenta"))
+        self.console.print()
         self.console.print(_safe(text, "dim"))
         self.console.print()
 
     def _group(self, findings: list[Finding]) -> None:
         first = findings[0]
-        symbol, words, colour = LOOK[first.label]
-        title = TITLES.get(first.rule_id.split(".")[1], first.rule_id)
-        self.console.print(
-            Text.assemble((f"{symbol} {words}  ", f"bold {colour}"), (title, "bold"))
-        )
-        for f in findings:
-            place = _safe(f"{printable_name(f.path)}:{f.line}", "cyan")
-            self.console.print(Padding(place, (0, 0, 0, 2)))
+        self._heading(first)
+        self._places(findings)
         self.console.print(Padding(_safe(first.message), (0, 0, 0, 2)))
         self.console.print(Padding(_safe(f"→ {first.guidance}", "dim"), (0, 0, 1, 2)))
 
+    def _short_group(self, findings: list[Finding]) -> None:
+        self._heading(findings[0])
+        self._places(findings[:MAX_PLACES])
+        hidden = len(findings) - MAX_PLACES
+        if hidden > 0:
+            self.console.print(Padding(_safe(f"and {hidden} more", "dim"), (0, 0, 0, 2)))
+        self.console.print()
 
-def _groups(findings: Iterable[Finding]) -> list[list[Finding]]:
-    """Put findings with the same text together, so that the advice is shown once."""
+    def _heading(self, finding: Finding) -> None:
+        symbol, words, colour = LOOK[finding.label]
+        label = (f"{symbol} {words}".ljust(16), f"bold {colour}")
+        self.console.print(Text.assemble(label, (report.title(finding), "bold")))
+
+    def _places(self, findings: list[Finding]) -> None:
+        for f in findings:
+            place = _safe(f"{printable_name(f.path)}:{f.line}", "cyan")
+            self.console.print(Padding(place, (0, 0, 0, 2)))
+
+    def _next_steps(self, result: ScanResult, details: bool) -> None:
+        if result.findings and not details:
+            self.console.print(_safe("What it means and how to fix it:  add --details", "bold"))
+        fixable = sum(f.label is Label.AUTO_FIX for f in result.findings)
+        if fixable:
+            text = f"Let BREAK offer up to {fixable} fixes:       use fix instead of scan"
+            self.console.print(_safe(text, "bold"))
+
+
+def _groups(
+    findings: Iterable[Finding], same: Callable[[Finding], tuple[str, str]]
+) -> list[list[Finding]]:
+    """Put findings of the same kind together, the certain ones first."""
     groups: dict[tuple[str, str], list[Finding]] = {}
     for f in findings:
-        groups.setdefault((f.rule_id, f.message), []).append(f)
+        groups.setdefault(same(f), []).append(f)
     order = list(LOOK)
     return sorted(groups.values(), key=lambda g: order.index(g[0].label))
 

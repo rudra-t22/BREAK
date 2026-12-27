@@ -52,8 +52,11 @@ Run these in the `zero-slop` folder. The first line is needed once per PowerShel
 ```powershell
 $env:PYTHONPATH = "src"
 
-# Report problems. Changes nothing.
+# List the problems. Changes nothing.
 .venv\Scripts\python -P -m breaksec scan C:\path\to\your\app
+
+# The same, and explain what each problem means and how to fix it.
+.venv\Scripts\python -P -m breaksec scan C:\path\to\your\app --details
 
 # Show each fix and ask before writing it.
 .venv\Scripts\python -P -m breaksec fix C:\path\to\your\app
