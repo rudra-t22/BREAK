@@ -1,10 +1,14 @@
 """Each upload gets the rule that names what is missing, as the comments in the case say."""
 
 import re
+import time
 from pathlib import Path
 
+import pytest
+
+from breaksec.checks.input.t12_uploads import check
+from breaksec.models import Repo
 from breaksec.safety import load_repo
-from breaksec.semgrep_runner import run_semgrep
 
 CASE = Path(__file__).parent / "t12-uploads" / "vulnerable"
 RULES = {
@@ -25,5 +29,39 @@ def test_each_upload_names_what_is_missing():
         for number, line in enumerate(text.splitlines(), 1):
             if comment := re.search(f"// ({'|'.join(RULES)})", line):
                 expected[path, number] = "breaksec.t12." + RULES[comment[1]]
-    found = {(f.path, f.line): f.rule_id for f in run_semgrep(repo).findings}
+    found = {(f.path, f.line): f.rule_id for f in check(repo)}
     assert found == expected
+
+
+HOSTILE = [
+    *("/*", "'", "`", "\\", "a", "(", "{", "[", "if (", "if (a) {", "return ", "await ", ".x\n"),
+    *("const a = ", "const {", "const a = b\n", "x = ", "for (const a of ", "a.map((b) => "),
+    *("a.upload(b, file);\n", "put(a, file);\n", "writeFile(a, file);\n", "a.pipe(b);\n"),
+    *("check(file);\n", "if (file.size > 1) return;\n", "file: File, ", "form.get(", "z.a("),
+    *(
+        ".filter((a) => ",
+        "multer(",
+        "formidable(",
+        "new Upload({",
+        ".from('",
+        "createPresignedPost(",
+    ),
+    *(
+        "function f(file: File) { put(a, file); f(file) }\n",
+        "insert into storage.buckets (a) values ('",
+    ),
+    *("update storage.buckets set ", "          ", "a.parse(", "(await a.formData()).get(", "!"),
+]
+
+
+@pytest.mark.parametrize("unit", HOSTILE)
+def test_hostile_files_are_fast(unit):
+    text = (
+        "'use client';\nimport multer from 'multer';\nexport async function POST(request) {\n"
+        "const file = (await request.formData()).get('f') as File;\nput('a', file);\n"
+    )
+    text += unit * (200_000 // len(unit))
+    repo = Repo(Path(), {"app/api/route.ts": text, "a.sql": text})
+    start = time.monotonic()
+    check(repo)
+    assert time.monotonic() - start < 3
