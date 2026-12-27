@@ -1,0 +1,3 @@
+pages/api/bookings.ts:19 t05
+pages/api/bookings/[id]/extras.ts:16 t05
+pages/api/rentals.ts:18 t05
