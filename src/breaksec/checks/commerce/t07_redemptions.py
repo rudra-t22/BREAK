@@ -1,93 +1,346 @@
-"""Threat 7: a redemption saved as a new row, with nothing that stops a second one.
+"""Threat 7: a coupon, gift card or reward that can be used more than once.
 
-`supabase.from("coupon_redemptions").insert({ user_id, coupon_id })` is safe if the database
-refuses a second row, so this check looks for a unique rule in the SQL and Prisma files. That
-is why it is not a Semgrep rule. A Drizzle schema counts too.
-BREAK can't see the real database, so it only gives a hint.
+The code reads a code or a flag, sees that it is unused, and then writes. Two requests at the
+same moment both pass the check. Only the database can stop that: a unique rule, a condition
+inside the update, or a lock. So each write is judged by what stops a second one.
+
+It is found in three forms:
+  1. an update that marks something as used, without requiring that it was unused,
+  2. a new "redemption" row, in a table with no unique rule,
+  3. a reward for a code, with no record of the use at all.
+
+This is a check in Python and not a Semgrep rule, because the unique rule is in the SQL,
+Prisma or Drizzle files. BREAK can't see the real database, so it only gives a hint.
 """
 
 from __future__ import annotations
 
 import re
 
-from breaksec.checks.commerce._code import line_of, without_comments
+from breaksec.checks.commerce._code import (
+    Function,
+    Write,
+    functions,
+    line_of,
+    plain,
+    proves_payment,
+    without_comments,
+    writes,
+)
 from breaksec.models import Finding, Label, Repo
-from breaksec.safety import CODE_SUFFIXES
 
-_NAME = (
-    r"\w{0,40}(?:redemption|(?:coupon|promo|voucher)_?(?:use|usage|claim)"
-    r"|(?:referral|reward|bonus|gift|offer)_?claim)\w{0,20}"
+# Tables that hold the codes themselves.
+_CODES = re.compile(
+    r"coupon|voucher|promo|gift(?:card|code)|referral|invit|discountcode|redeem|reward|trialcode"
 )
-_INSERT = re.compile(
-    rf"""\b\w{{1,50}}\s{{0,99}}\.from\(\s{{0,99}}["'`]({_NAME})["'`]\s{{0,99}}\)\s{{0,99}}\.insert\(
-      | \b\w{{1,50}}\.({_NAME})\.create\(
-      | \b\w{{1,50}}\.insert\(\s{{0,99}}({_NAME})\s{{0,99}}\)""",
-    re.IGNORECASE | re.VERBOSE,
+# Tables that hold one row per use. Names are in plain(): no "_" and no final "s".
+_USES = re.compile(
+    r"redemption"
+    r"|(?:coupon|promo|promocode|voucher|code|giftcard|gift|invite)(?:use|usage|claim)$"
+    r"|(?:referral|reward|bonus|gift|offer|trial|daily|welcome|dailyreward|dailybonus|freebie)claim"
+    r"|^(?:used|claimed|redeemed)(?:coupon|promo|promocode|code|reward|voucher|gift|offer)"
+    r"|^user(?:coupon|promocode|voucher|redeemedcode)$|^(?:referral|dailycheckin|checkin|dailyreward)$"
 )
-# The code expects the database to refuse a second row: these are the errors for that.
-_EXPECTS_REFUSAL = re.compile(r"23505|P2002|\bduplicate key\b")
-_TRANSACTION = re.compile(r"\btransaction\(")
-_UNIQUE = re.compile(
-    r"\bunique(?:Index)?\b|\bprimary\s+key\s*\([^(),]*,|@@?unique\b|@@id\b"
-    r"|\bprimaryKey\(\s{0,99}\{\s{0,99}columns",
+# Columns that record a use of a code. Only counted on a table of codes.
+_USED = re.compile(
+    r"(?:is|has|times)?(?:used|redeemed|claimed)(?:at|by|byid|byuserid|count|times)?"
+    r"|(?:current|total|num)?uses|(?:use|usage|redemption)s?count|redemptions|timesused"
+    r"|(?:current)?balance|remaining\w{0,20}|uses(?:left|remaining)"
+)
+# Columns whose name alone says "this person has had it", on any table.
+_HAD_IT = re.compile(
+    r"(?:has)?(?:claimed|redeemed|received|used)\w{0,20}(?:bonus|reward|coupon|promo|gift|offer|trial)\w{0,20}"
+    r"|\w{0,20}(?:bonus|reward|coupon|promo|gift|offer|trial|spin)\w{0,10}(?:claimed|redeemed|used|received)(?:at)?"
+    r"|last(?:daily)?(?:claim|reward|bonus|spin|checkin)\w{0,10}"
+)
+# A filter on the shop's owner or on the expiry date: housekeeping, not a redemption.
+_NOT_A_REDEMPTION = re.compile(r"owner|created_?by|merchant|seller|shop_?id|expir", re.IGNORECASE)
+_OFF = {"false", "null", "undefined", "0"}
+# What a reward adds, and functions that add it.
+_BALANCE = re.compile(
+    r"(?:ai|api|bonus|reward)?(?:credit|token|coin|point|balance|creditbalance|walletbalance)s?"
+)
+_REWARD_COLUMN = re.compile(
+    r"trialend\w{0,10}|plan|tier|(?:is)?(?:pro|premium)(?:until)?|(?:pro|premium)(?:until|expiresat)"
+)
+_REWARD_RPC = re.compile(
+    r"(?:add|increment|grant|award|give|top_?up)\w{0,20}(?:credit|token|coin|point|balance|bonus|reward)"
+)
+_LEDGER = re.compile(
+    r"(?:credit|point|coin|token|wallet)(?:transaction|ledger|grant|entry|history)"
+)
+# The function is about codes or one-off rewards: its name, a code it reads, a table it reads.
+_ABOUT = re.compile(
+    r"redeem|coupon|voucher|promo|gift_?(?:card|code)|referral|referrer|invite|welcome|signup[-_]?bonus|daily|(?:free|start)[-_]?trial|claim",
     re.IGNORECASE,
 )
-_DRIZZLE_TABLE = re.compile(r"\b(?:pg|mysql|sqlite)Table\(")
+# The database can't be raced: a lock, the strictest transaction, or a "set if not there".
+_LOCKED = re.compile(
+    r"""(?i:for\s{1,9}update\b)|isolationLevel[^\n]{0,60}(?i:serializable)|pg_advisory
+      | \bnx\s{0,9}:\s{0,9}true | ["']NX["'] | \.setnx\( | \bacquireLock\( | \bredlock\b""",
+    re.VERBOSE,
+)
+# The code expects the database to refuse a second row: these are the errors for that.
+_EXPECTS_REFUSAL = re.compile(r"23505|P2002|\bduplicate key\b|UniqueConstraint|onConflict")
+_READS = re.compile(r"\.select\(|\.find(?:Unique|First|Many)\w{0,10}\(|\.count\(|\bSELECT\b")
+_STAFF_ONLY = re.compile(
+    r"(?<![\w$])(?:require|assert|ensure|check|verify|is)\w{0,20}(?:Admin|Staff)\b|\.role\s{0,9}!==?"
+)
+
+_SQL_TABLE = re.compile(
+    r"\b(?:create\s{1,9}table(?:\s{1,9}if\s{1,9}not\s{1,9}exists)?|alter\s{1,9}table(?:\s{1,9}only)?(?:\s{1,9}if\s{1,9}exists)?)"
+    r"\s{1,9}(?:\"?public\"?\.)?\"?(\w{1,80})",
+    re.IGNORECASE,
+)
+_SQL_INDEX = re.compile(
+    r"\bunique\s{1,9}index\b[^;]{0,200}?\bon\s{1,9}(?:only\s{1,9})?(?:\"?public\"?\.)?\"?(\w{1,80})",
+    re.IGNORECASE,
+)
+# A unique rule, or a primary key that is not just the row's own id.
+_SQL_UNIQUE = re.compile(r"\bunique\b|\bprimary\s{1,9}key\s{0,9}\([^(),]{0,80},", re.IGNORECASE)
+_SQL_PRIMARY = re.compile(r"\bprimary\s{1,9}key\b(?!\s{0,9}\()", re.IGNORECASE)
+_PRISMA_MODEL = re.compile(r"^\s{0,9}model\s{1,9}(\w{1,80})\s{0,9}\{([^}]{0,5000})\}", re.M)
+_PRISMA_UNIQUE = re.compile(
+    r"@@unique\b|@@id\b|^\s{0,20}(?!id\b)\w{1,60}\s[^\n]{0,200}@(?:unique|id)\b", re.M
+)
+_DRIZZLE_TABLE = re.compile(
+    r"(?:const\s{1,9}(\w{1,80})\s{0,9}=\s{0,9})?\b(?:pg|mysql|sqlite)Table\(\s{0,99}[\"'`](\w{1,80})"
+)
+_DRIZZLE_UNIQUE = re.compile(r"\bunique(?:Index)?\s{0,9}\(|\bprimaryKey\(\s{0,99}\{\s{0,99}columns")
 
 
 def check(repo: Repo) -> list[Finding]:
-    found = []
-    for path, text in repo.files.items():
-        if not path.lower().endswith(tuple(CODE_SUFFIXES)):
+    tables = _tables(repo)
+    findings: dict[tuple[str, int], Finding] = {}
+    for function in functions(repo):
+        if re.search(r"(?:^|/)admin/", function.path) or _LOCKED.search(function.text):
             continue
-        code = without_comments(text)
-        if _EXPECTS_REFUSAL.search(code) or _TRANSACTION.search(code):
+        for write in _unguarded(repo, function, tables):
+            line = function.source.line(write.start)
+            findings[function.path, line] = _finding(function.path, line)
+    findings |= {(f.path, f.line): f for f in _sql_functions(repo)}
+    return list(findings.values())
+
+
+def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[Write]:
+    """The writes in this function that a second request at the same moment can repeat."""
+    text = function.text
+    found = writes(function.source, function.piece.start, function.piece.end)
+    bad: list[Write] = []
+    guarded = False  # this function records the use in a way that works only once
+    for write in found:
+        columns = {column.lower().replace("_", ""): value for column, value in write.fields}
+        if write.op == "rpc":
+            guarded = guarded or bool(re.search(r"redeem|claim|use_|consume", write.table))
+        elif write.op == "update" and _requires_old_value(write, columns):
+            guarded = True  # .update({ used: true }).eq("used", false)
+        elif _marks_used(write, columns):
+            if (
+                not guarded
+                and not _in_blind_transaction(function, write)
+                and not _STAFF_ONLY.search(text)
+            ):
+                bad.append(write)
+            else:
+                guarded = True
+        elif write.op == "delete":  # a code that is deleted can only be deleted once
+            guarded = guarded or bool(_CODES.search(write.table)) or write.table.endswith("code")
+        elif write.op in ("insert", "upsert"):
+            # A unique rule works if the database shows it. Without its definition, trust code
+            # that handles the database's refusal.
+            unique = tables.get(write.table, bool(_EXPECTS_REFUSAL.search(text)))
+            if unique:
+                guarded = True
+            elif _USES.search(write.table):
+                bad.append(write)
+    if any(write.op != "update" for write in bad):
+        # One mistake, one finding: the row records the use, so drop the counter next to it.
+        bad = [write for write in bad if not (write.op == "update" and _only_counts(write))]
+    if bad or guarded:
+        return bad
+    return _rewards_without_record(repo, function, found)
+
+
+def _requires_old_value(write: Write, columns: dict[str, str]) -> bool:
+    """Does the filter name a column that the update changes? Then it works only once."""
+    condition = write.condition.lower().replace("_", "")
+    return any(re.search(rf"\b{column}\b", condition) for column in columns)
+
+
+def _only_counts(write: Write) -> bool:
+    return all(re.search(r"(?i)uses|count|redemptions", column) for column, _ in write.fields)
+
+
+def _marks_used(write: Write, columns: dict[str, str]) -> bool:
+    if write.op not in ("update", "upsert"):
+        return False
+    codes = _CODES.search(write.table) and not _USES.search(write.table)
+    if _NOT_A_REDEMPTION.search(write.condition):
+        return False
+    for name, value in columns.items():
+        if _HAD_IT.fullmatch(name) and value not in _OFF:
+            return True
+        if not codes:
             continue
-        found += [
-            (path, line_of(code, m.start()), m[1] or m[2] or m[3]) for m in _INSERT.finditer(code)
-        ]
-    unique = _tables_with_unique_rule(repo) if found else set()
-    return [_finding(path, line) for path, line, table in found if _plain(table) not in unique]
+        if _USED.fullmatch(name) and value not in _OFF:
+            return True
+        if re.fullmatch(r"(?:is)?(?:active|valid|available)", name) and value == "false":
+            return True
+        if name == "status" and re.fullmatch(
+            r"(?i)[\"'`](used|redeemed|claimed|accepted)[\"'`]|\w+\.(USED|REDEEMED|CLAIMED|ACCEPTED)",
+            value,
+        ):
+            return True
+    return False
 
 
-def _plain(name: str) -> str:
-    """Prisma's couponRedemption, CouponRedemption and SQL's coupon_redemptions are one name."""
-    return name.lower().replace("_", "").removesuffix("s")
+def _in_blind_transaction(function: Function, write: Write) -> bool:
+    """Inside a transaction, in a function that never reads this table to check it first."""
+    source = function.source
+    for match in re.finditer(r"\$?transaction\(", function.text):
+        opening = function.piece.start + match.end() - 1
+        if opening < write.start < source.pairs.get(opening, opening):
+            reads = re.compile(rf"(?i)\.{write.table}s?\.find|from\([\"'`]{write.table}")
+            return not reads.search(function.text.replace("_", ""))
+    return False
 
 
-def _tables_with_unique_rule(repo: Repo) -> set[str]:
-    """Every name in a SQL statement or Prisma model that also has a unique rule."""
-    names: set[str] = set()
+def _rewards_without_record(repo: Repo, function: Function, found: list[Write]) -> list[Write]:
+    """A reward for a code, when nothing writes down that it was used."""
+    text = function.text
+    if not found or not (
+        _ABOUT.search(function.piece.name) or _ABOUT.search(function.path) or _looks_up_code(text)
+    ):
+        return []
+    rewards = [w for w in found if _is_reward(w) and not w.condition.count("null")]
+    if not rewards or _STAFF_ONLY.search(text) or proves_payment(repo, function):
+        return []  # nothing given, or bought, or given by the shop owner
+    return rewards[:1]
+
+
+def _looks_up_code(text: str) -> bool:
+    return bool(
+        re.search(
+            r"""from\(\s{0,9}["'`](?:coupon|voucher|promo|gift|invit|referral|trial_code)\w{0,30}["'`]
+              |\.(?:coupon|voucher|promo|giftCard|giftCode|invite|invitation|referralCode|trialCode|promoCode)\w{0,30}\.find
+              |\b(?:referral|promo|coupon|invite|voucher|gift)_?[Cc]ode\b""",
+            text,
+            re.VERBOSE,
+        )
+    )
+
+
+def _is_reward(write: Write) -> bool:
+    if write.op == "rpc":
+        return bool(_REWARD_RPC.search(write.table))
+    if write.op == "insert":
+        return bool(_LEDGER.search(write.table))
+    for column, value in write.fields:
+        name = column.lower().replace("_", "")
+        if _BALANCE.fullmatch(name) and re.search(r"\+|\bincrement\b", value):
+            return True
+        if (
+            _REWARD_COLUMN.fullmatch(name)
+            and value not in _OFF
+            and not re.search(r"(?i)free", value)
+        ):
+            return plain(write.table) in (
+                "user",
+                "profile",
+                "account",
+                "subscription",
+                "team",
+                "workspace",
+            )
+    return False
+
+
+def _tables(repo: Repo) -> dict[str, bool]:
+    """Every table the repo defines -> does it have a unique rule?"""
+    tables: dict[str, bool] = {}
+
+    def add(name: str, unique: bool) -> None:
+        tables[plain(name)] = tables.get(plain(name), False) or unique
+
     for path, text in repo.files.items():
         if path.lower().endswith(".sql"):
-            parts = re.sub(r"--[^\n]*", "", text).split(";")
+            for statement in re.sub(r"--[^\n]*", "", text).split(";"):
+                if match := _SQL_TABLE.search(statement):
+                    add(match[1], _has_unique_rule(statement[match.end() :]))
+                if match := _SQL_INDEX.search(statement):
+                    add(match[1], True)
         elif path.lower().endswith(".prisma"):
-            parts = re.sub(r"//[^\n]*", "", text).split("\nmodel ")
-        elif _DRIZZLE_TABLE.search(text):
-            parts = without_comments(text).split("\nexport ")
-        else:
+            for name, body in _PRISMA_MODEL.findall(re.sub(r"//[^\n]*", "", text)):
+                add(name, bool(_PRISMA_UNIQUE.search(body)))
+        elif "Table(" in text:
+            for part in without_comments(text).split("\nexport "):
+                if match := _DRIZZLE_TABLE.search(part):
+                    unique = bool(_DRIZZLE_UNIQUE.search(part))
+                    for name in (match[1], match[2]):
+                        if name:
+                            add(name, unique)
+    return tables
+
+
+def _has_unique_rule(columns: str) -> bool:
+    """A unique rule, or a primary key on something else than the row's own id."""
+    if _SQL_UNIQUE.search(columns):
+        return True
+    for column in columns.split(","):
+        if _SQL_PRIMARY.search(column):
+            words = re.findall(r"\w{1,60}", column)
+            if words and words[0].lower() != "id":
+                return True
+    return False
+
+
+# Database functions, which apps call with supabase.rpc(...).
+_SQL_BODY = re.compile(r"(\$\w{0,30}\$)((?:(?!\1).){0,5000})\1", re.DOTALL)
+_SQL_UPDATE = re.compile(
+    r"\bupdate\s{1,9}(?:public\.)?(\w{1,80})\s{1,9}set\s([^;]{1,400});", re.IGNORECASE
+)
+
+
+def _sql_functions(repo: Repo) -> list[Finding]:
+    """A function that reads "unused", then marks it used, with no lock and no condition."""
+    found = []
+    for path, text in repo.files.items():
+        if not path.lower().endswith(".sql"):
             continue
-        for part in parts:
-            if _UNIQUE.search(part):
-                names |= {_plain(word) for word in re.findall(r"\w+", part)}
-    return names
+        code = re.sub(r"--[^\n]*", lambda m: " " * len(m[0]), text)
+        for body in _SQL_BODY.finditer(code):
+            if _LOCKED.search(body[2]) or not re.search(r"\bselect\b", body[2], re.I):
+                continue
+            for update in _SQL_UPDATE.finditer(body[2]):
+                table = plain(update[1])
+                sets, _, where = re.sub(r"(?i)\bwhere\b", "where", update[2]).partition("where")
+                columns = [c.lower() for c in re.findall(r"(\w{1,60})\s{0,9}=", sets)]
+                fields = [(c, "true") for c in columns]
+                marks = _marks_used(
+                    Write(table, "update", 0, 0, fields), {c.replace("_", ""): v for c, v in fields}
+                )
+                if marks and not any(c in where.lower() for c in columns):
+                    found.append(_finding(path, line_of(code, body.start(2) + update.start())))
+    return found
 
 
 def _finding(path: str, line: int) -> Finding:
     return Finding(
-        rule_id="breaksec.t07.redemption-not-unique",
+        rule_id="breaksec.t07.redeem-twice",
         path=path,
         line=line,
         message=(
-            "This saves that a coupon or reward was redeemed, and BREAK sees nothing that stops "
-            "a second time. Two requests at the same moment can then both redeem it, even if the "
-            "code looks for an earlier redemption first."
+            "This uses a coupon, code or reward, and BREAK sees nothing that stops a second "
+            "time. Two requests at the same moment can then both redeem it, even if the code "
+            "checks for an earlier use first."
         ),
         guidance=(
-            "Let the database refuse the second one: add a unique rule, such as "
-            "unique (coupon_id, user_id), and give the benefit only if the insert worked. If "
+            "Let the database refuse the second one. Put the condition in the update and give "
+            'the reward only if a row changed: .update({ used: true }).eq("id", id)'
+            '.eq("used", false).select(). Or save each use as a row with a unique rule, such '
+            "as unique (coupon_id, user_id), and give the reward only if the insert worked. If "
             "your database has such a rule already, you can ignore this: BREAK only sees the "
-            "SQL and Prisma files in the repo."
+            "files in the repo."
         ),
         label=Label.MANUAL_CHECK,
         cwe="CWE-837: Improper Enforcement of a Single, Unique Action",
