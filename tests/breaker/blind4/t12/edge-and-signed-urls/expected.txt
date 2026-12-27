@@ -1,0 +1,3 @@
+supabase/functions/upload-voice-note/index.ts:11 t12
+supabase/functions/store-scan/index.ts:11 t12
+app/videos/actions.ts:13 t12

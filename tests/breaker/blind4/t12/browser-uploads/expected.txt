@@ -1,0 +1,3 @@
+components/receipt-upload.tsx:17 t12
+components/dropzone.tsx:10 t12
+hooks/use-cover-upload.ts:6 t12
