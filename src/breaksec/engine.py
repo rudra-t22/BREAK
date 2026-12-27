@@ -52,8 +52,8 @@ def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
 
 def _one_per_mistake(findings: list[Finding]) -> list[Finding]:
     """Drop a finding if a clearer one already covers the same mistake."""
-    # A webhook that anyone can fake also marks orders as paid without proof. The rule for
-    # "paid" can't know that it is looking at a webhook, because Semgrep never sees paths.
+    # In a webhook file that anyone can fake, report that first. What else the file marks as paid
+    # shows up in the next scan.
     # Only for a certain finding: a "please check" must not hide a mistake we are sure of.
     webhooks = {f.path for f in findings if f.rule_id == UNSIGNED_WEBHOOK}
     findings = [f for f in findings if not (f.rule_id == PAID and f.path in webhooks)]
