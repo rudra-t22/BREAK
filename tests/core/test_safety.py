@@ -185,7 +185,7 @@ def test_a_timeout_also_stops_child_processes(tmp_path):
 
 
 def test_git_cannot_be_made_to_download_with_a_chosen_command(tmp_path, repo_dir):
-    """Finding C1 in docs/REVIEW.md: a missing folder object triggers a "download"."""
+    """A missing folder object triggers a "download"."""
     marker = tmp_path / "attacked"
     for name in ("top/a.ts", "hidden/sub/b.ts"):
         (repo_dir / name).parent.mkdir(parents=True)
@@ -222,7 +222,7 @@ def test_git_cannot_be_made_to_download_with_a_chosen_command(tmp_path, repo_dir
 
 
 def test_the_repos_git_config_is_never_read(repo_dir):
-    """Finding H3: include.path could open a file on another computer."""
+    """Git's include.path could open a file on another computer."""
     git(repo_dir, "init")
     (repo_dir / "a.ts").touch()
     git(repo_dir, "add", "a.ts")
@@ -245,7 +245,7 @@ def test_tracked_files_of_a_subfolder(repo_dir):
 
 
 def test_a_planted_python_module_does_not_run(tmp_path, repo_dir):
-    """Finding C2: Python looks for modules in the current folder first."""
+    """Python looks for modules in the current folder first."""
     marker = tmp_path / "attacked"
     (repo_dir / "argparse.py").write_text(f"open({str(marker)!r}, 'w')")
     env = {**os.environ, "PYTHONPATH": str(Path(safety.__file__).parents[1])}
@@ -279,7 +279,7 @@ def test_a_planted_module_does_not_run_in_the_second_process(tmp_path, repo_dir)
 
 
 def test_names_with_control_characters_are_skipped(repo_dir):
-    """Finding H1: a line break in a name could add changes to a patch."""
+    """A line break in a name could add changes to a patch."""
     (repo_dir / "a\x85b.ts").touch()  # Windows allows this one, but not a line break
     repo = load_repo(repo_dir)
     assert repo.files == {}

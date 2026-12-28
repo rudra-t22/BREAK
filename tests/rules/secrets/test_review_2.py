@@ -1,4 +1,4 @@
-"""Attacks from the second review (docs/REVIEW.md) on the checks for threats 3, 13 and 14."""
+"""Attacks from the second security review on the checks for threats 3, 13 and 14."""
 
 import time
 from pathlib import Path
