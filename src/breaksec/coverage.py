@@ -33,10 +33,7 @@ _DATABASE = "{}: BREAK doesn't check who may read and change this database"
 PACKAGES = {
     "firebase": _FIREBASE,
     "firebase-admin": _FIREBASE,
-    "express": _SERVER.format("Express"),
-    "fastify": _SERVER.format("Fastify"),
     "koa": _SERVER.format("Koa"),
-    "hono": _SERVER.format("Hono"),
     "@nestjs/core": _SERVER.format("NestJS"),
     "@remix-run/react": _SERVER.format("Remix"),
     "mongoose": _DATABASE.format("MongoDB"),

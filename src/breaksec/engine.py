@@ -17,7 +17,6 @@ from breaksec.safety import is_test_code
 from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 
 PAID = "breaksec.t06.paid-without-proof"
-UNSIGNED_WEBHOOK = "breaksec.t06.webhook-not-verified"
 OWNER = "breaksec.t02.object-by-request-id"
 KEY_IN_CODE = "breaksec.t03.secret-key-in-code"
 MAX_FINDINGS = 1_000  # more than anyone reads; a hostile file can hold many thousands
@@ -72,11 +71,6 @@ def _without_tests(findings: list[Finding]) -> list[Finding]:
 
 def _one_per_mistake(findings: list[Finding]) -> list[Finding]:
     """Drop a finding if a clearer one already covers the same mistake."""
-    # In a webhook file that anyone can fake, report that first. What else the file marks as paid
-    # shows up in the next scan.
-    # Only for a certain finding: a "please check" must not hide a mistake we are sure of.
-    webhooks = {f.path for f in findings if f.rule_id == UNSIGNED_WEBHOOK}
-    findings = [f for f in findings if not (f.rule_id == PAID and f.path in webhooks)]
     # Marking any order as paid is the bigger problem than whose order it is.
     paid = {(f.path, f.line) for f in findings if f.rule_id == PAID}
     return [f for f in findings if not (f.rule_id == OWNER and (f.path, f.line) in paid)]

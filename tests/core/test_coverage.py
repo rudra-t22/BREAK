@@ -52,14 +52,14 @@ def test_an_empty_or_wrong_folder_is_not_clean(app, capsys):
     assert "Is this the right folder?" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["express", "hono", "mongoose"])
+@pytest.mark.parametrize("name", ["koa", "convex", "mongoose"])
 def test_other_servers_and_databases_are_named(app, name):
     folder = app(a_dot_ts=CODE, package_dot_json=package(**{name: "1"}))
     assert any("ONLY PARTLY CHECKED" in w for w in not_covered(load_repo(folder)))
 
 
 def test_supported_apps_have_no_warning(app):
-    dependencies = package(next="16", react="19", stripe="1", vite="8")
+    dependencies = package(next="16", react="19", stripe="1", vite="8", express="5")
     folder = app(package_dot_json=dependencies, **{f"src__{n}_dot_tsx": CODE for n in range(20)})
     (folder / "helper.py").write_text("print(1)")  # one script is not an app
     assert not_covered(load_repo(folder)) == []

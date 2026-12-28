@@ -221,15 +221,14 @@ def test_a_check_that_never_answers(fixer, app, install_check, monkeypatch, caps
     assert "breaksec.t99.test-rule" in out
 
 
-def test_a_please_check_hides_nothing_certain():
-    def found(rule):
-        return Finding(rule, "app/api/pay/route.ts", 3, "", "", Label.DETECT_ONLY, "", "")
+def test_an_order_marked_as_paid_is_one_problem():
+    def found(rule, line=3):
+        return Finding(rule, "app/api/pay/route.ts", line, "", "", Label.DETECT_ONLY, "", "")
 
-    paid = found(engine.PAID)
-    hint = found("breaksec.t06.webhook-check-not-found")
-    unsigned = found(engine.UNSIGNED_WEBHOOK)
-    assert engine._one_per_mistake([hint, paid]) == [hint, paid]
-    assert engine._one_per_mistake([unsigned, paid]) == [unsigned]
+    paid, owner = found(engine.PAID), found(engine.OWNER)
+    webhook = found("breaksec.t06.webhook-not-verified", 1)
+    assert engine._one_per_mistake([paid, owner]) == [paid]  # not also "whose order is it?"
+    assert engine._one_per_mistake([webhook, paid]) == [webhook, paid]  # two routes, two problems
 
 
 def test_unparsable_code_gives_a_warning(fixer, app, capsys):

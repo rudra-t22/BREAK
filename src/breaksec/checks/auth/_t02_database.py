@@ -40,7 +40,7 @@ _ENTRY = re.compile(r"(?<=[{,\s])[\"']?(\w{1,80})[\"']?\s*(?::|(?=[,}]))")
 # But order_items or user_settings belong to somebody, although they end like a public table.
 PUBLIC = re.compile(
     r"(?i)^(?!(?:user|account|customer|order|cart|invoice|payment|purchase)_)(?:\w*_)?(?:blog|post|article|product|item|variant|categor|tag|comment|review|rating|page"
-    r"|event|course|lesson|recipe|movie|book|listing|propert|faq|plan|pric|menu|store|shop|venue"
+    r"|event|course|lesson|recipe|movie|book(?!ing)|listing|propert|faq|plan|pric|menu|store|shop|venue"
     r"|restaurant|service|image|photo|video|song|album|game|quiz|question|answer|job|countr|cit"
     r"|template|feature|testimonial|setting|public)\w{0,6}$"
 )
