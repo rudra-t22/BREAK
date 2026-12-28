@@ -85,14 +85,14 @@ def test_prompt_prints_only_the_prompt(fixer, app, capsys):
     assert (app / "a.js").read_text() == "bad();\n"
 
 
-def test_findings_in_test_files_are_left_out_but_counted(fixer, app, capsys):
+def test_test_files_are_searched_for_keys_only(fixer, app, capsys):
     for name in ("a.test.js", "e2e/login.js", "tests/b.js", "app/test/page.js"):
         (app / name).parent.mkdir(parents=True, exist_ok=True)
         (app / name).write_text("bad();\n")
     assert cli.main(["scan", str(app)]) == 1
     out = capsys.readouterr().out
     assert "app/test/page.js:1" in out  # a real page of the app
-    assert "3 finding(s) in test files are left out" in out and "1 finding(s)." in out
+    assert "3 test file(s) were searched for secret keys only" in out and "1 finding(s)." in out
 
 
 def test_no_answer_means_no(fixer, app, monkeypatch):

@@ -17,6 +17,7 @@ import tempfile
 import unicodedata
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from breaksec.languages import LANGUAGES, MANIFESTS
@@ -32,6 +33,11 @@ MAX_TOTAL_BYTES = 100_000_000
 MAX_FILES = 50_000
 MAX_PATH_CHARS = 4_096
 SKIP_DIRS = {".git", "node_modules", ".next", ".venv"}
+# app/test/page.tsx is a real page, so a folder called "test" counts only outside app/ and pages/.
+_TEST_CODE = re.compile(
+    r"\.(?:test|spec|stories|cy)\.\w+$|(?:^|/)(?:__tests__|__mocks__|e2e|playwright|cypress)/"
+    r"|^(?!(?:.*/)?(?:app|pages|routes)/)(?:.*/)?(?:tests?|fixtures|seeds?)/"
+)
 # Usually generated, but app/build/page.tsx is a real Next.js page. So these are
 # skipped only if Git tracks other files but nothing in them.
 GENERATED_DIRS = {"dist", "build", "out", "coverage"}
@@ -120,6 +126,10 @@ def _wanted(name: str) -> bool:
 def _is_skipped_code(path: str) -> bool:
     parts = PurePosixPath(path)
     return parts.suffix.lower() in CODE_SUFFIXES and not SKIP_DIRS.isdisjoint(parts.parts)
+
+
+def is_test_code(path: str) -> bool:
+    return bool(_TEST_CODE.search(path))
 
 
 def _is_compressed(data: bytes) -> bool:
@@ -251,7 +261,8 @@ def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
         proc.kill()
     else:
-        os.killpg(proc.pid, signal.SIGKILL)
+        with suppress(ProcessLookupError):  # it can end by itself at this very moment
+            os.killpg(proc.pid, signal.SIGKILL)
 
 
 def git_tracked_files(root: Path) -> frozenset[str] | None:

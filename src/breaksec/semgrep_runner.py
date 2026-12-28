@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from collections.abc import Callable
@@ -20,9 +21,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from breaksec.models import Finding, Label, Repo, ScanResult
-from breaksec.safety import CODE_SUFFIXES, PYTHON_SUFFIXES, run_program
+from breaksec.safety import CODE_SUFFIXES, PYTHON_SUFFIXES, is_test_code, run_program
 
 BLOCKED_BY_WINDOWS = 0xC0E90002  # what a program returns if Windows refuses to load it
+START_BLOCKED_BY_WINDOWS = 4551  # the error if it may not even start
+BLOCKED = (
+    "Windows Smart App Control blocked a part of Semgrep, because it isn't signed and Windows "
+    "doesn't know it. Nothing is wrong with your project. Try once more: it can take Windows a "
+    "moment to recognise a new program"
+)
 RULES_DIR = Path(__file__).parent / "rules"
 SCAN_TIMEOUT_SECONDS = 300  # for one part of the repo
 TOTAL_TIMEOUT_SECONDS = 1_800  # for all parts together
@@ -45,10 +52,12 @@ class SemgrepUnusable(SemgrepError):
 def _semgrep_path() -> str:
     """Use the Semgrep installed next to this Python: the version we pinned."""
     exe = "semgrep.exe" if sys.platform == "win32" else "semgrep"
-    path = Path(sys.executable).parent / exe
-    if not path.is_file():
-        raise SemgrepUnusable(f"Semgrep not found at {path}. Install requirements.txt.")
-    return str(path)
+    # Next to Python in a virtual environment. Otherwise, Windows has a folder called Scripts.
+    folders = (Path(sys.executable).parent, Path(sysconfig.get_path("scripts")))
+    for folder in folders:
+        if (folder / exe).is_file():
+            return str(folder / exe)
+    raise SemgrepUnusable(f"Semgrep not found in {folders[0]}. Install requirements.txt.")
 
 
 # Two rule files take most of the time, so in a large repo they see only the files in which they
@@ -135,6 +144,8 @@ def run_semgrep(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> 
     """Run all code rules. `tell` gets a short progress text."""
     suffixes = CODE_SUFFIXES | PYTHON_SUFFIXES
     code = [p for p in repo.files if PurePosixPath(p).suffix.lower() in suffixes]
+    # Tests never reach visitors, and a .d.ts file describes types and holds no code that runs.
+    code = [p for p in code if not (is_test_code(p) or p.lower().endswith(".d.ts"))]
     # Thousands of brackets inside each other would keep Semgrep busy until the time limit.
     unparsed = frozenset(p for p in code if _is_too_deep(repo.files[p]))
     code = [p for p in code if p not in unparsed]
@@ -208,11 +219,12 @@ def _run(work: Path, part: Part, deadline: float) -> dict[str, Any]:
         status, out, err = run_program(cmd, work, seconds, env)
     except subprocess.TimeoutExpired:
         raise SemgrepError(f"stopped after {seconds:.0f} seconds") from None
+    except OSError as error:
+        if getattr(error, "winerror", None) == START_BLOCKED_BY_WINDOWS:
+            raise SemgrepUnusable(BLOCKED) from None
+        raise
     if status & 0xFFFFFFFF == BLOCKED_BY_WINDOWS:
-        raise SemgrepUnusable(
-            "Windows Smart App Control blocked a part of Semgrep, because it isn't signed and "
-            "Windows doesn't know it. Nothing is wrong with your project"
-        )
+        raise SemgrepUnusable(BLOCKED)
     if status != 0:
         details = (err or out).decode("utf-8", "replace")[-2000:]
         raise SemgrepError(f"Semgrep exited with status {status}: {details}")

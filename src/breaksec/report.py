@@ -65,23 +65,24 @@ def as_text(result: ScanResult, details: bool = False) -> str:
 def footer(result: ScanResult) -> str:
     """Warnings and the total. Every command prints this, so nothing is skipped silently."""
     lines = [f"warning: {printable_name(w)}" for w in result.warnings]
-    if result.in_tests:
-        lines.append(in_tests(result))
+    if result.test_files:
+        lines.append(about_tests(result))
     if result.warnings:
         lines.append("INCOMPLETE: some things were not checked. See the warnings above.")
     lines.append(f"{len(result.findings)} finding(s). {DISCLAIMER}")
     return "\n".join(lines)
 
 
-def in_tests(result: ScanResult) -> str:
-    return f"{result.in_tests} finding(s) in test files are left out: visitors never run that code."
+def about_tests(result: ScanResult) -> str:
+    number = result.test_files
+    return f"{number} test file(s) were searched for secret keys only: visitors never run them."
 
 
 def as_json(result: ScanResult) -> str:
     data = {
         "findings": [asdict(f) for f in result.findings],
         "warnings": result.warnings,
-        "left_out_in_tests": result.in_tests,
+        "test_files": result.test_files,
         "note": DISCLAIMER,
     }
     return json.dumps(data, indent=2)

@@ -61,4 +61,4 @@ class ScanResult:
     warnings: list[str] = field(default_factory=list)
     unparsed: frozenset[str] = frozenset()  # files Semgrep could not fully parse
     code_findings: tuple[Finding, ...] = ()  # the part that came from Semgrep
-    in_tests: int = 0  # findings that were left out, because they are in test code
+    test_files: int = 0  # searched for secret keys only, because visitors never run them

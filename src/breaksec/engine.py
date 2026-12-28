@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pkgutil
-import re
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -14,17 +13,13 @@ from breaksec import checks, fixers
 from breaksec.check_runner import run_checks
 from breaksec.coverage import not_covered
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
+from breaksec.safety import is_test_code
 from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 
 PAID = "breaksec.t06.paid-without-proof"
 UNSIGNED_WEBHOOK = "breaksec.t06.webhook-not-verified"
 OWNER = "breaksec.t02.object-by-request-id"
 KEY_IN_CODE = "breaksec.t03.secret-key-in-code"
-# app/test/page.tsx is a real page, so a folder called "test" counts only outside app/ and pages/.
-_TEST_CODE = re.compile(
-    r"\.(?:test|spec|stories|cy)\.\w+$|(?:^|/)(?:__tests__|__mocks__|e2e|playwright|cypress)/"
-    r"|^(?!(?:.*/)?(?:app|pages|routes)/)(?:.*/)?(?:tests?|fixtures|seeds?)/"
-)
 MAX_FINDINGS = 1_000  # more than anyone reads; a hostile file can hold many thousands
 
 
@@ -52,14 +47,13 @@ def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
     found, problems = run_checks(repo, [module.__name__ for module in _modules(checks)])
     warnings = [*not_covered(repo), *repo.warnings, *code.warnings, *problems]
     findings = _one_per_mistake([*code.code_findings, *found])
-    everything = len(findings)
     findings = _without_tests(findings)
-    in_tests = everything - len(findings)
+    test_files = sum(map(is_test_code, repo.files))
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
     if len(findings) > MAX_FINDINGS:
         warnings.append(f"showing the first {MAX_FINDINGS} of {len(findings)} findings")
         findings = findings[:MAX_FINDINGS]
-    return ScanResult(findings, warnings, code.unparsed, code.code_findings, in_tests)
+    return ScanResult(findings, warnings, code.unparsed, code.code_findings, test_files)
 
 
 def _without_tests(findings: list[Finding]) -> list[Finding]:
@@ -69,7 +63,7 @@ def _without_tests(findings: list[Finding]) -> list[Finding]:
     """
     kept = []
     for finding in findings:
-        if not _TEST_CODE.search(finding.path):
+        if not is_test_code(finding.path):
             kept.append(finding)
         elif finding.rule_id == KEY_IN_CODE:
             kept.append(replace(finding, label=Label.MANUAL_CHECK))
