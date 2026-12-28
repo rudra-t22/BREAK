@@ -14,13 +14,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
-from itertools import zip_longest
+from itertools import islice, zip_longest
 from typing import NamedTuple
 
 from breaksec.checks.auth._t01_code import Piece, Source, bound_names, find_declaration, parse
 from breaksec.checks.input import _t12_code as js
 from breaksec.checks.input import _t12_limits as limits
-from breaksec.checks.input._t12_limits import ELSEWHERE, TYPE
+from breaksec.checks.input._t12_limits import ELSEWHERE, SIZE, TYPE
 
 MAX_EVENTS = 1500  # per function; real functions have a few dozen
 MAX_DEPTH = 2  # a helper in a helper
@@ -71,10 +71,20 @@ _CALL = re.compile(r"(?<![\w$])(" + _NAME + r")\s{0,9}(\()")
 _RETURN = re.compile(r"\breturn\b|=>(?!\s{0,9}\{)")
 _PARAMETERS = re.compile(r"\bfunction\b[^()]{0,100}(\()|=\s{0,9}(?:async\s{0,9})?(\()")
 
+# busboy.on("file", (name, file, info) => ...)
+_ON_FILE = re.compile(
+    r"\.on\(\s{0,9}([\"'])file\1\s{0,9},\s{0,99}(?:async\s)?(?:function\s?)?\(([^()]{1,300})\)"
+)
+# createServerFn().validator((form: FormData) => form).handler(async ({ data }) => ...)
+_HANDLER = re.compile(
+    r"\.handler\(\s{0,99}(?:async\s)?\(\s{0,99}\{[^{}()]{0,100}?\bdata\b(?:\s?:\s?(\w{1,60}))?"
+)
+_GIVES_FORM = re.compile(r"\bFormData\b")
+_GIVES_FILE = re.compile(r"\binstanceof\s(?:File|Blob)\b|\bas\s(?:File|Blob)\b|z\.file\(")
 # Where a file comes from, or the name of a variable that may hold one.
 _ATOM = re.compile(
     r"(?P<form>[\w$.]{1,60}\.formData\(\))"
-    r"|(?P<library>\b(?:req|request)\.files?\b|\bparse\(\s{0,9}(?:req|request)\b(?!\.))"
+    r"|(?P<library>\b(?:req|request)\.(?:files?|parts|saveRequestFiles)\b|\bparse\(\s{0,9}(?:req|request)\b(?!\.))"
     r"|(?P<list>\b(?:target|currentTarget|dataTransfer|current)[?!]?\.files\b)"
     r"|(?P<file>\b(?:req|request)\.(?:(?:arrayBuffer|blob)\(\)|body\b(?!\??\.))"
     r"|\buseState(?:<\s{0,9}(?:File|Blob)\b|\(null\)))"
@@ -96,7 +106,9 @@ _DECODES = re.compile(r"base64[\"']|\b(?:decode|atob)\(")
 _SOUNDS_LIKE_A_CHECK = re.compile(r"(?i)valid|check|verify|assert|ensure|allowed")
 
 # How a condition looks when it checks a part of the file: (what stands before it, after it).
-_LOOKED_UP = r"(?:includes|indexOf|has|test)\(|[\w\])]\["  # TYPES.includes(file.type)
+_LOOKED_UP = (
+    r"(?:includes|indexOf|has|test)\(|hasOwn\([\w$.]{1,60},|[\w\])]\["  # TYPES.includes(file.type)
+)
 _CHECKED = {
     "size": (
         r"(?<![\w.])(?!0\s)[\w.)\]]{1,60}\s{0,9}[<>]=?",  # MAX < file.size, but not 0 < file.size
@@ -144,6 +156,28 @@ class Flow:
         code = self.source.code[piece.start : piece.end]
         self.is_action = self.source.is_server_actions or "use server" in code
         self._read_parameters(given)
+        if "createServerFn" in code:
+            self._read_server_function()
+
+    def _read_server_function(self) -> None:
+        """TanStack Start: anyone can call it, and `data` is what the validator gives back."""
+        handler = _HANDLER.search(self.source.code, self.piece.start, self.piece.end)
+        if handler:
+            before = self.source.code[self.piece.start : handler.start()]
+            before = limits.with_constants(self.scan.repo, self.path, before)
+            is_file = _GIVES_FILE.search(before)
+            kind = "file" if is_file else "form" if _GIVES_FORM.search(before) else "text"
+            known = {SIZE} if re.search(r"\.size\b", before) else set()
+            known |= {TYPE} if re.search(r"\.type\b", before) else set()
+            known |= limits.written_limits("schema", before)
+            self.names[handler[1] or "data"] = Value(kind, known=frozenset(known))
+
+    def _on_file(self, position: int, match: re.Match[str]) -> None:
+        """The stream that busboy gives, and what it tells about it."""
+        known = limits.written_limits("library", self.source.code)
+        value = Value("library", known=known)
+        for name in [part.split(":")[0].strip() for part in match[2].split(",")][1:]:
+            self.names[name] = replace(value, part=part_of(name))
 
     def _read_parameters(self, given) -> None:
         """`given` is what a caller passes in; it is empty if the function is read by itself."""
@@ -172,6 +206,8 @@ class Flow:
             (3, _RETURN, self._return),
         ):
             events += [(m.start(), order, handler, m) for m in pattern.finditer(bare, start, end)]
+        for m in islice(_ON_FILE.finditer(self.source.code, start, end), 20):
+            events.append((m.start(), 0, self._on_file, m))
         for m in list(_ASSIGNMENT.finditer(bare, start, end))[:MAX_EVENTS]:
             # A variable has its new value only after the whole statement.
             events.append((js.expression_end(self.source, m.end()), 5, self._bind, m))
@@ -256,6 +292,9 @@ class Flow:
         for atom in list(_ATOM.finditer(source.bare))[:200]:
             if not atom["name"] and atom[0] not in self.sources:
                 known = limits.library_limits(self.source.code) if atom["library"] else ()
+                if atom["library"] and source.bare.startswith("(", atom.end()):  # Fastify
+                    options = limits.written_limits("library", source.code[atom.end() :])
+                    known = self.scan.multipart | options
                 self.sources[atom[0]] = Value(atom.lastgroup, known=frozenset(known))
             value = self.names.get(atom[0]) if atom["name"] else self.sources[atom[0]]
             if not value:

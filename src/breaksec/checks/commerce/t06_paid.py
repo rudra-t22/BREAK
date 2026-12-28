@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import re
 
+from breaksec.checks.auth._app_kind import app_of
+from breaksec.checks.auth._firestore import firestore_rules
+from breaksec.checks.auth._policies import Who
 from breaksec.checks.commerce._code import (
     Proofs,
     Write,
@@ -105,6 +108,10 @@ def check(repo: Repo) -> list[Finding]:
             kind = _gives(write, theirs, takes_money)
             if not kind or (kind != "order" and _CODE_TABLE.search(function.text)):
                 continue
+            if browser and write.call:  # do the rules stop this visitor, or protect the field?
+                rules = firestore_rules(repo, app_of(repo, path)[0])
+                if rules.who(write.call) in (Who.ADMIN, Who.RULE):
+                    continue
             if not browser and (proofs.has(function) or all(map(proofs.has, callers))):
                 continue
             line = function.source.line(write.start)

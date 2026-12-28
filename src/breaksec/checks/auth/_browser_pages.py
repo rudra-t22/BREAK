@@ -2,7 +2,8 @@
 
 A check in such a page only hides things. So BREAK follows the page to the Supabase tables and
 functions it uses, also through imported hooks and components, and asks the SQL files who may
-use those. TanStack Start's server functions are the exception: t01_admin.py judges their code.
+use those. For Firestore, it asks firestore.rules. TanStack Start's server functions are the
+exception: t01_admin.py judges their code.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from breaksec.checks.auth._app_kind import (
     is_admin_file,
     runs_in_browser,
 )
+from breaksec.checks.auth._firestore import Call, FirestoreRules, calls, firestore_rules
 from breaksec.checks.auth._policies import Rules, Who, rules_for
 from breaksec.checks.auth._t01_code import (
     default_export,
@@ -42,6 +44,11 @@ _LAZY = re.compile(r"\bimport\(\s*[\"']([^\"'\n]{1,300})[\"']")  # lazy(() => im
 _RPC = re.compile(r"\.rpc\(\s*[\"'`](\w{1,80})[\"'`]")
 # .eq("user_id", user.id): the page asks for the visitor's own row, such as their role
 _OWN_ID = re.compile(r"\s*(?:\w{1,40}[?!]?\.){0,3}(?:user|session)[?!]?\.id\b")
+_OWN_DOCUMENT = re.compile(r"\s*(?:\w{1,40}[?!]?\.){0,3}(?:uid|userId)\b")
+# export const Route = createFileRoute("/admin")({ component: AdminPage })
+_START_PAGE = re.compile(
+    r"\bcreate(?:Lazy)?FileRoute\([^{}]{0,200}\{[^;]{0,2000}?\bcomponent\s?:\s?(\w+)"
+)
 # These server functions answer who the visitor is, so everyone may call them.
 _ASKS = re.compile(r"^(?:is|has|check|require|ensure|assert|verify)[A-Z]")
 
@@ -52,6 +59,12 @@ _GUIDANCE = (
     "table this page uses needs row-level security, with policies that only let admins in, for "
     "example: `create policy admins on orders for all to authenticated using "
     "(has_role(auth.uid(), 'admin'));`. Hiding the page or the link is not enough."
+)
+_FIREBASE_GUIDANCE = (
+    "In firestore.rules, let only admins into every collection this page uses, for example: "
+    "`allow read, write: if request.auth.token.admin == true;`. Set that claim on a server, with "
+    "firebase-admin's setCustomUserClaims, and publish the rules. Hiding the page or the link is "
+    "not enough."
 )
 _WHY = "This admin page runs in the visitor's browser, so a check in the page only hides things. "
 
@@ -65,6 +78,7 @@ class Place(NamedTuple):
 class Use(NamedTuple):
     name: str  # of a table or a database function
     command: str  # select, insert, ... or rpc
+    call: Call | None = None  # for Firestore
 
 
 class _Pages:
@@ -87,6 +101,10 @@ class _Pages:
                 own = any(_OWN_ID.match(source.code, at) for _, at in query.filters)
                 if query.supabase and not (own and query.method == "select"):
                     uses.append(Use(query.table, query.method))
+            for call in calls(source, start, end):
+                own = any(_OWN_DOCUMENT.match(source.code, at) for _, at in call.reference.ids)
+                if not (own and call.command == "select"):
+                    uses.append(Use(call.table, call.command, call))
             known = source.by_name.keys() | source.imports.keys()
             names = known & set(_WORD.findall(source.bare, start, end))
             found = [find_declaration(self.repo, path, name) for name in sorted(names)]
@@ -150,20 +168,32 @@ def _apps(repo: Repo) -> dict[tuple[str, Kind], list[str]]:
     return apps
 
 
-def _finding(repo: Repo, page: Place, rule: str, message: str, label: Label) -> Finding:
-    line = parse(repo.files[page.path]).line(page.start)
+def _finding(
+    repo: Repo, page: Place, rule: str, message: str, label: Label, guidance: str = _GUIDANCE
+) -> Finding:
+    source = parse(repo.files[page.path])
+    # In TanStack Start, point at the component and not at the route that names it.
+    named = _START_PAGE.match(source.bare, source.bare.find("create", page.start), page.end)
+    shown = source.by_name.get(named[1]) if named else None
+    line = source.line(shown.start if shown else page.start)
     cwe, owasp = "CWE-862: Missing Authorization", "A01:2025 Broken Access Control"
-    return Finding(rule, page.path, line, _WHY + message, _GUIDANCE, label, cwe, owasp)
+    return Finding(rule, page.path, line, _WHY + message, guidance, label, cwe, owasp)
 
 
-def _open_uses(uses: list[Use], rules: Rules) -> tuple[list[Use], list[Use]]:
+def _open_uses(
+    uses: list[Use], rules: Rules, firestore: FirestoreRules
+) -> tuple[list[Use], list[Use]]:
     """(what people who are not admins can use too, what the SQL files don't tell)"""
     found, unknown = [], []
-    for use in sorted(set(uses)):
-        is_rpc = use.command == "rpc"
-        who = rules.who_calls(use.name) if is_rpc else rules.who(use.name, use.command)
-        if who is Who.UNKNOWN:
-            unknown.append(use)
+    for use in sorted(set(uses), key=lambda use: use[:2]):
+        if use.call:
+            who = firestore.who(use.call)
+        elif use.command == "rpc":
+            who = rules.who_calls(use.name)
+        else:
+            who = rules.who(use.name, use.command)
+        if who is Who.UNKNOWN:  # a missing firestore.rules is reported by threat 14
+            unknown += [] if use.call else [use]
         elif who is Who.OPEN and not (use.command == "select" and PUBLIC.search(use.name)):
             found.append(use)
     return found, unknown
@@ -173,6 +203,7 @@ def check_pages(repo: Repo) -> list[Finding]:
     findings = []
     for (folder, kind), paths in _apps(repo).items():
         pages, rules = _Pages(repo), rules_for(repo, folder)
+        firestore = firestore_rules(repo, folder)
         found = [page for path in paths for page in pages.routed(path)]
         files = [p for p in paths if p.endswith(("x", ".js")) and is_admin_file(p, kind)]
         files.sort(key=lambda p: "/components/" in p)  # pages first, then what they show
@@ -184,12 +215,12 @@ def check_pages(repo: Repo) -> list[Finding]:
                 continue
             seen, uses = pages.follow(page)
             covered |= seen
-            opened, unknown = _open_uses(uses, rules)
+            opened, unknown = _open_uses(uses, rules, firestore)
             for use in unknown:
                 unclear.setdefault(use.name, page)
             if opened:
                 writes = [use for use in opened if use.command != "select"]
-                name, command = (writes or opened)[0]
+                name, command, call = (writes or opened)[0]
                 verb = {"select": "read", "rpc": "call"}.get(command, "change")
                 message = (
                     f"The database has to refuse everyone else, but it also lets people who are "
@@ -198,7 +229,8 @@ def check_pages(repo: Repo) -> list[Finding]:
                 # Some tables are meant to be read by everyone.
                 label = Label.DETECT_ONLY if writes else Label.MANUAL_CHECK
                 rule = "breaksec.t01.admin-data-open"
-                findings.append(_finding(repo, page, rule, message, label))
+                guidance = _FIREBASE_GUIDANCE if call else _GUIDANCE
+                findings.append(_finding(repo, page, rule, message, label, guidance))
         if unclear:
             names = ", ".join(_shown(name) for name in sorted(unclear)[:5])
             more = f" and {len(unclear) - 5} more" if len(unclear) > 5 else ""

@@ -168,7 +168,7 @@ def check(repo: Repo) -> list[Finding]:
 
 
 def _check_routes(repo: Repo, proofs: Proofs) -> Iterator[Finding]:
-    """The same for a webhook in an Express, Hono or Fastify app."""
+    """The same for a webhook in an Express, Hono, Fastify or TanStack Start app."""
     for function in functions(repo):
         if not (function.routes and is_webhook(function)):
             continue
@@ -177,7 +177,9 @@ def _check_routes(repo: Repo, proofs: Proofs) -> Iterator[Finding]:
             continue  # in middleware, or in a function that gets the message
         line = parse(repo.files[route.path]).line(route.start)
         finding = _judge([], route.path, code, line, proofs.has(function))
-        if finding:
+        if finding and route.in_start:
+            yield finding
+        elif finding:
             how = finding.guidance if finding.guidance != _HOW else _HOW_ROUTE
             yield replace(finding, guidance=how)
 

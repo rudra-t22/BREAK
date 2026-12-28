@@ -133,6 +133,23 @@ def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict):
                 "somebody else, by sending their own id. For update, compare with resource.data.",
                 Label.DETECT_ONLY,
             )
+    if level == rules.EVERYONE and kind != "storage":
+        if allow.operations == {"create"} and "hasOnly" in verdict.words:
+            return (
+                PUBLIC,
+                "Anyone on the internet can add entries here, but only with the fields you list. "
+                "That can be right for a form or a donation page. Check that nobody can fill in "
+                "something your app trusts, and that a flood of entries would do no harm.",
+                Label.MANUAL_CHECK,
+            )
+        personal = name in _PERSONAL_NAMES | _FORMS
+        if read and not write and name and not personal:
+            return (
+                PUBLIC,
+                f"Anyone on the internet can read {target}, without signing in. That is fine for "
+                "things that everyone may see. Check that nothing private is stored there.",
+                Label.MANUAL_CHECK,
+            )
     if level == rules.EVERYONE:
         if allow.operations == {"create"} and name in _FORMS:
             return (

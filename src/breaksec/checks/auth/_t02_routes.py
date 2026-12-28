@@ -1,7 +1,7 @@
-"""Threat 2 in the routes of Express, Hono and Fastify.
+"""Threat 2 in the routes of Express, Hono, Fastify and TanStack Start.
 
 The id is in `req.params.id`, and the database call is in the handler, or one step away in a
-helper such as `storage.getNote(id)`. Then the finding points at the call in the handler,
+helper such as `storage.getNote(id)`. Then the finding points at the route, `app.get(...)`,
 because that is where a check of the owner is missing.
 """
 
@@ -19,8 +19,9 @@ from breaksec.models import Repo
 
 # req.user.id, req.session.userId, req.user.claims.sub, c.get("userId")
 _VISITOR = re.compile(
-    r"\breq(?:uest)?[?!]?\.(?:user|session|auth|account|jwt|token|decoded)\w{0,20}"
-    r"|\b(?:c|ctx|context)\.(?:get\(\s?[\"'](?:user|session|auth|jwt|account)|var\.)"
+    r"\breq(?:uest)?[?!]?\.(?:user|session|auth|account|jwt|token|decoded|uid)\w{0,20}"
+    r"|\bres\.locals\.\w{1,40}"
+    r"|\b(?:c|ctx|context)\.(?:get\(\s?[\"'](?:user|session|auth|jwt|account|uid)|var\.)"
     r"|\b(?:getUser|getAuth|getSession|getCurrentUser|currentUser|auth\.getUser|jwt\.verify)\w*\("
 )
 _COMPARES = re.compile(r"[!=]==?|\.equals\(")
@@ -114,7 +115,7 @@ def risky_calls(
         if asked and told and _is_used(source, call.start):
             return []  # storage.getNote(id, userId)
         if query:
-            risky.append(query._replace(start=call.start))
+            risky.append(query._replace(start=call.start, in_helper=True))
     checked = all(any(_guards_owner(repo, guard) for guard in route.guards) for route in routes)
     if not risky or checked or is_tied(source, piece, request, calls):
         return []

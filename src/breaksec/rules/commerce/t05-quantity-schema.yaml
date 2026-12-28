@@ -15,7 +15,7 @@ rules:
       guidance: >-
         Add a lower limit: z.number().int().positive(), or with yup or Joi
         number().integer().positive(). If 0 means "remove from the cart", use min(0) instead of
-        positive(). If you sell by weight or length, don't ask for a whole number, and set the
+        positive(). In a JSON schema (Fastify): { type: "integer", minimum: 1 }. If you sell by weight or length, don't ask for a whole number, and set the
         smallest amount you sell with .min(). A highest amount (.max) is a good idea too.
     patterns:
       - pattern-either:
@@ -40,7 +40,11 @@ rules:
                   regex: (?s).*\.\s*(max|maxValue|lte?)\(
       - metavariable-regex:
           metavariable: $VALUE
-          regex: (?s)^((z|yup|Yup|Joi)\s*\.(coerce\s*\.)?(number|int|int32)\(|v\s*\.(number\(|pipe\(\s*v\s*\.number\())
+          regex: '(?s)^((z|yup|Yup|Joi)\s*\.(coerce\s*\.)?(number|int|int32)\(|v\s*\.(number\(|pipe\(\s*v\s*\.number\()|Type\s*\.(Integer|Number)\(|\{(?=.{0,500}\btype["'']?\s*:\s*["''](integer|number)["'']))'
+      # JSON schemas (Fastify, Ajv) also describe answers, and the tools of an AI.
+      - pattern-not-inside: "({..., response: {...}, ...})"
+      - pattern-not-inside: "({..., parameters: {...}, ...})"
+      - pattern-not-inside: "({..., input_schema: {...}, ...})"
       # It has a lower limit, or a function that may check it.
       - pattern-not-inside:
           patterns:
@@ -49,7 +53,7 @@ rules:
                 - pattern: const $KEY = $VALUE
             - metavariable-regex:
                 metavariable: $VALUE
-                regex: (?s).*\.\s*(min|minValue|gtValue|positive|nonnegative|gte?|moreThan|greater|refine|superRefine|check|custom|transform|pipe\(\s*z|test)\(
+                regex: '(?s).*\b(minimum|exclusiveMinimum|enum|const)["'']?\s*:|.*\.\s*(min|minValue|gtValue|positive|nonnegative|gte?|moreThan|greater|refine|superRefine|check|custom|transform|pipe\(\s*z|test)\('
       # The shop's own stock, not what a customer orders (a correction may be negative), or a
       # search filter or an answer from a server, which nobody pays for.
       - pattern-not-inside:
