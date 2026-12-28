@@ -1,0 +1,16 @@
+{
+  "name": "trailcam-contest",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@libsql/client": "0.14.0",
+    "@node-rs/argon2": "2.0.2",
+    "next": "15.1.6",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  }
+}

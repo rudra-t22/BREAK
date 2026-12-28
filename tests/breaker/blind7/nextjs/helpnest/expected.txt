@@ -1,0 +1,5 @@
+src/lib/triage.ts:8 t10
+src/app/api/tickets/[id]/attachments/route.ts:21 t12
+src/app/tickets/[id]/page.tsx:14 t02
+src/app/tickets/[id]/page.tsx:24 t11
+src/components/draft-helper.tsx:7 t03

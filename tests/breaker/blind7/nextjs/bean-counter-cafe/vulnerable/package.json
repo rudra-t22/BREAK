@@ -1,0 +1,14 @@
+{
+  "name": "bean-counter-cafe",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "dev": "next dev -p 4000", "build": "next build", "start": "next start -p 4000" },
+  "dependencies": {
+    "bcryptjs": "2.4.3",
+    "jose": "5.9.6",
+    "mysql2": "3.12.0",
+    "next": "15.1.6",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  }
+}
