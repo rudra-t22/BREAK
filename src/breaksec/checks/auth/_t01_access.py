@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from enum import IntEnum
 
+from breaksec.checks.auth._app_kind import SERVER_CODE
 from breaksec.checks.auth._t01_code import find_declaration, parse
 from breaksec.checks.auth._t01_request import Request
 from breaksec.models import Repo
@@ -95,6 +96,8 @@ _AUTHORIZED = re.compile(r"\bauthorized\s?[:(][^;]{0,100}?(?:=>|return)([^;\n]{0
 _PART = re.compile(r"(?:[^&|]|&(?!&)|\|(?!\|))+")
 _CALL = re.compile(r"\b([A-Za-z_]\w{0,80})\s?(?=\()|<([A-Z]\w{0,80})")
 _NAME = re.compile(r"(?<![\w.])[a-z_]\w{0,80}")
+# TanStack Start: createServerFn().middleware([requireAdmin]) and server: { middleware: [...] }
+_MIDDLEWARE = re.compile(r"\bmiddleware\s?[:(]\s?\[([^\[\]]{0,500})\]")
 _KEYWORDS = {"await", "typeof", "undefined", "null", "true", "false"}
 
 
@@ -123,6 +126,10 @@ class Access:
         calls = _CALL.finditer(source.bare, start, end)
         for name in sorted({m[1] or m[2] for m in calls if m.start() not in ignored}):
             found = max(found, self.helper(path, start, name, depth))
+        if SERVER_CODE.search(source.bare, start, end):
+            for used in _MIDDLEWARE.finditer(source.bare, start, end):
+                for name in _NAME.findall(used[1]):
+                    found = max(found, self.helper(path, start, name, depth))
         judge = _Judge(self, path, start, end, depth)
         use_answers = depth and found is Level.NONE
         for pattern in (_CHOOSES, _AUTHORIZED, *([_ANSWERS] if use_answers else [])):

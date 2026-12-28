@@ -35,6 +35,15 @@ _WHERE = re.compile(r"\bwhere\s*:\s*(?=\{)|\.match\(\s*(?=\{)")
 # `name: value`, `"name": value` or just `name`
 _ENTRY = re.compile(r"(?<=[{,\s])[\"']?(\w{1,80})[\"']?\s*(?::|(?=[,}]))")
 
+# Anyone may read these. Changing them still needs an owner.
+# But order_items or user_settings belong to somebody, although they end like a public table.
+PUBLIC = re.compile(
+    r"(?i)^(?!(?:user|account|customer|order|cart|invoice|payment|purchase)_)(?:\w*_)?(?:blog|post|article|product|item|variant|categor|tag|comment|review|rating|page"
+    r"|event|course|lesson|recipe|movie|book|listing|propert|faq|plan|pric|menu|store|shop|venue"
+    r"|restaurant|service|image|photo|video|song|album|game|quiz|question|answer|job|countr|cit"
+    r"|template|feature|testimonial|setting|public)\w{0,6}$"
+)
+
 MAX_CHAIN = 40  # calls in one chain; only matters in hostile files
 
 
@@ -46,6 +55,7 @@ class Query:
     writes: bool
     filters: list[tuple[str, int]]  # (column, where the value starts)
     stored: list[int]  # where the values that are written start
+    method: str  # the first call: select, insert, update...
 
 
 def entries(source: Source, opener: int) -> Iterator[tuple[str, int, int]]:
@@ -90,5 +100,6 @@ def queries(source: Source, start: int, end: int) -> list[Query]:
             writes = any(_WRITES.match(method) for method, _ in methods)
             begin = match.start() + len(match[0]) - len(match[0].lstrip())
             supabase = pattern is _SUPABASE
-            found.append(Query(begin, table[1], supabase, writes, filters, stored))
+            first = methods[0][0]
+            found.append(Query(begin, table[1], supabase, writes, filters, stored, first))
     return sorted(found, key=lambda q: q.start)

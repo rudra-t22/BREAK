@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
+from breaksec.checks.auth._app_kind import Kind, app_of, is_admin_file, runs_in_browser
+from breaksec.checks.auth._policies import Who, rules_for
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import (
     Piece,
@@ -23,8 +25,7 @@ from breaksec.checks.auth._t01_code import (
     parse,
 )
 from breaksec.checks.auth._t01_request import Request
-from breaksec.checks.auth._t02_database import Query, queries
-from breaksec.checks.auth.t01_admin import is_admin_path
+from breaksec.checks.auth._t02_database import PUBLIC, Query, queries
 from breaksec.models import Finding, Label, Repo
 
 _ID = re.compile(r"(?:^|_)(?:id|uuid)$|[a-z]Id$")
@@ -33,14 +34,6 @@ _NOT_AN_ID = re.compile(r"(?i)share|public|session|token|slug|stripe|external|ch
 _OWNER = re.compile(
     r"(?i)^(?:\w*_)?(?:user|owner|author|customer|org|organi[sz]ation|team|tenant|workspace|member"
     r"|account|profile|creator|created_?by|seller|buyer|client|company)"
-)
-# Anyone may read these. Changing them still needs an owner.
-# But order_items or user_settings belong to somebody, although they end like a public table.
-_PUBLIC = re.compile(
-    r"(?i)^(?!(?:user|account|customer|order|cart|invoice|payment|purchase)_)(?:\w*_)?(?:blog|post|article|product|item|variant|categor|tag|comment|review|rating|page"
-    r"|event|course|lesson|recipe|movie|book|listing|propert|faq|plan|pric|menu|store|shop|venue"
-    r"|restaurant|service|image|photo|video|song|album|game|quiz|question|answer|job|countr|cit"
-    r"|template|feature|testimonial|setting|public)\w{0,6}$"
 )
 # assertOwner(order, user), canEdit(...), a webhook with a checked signature
 _HELPER = re.compile(
@@ -77,6 +70,11 @@ _MESSAGE = (
     "it is. If ids can be guessed or leak, one user could reach another's data. With Supabase, "
     "row-level security may already prevent this, unless this code uses the secret key."
 )
+_BROWSER_MESSAGE = (
+    'This browser code {} a row of "{}" by an id from the address. Only the database can refuse '
+    "other people's ids, and {}."
+)
+_URL_HOOK = re.compile(r"(?:\w{1,40}\.)?useParams\b")  # React Router's, or Route.useParams()
 
 
 def _tied_to_visitor(source: Source, piece: Piece, request: Request, calls: list[Query]) -> bool:
@@ -117,7 +115,7 @@ def _is_risky(query: Query, request: Request) -> bool:
         if _ID.search(column) and not _NOT_AN_ID.search(column)
     ]
     # { id: itemId, cartId: cart.id } only finds items in the visitor's own cart.
-    return bool(ids) and all(ids) and (query.writes or not _PUBLIC.search(query.table))
+    return bool(ids) and all(ids) and (query.writes or not PUBLIC.search(query.table))
 
 
 def _tables_with_policies(repo: Repo) -> set[str]:
@@ -137,7 +135,10 @@ def _skips_rls(repo: Repo, path: str, source: Source) -> bool:
 def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Finding]:
     source = parse(access.repo.files[path])
     found: list[Query] = []
+    kind = app_of(access.repo, path)[1]
     for piece in source.pieces if not source.is_client else ():
+        if runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
+            continue
         calls = queries(source, piece.start, piece.end)
         request = Request(source, piece.start, piece.end) if calls else None
         risky = [query for query in calls if _is_risky(query, request)]
@@ -150,15 +151,61 @@ def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Find
         found = [q for q in found if not (q.supabase and q.table.lower() in protected)]
     for query in found:
         message = _MESSAGE.format("changes or deletes" if query.writes else "loads")
-        rule, line = "breaksec.t02.object-by-request-id", source.line(query.start)
-        cwe = "CWE-639: Authorization Bypass Through User-Controlled Key"
-        owasp = "API1:2023 Broken Object Level Authorization"
-        yield Finding(rule, path, line, message, _GUIDANCE, Label.MANUAL_CHECK, cwe, owasp)
+        yield _finding(path, source.line(query.start), message)
+
+
+def _check_browser(repo: Repo, app: tuple[str, Kind], paths: list[str]) -> Iterator[Finding]:
+    """In the browser no check in the code helps, so ask the SQL files who may use the table."""
+    rules, told = rules_for(repo, app[0]), False
+    for path in paths:
+        source = parse(repo.files[path])
+        for piece in source.pieces:
+            if not runs_in_browser(app[1], path, source.bare[piece.start : piece.end]):
+                continue
+            calls = [q for q in queries(source, piece.start, piece.end) if q.supabase]
+            request = Request(source, piece.start, piece.end) if calls else None
+            for target, at in request.assigned if request else ():
+                if _URL_HOOK.match(source.code, at):
+                    request.names.update(bound_names(target))
+            for query in calls:
+                who = rules.who(query.table, query.method)
+                unknown = who is Who.UNKNOWN and not told  # say it once, not for every table
+                if not (unknown or who is Who.OPEN) or not _is_risky(query, request):
+                    continue
+                if _is_for_sale(source, piece, query):
+                    continue
+                if unknown and _tied_to_visitor(source, piece, request, calls):
+                    continue
+                told = told or unknown
+                verb = "changes or deletes" if query.writes else "loads"
+                why = "this repo's SQL files let everyone in"
+                if unknown:
+                    why = "BREAK found no SQL file with the rules for this table"
+                message = _BROWSER_MESSAGE.format(verb, query.table, why)
+                yield _finding(path, source.line(query.start), message)
+
+
+def _finding(path: str, line: int, message: str) -> Finding:
+    cwe = "CWE-639: Authorization Bypass Through User-Controlled Key"
+    owasp = "API1:2023 Broken Object Level Authorization"
+    rule = "breaksec.t02.object-by-request-id"
+    return Finding(rule, path, line, message, _GUIDANCE, Label.MANUAL_CHECK, cwe, owasp)
 
 
 def check(repo: Repo) -> list[Finding]:
     access, protected = Access(repo), _tables_with_policies(repo)
-    paths = [path for path in repo.files if is_code(path) and not is_admin_path(path)]
+    paths = [path for path in repo.files if is_code(path)]
+    paths = [path for path in paths if not is_admin_file(path, app_of(repo, path)[1])]
     # A webhook is called by another company's server, so there is no signed-in visitor.
     paths = [path for path in paths if not _WEBHOOK.search(path)]
-    return [finding for path in paths for finding in _check_file(access, path, protected)]
+    findings = []
+    in_browser: dict[tuple[str, Kind], list[str]] = {}
+    for path in paths:
+        app = app_of(repo, path)
+        if app[1] is not Kind.BROWSER:
+            findings += _check_file(access, path, protected)
+        if app[1] is not Kind.OTHER:
+            in_browser.setdefault(app, []).append(path)
+    for app, files in in_browser.items():
+        findings += _check_browser(repo, app, files)
+    return findings

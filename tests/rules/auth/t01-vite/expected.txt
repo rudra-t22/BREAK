@@ -1,0 +1,2 @@
+src/pages/Admin.tsx:5 t01
+supabase/migrations/20260101000000_init.sql:13 t14

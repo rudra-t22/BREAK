@@ -8,15 +8,10 @@ from __future__ import annotations
 
 import re
 
+from breaksec.checks.auth._app_kind import WAY_IN
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import parse
 
-# The way in must be open to everyone.
-WAY_IN = re.compile(
-    r"(?:^|/|-)(?:log-?in|log-?out|sign-?in|sign-?out|sign-?up|register|auth|unauthori[sz]ed"
-    r"|forbidden|denied|(?:forgot|reset)-password)(?=/|\.|$)",
-    re.IGNORECASE,
-)
 _MATCHER = re.compile(r"\bmatcher\s*:")
 _TEXT = re.compile(r"[\"'`](/[^\"'`\n]{0,300})[\"'`]")
 _STARTS_WITH = re.compile(r"(?<!!)\b[\w.]{1,60}\.startsWith\(\s*[\"'`](/[^\"'`\n]{1,200})")

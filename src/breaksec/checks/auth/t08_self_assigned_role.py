@@ -12,11 +12,12 @@ import re
 from collections.abc import Iterator
 from functools import partial
 
+from breaksec.checks.auth._app_kind import app_of, is_admin_file, runs_in_browser
+from breaksec.checks.auth._policies import Rules, Who, rules_for
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import bound_names, find_declaration, is_code, parse
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import entries, queries
-from breaksec.checks.auth.t01_admin import is_admin_path
 from breaksec.models import Finding, Label, Repo
 
 _USERS = re.compile(r"(?i)(?:user|profile|account|member|membership|employee|staff|admin|role)s?$")
@@ -56,6 +57,10 @@ _MESSAGES = {
     "role-from-request": (
         "The visitor's own request decides this role, so anyone can make themselves an admin."
     ),
+    "role-set-in-browser": (
+        "This browser code writes a role to the database. A visitor can change that request, and "
+        "BREAK found no policy, trigger or column grant that stops them from choosing admin."
+    ),
     "role-in-user-metadata": (
         "The sign-up form decides this role. A visitor can change the form's values, and also "
         "their own user_metadata later, so they can choose any role."
@@ -72,10 +77,13 @@ _GUIDANCE = (
 def _schema_keeps_role(repo: Repo, path: str, schema: str) -> bool:
     """Does a zod schema accept a role? Unknown schemas get the benefit of the doubt."""
     place = find_declaration(repo, path, schema)
-    if not place:
+    if place:
+        file, piece = place
+        code = parse(repo.files[file]).code[piece.start : piece.end]
+    elif schema.startswith("z.") and "(" in schema:  # written right there, in TanStack Start
+        code = schema
+    else:
         return False
-    file, piece = place
-    code = parse(repo.files[file]).code[piece.start : piece.end]
     for field in _SCHEMA_FIELD.finditer(code):
         limited = re.search(r"enum\(|literal\(", field[2]) and "admin" not in field[2].lower()
         if _ROLE.match(field[1]) and not limited:
@@ -151,19 +159,66 @@ def _check_piece(access: Access, path: str, start: int, end: int) -> Iterator[tu
             yield match.start(), "role-from-request"
 
 
+def _check_browser(
+    repo: Repo, rules: Rules, path: str, start: int, end: int
+) -> Iterator[tuple[int, str, Label]]:
+    """The visitor controls everything in the browser, so only the database can refuse a role."""
+    source = parse(repo.files[path])
+    code = source.code
+    values = Request(source, start, end).values
+    for query in queries(source, start, end):
+        if not (query.supabase and query.stored and _USERS.search(query.table)):
+            continue
+        who = rules.who(query.table, query.method)
+        if who is Who.ADMIN or rules.protects_role(query.table):
+            continue
+        for at in query.stored:
+            word = _FIRST_WORD.match(code, at)
+            value = values.get(word[1], 0)  # const updates = { role }; ...update(updates)
+            opener = value if code[value : value + 1] == "{" else word.start(1)
+            if code[opener : opener + 1] != "{":
+                continue
+            for name, role, chosen in entries(source, opener):
+                fixed = _CONSTANT.match(code, chosen)
+                if not _ROLE.match(name) or (who is Who.UNKNOWN and fixed):
+                    continue
+                if who is Who.UNKNOWN and is_admin_file(path, app_of(repo, path)[1]):
+                    continue  # threat 1 already says that the policies are missing
+                certain = who in (Who.OWNER, Who.OPEN)
+                label = Label.DETECT_ONLY if certain else Label.MANUAL_CHECK
+                yield role, "role-set-in-browser", label
+    database = rules.sign_up_role()
+    for call in _SIGN_UP.finditer(source.bare, start, end) if database != "ignored" else ():
+        label = Label.DETECT_ONLY if database == "copied" else Label.MANUAL_CHECK
+        for block in _METADATA.finditer(code, call.end(), source.pairs.get(call.end(), call.end())):
+            request = Request(source, start, end)
+            harmless = _harmless(request, start, end)
+            for position, kind in _check_object(request, block.end(), harmless, sign_up=True):
+                yield position, kind, label
+
+
 def check(repo: Repo) -> list[Finding]:
     access = Access(repo)
     findings = {}
+    rules: dict[str, Rules] = {}  # app folder -> what its database allows
     cwe = "CWE-915: Mass Assignment"
     owasp = "API3:2023 Broken Object Property Level Authorization"
-    for path in repo.files:
-        if not is_code(path) or is_admin_path(path):  # threat 1 looks at /admin
-            continue
+    for path in filter(is_code, repo.files):
+        folder, kind = app_of(repo, path)
         source = parse(repo.files[path])
         for piece in source.pieces:
-            for position, kind in _check_piece(access, path, piece.start, piece.end):
-                rule, line, message = f"breaksec.t08.{kind}", source.line(position), _MESSAGES[kind]
+            place = path, piece.start, piece.end
+            if runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
+                if folder not in rules:
+                    rules[folder] = rules_for(repo, folder)
+                found = _check_browser(repo, rules[folder], *place)
+            elif is_admin_file(path, kind):  # threat 1 looks at /admin
+                continue
+            else:
+                found = ((*bug, Label.DETECT_ONLY) for bug in _check_piece(access, *place))
+            for position, bug, label in found:
+                rule, line, message = f"breaksec.t08.{bug}", source.line(position), _MESSAGES[bug]
                 findings[path, line] = Finding(
-                    rule, path, line, message, _GUIDANCE, Label.DETECT_ONLY, cwe, owasp
+                    rule, path, line, message, _GUIDANCE, label, cwe, owasp
                 )
     return list(findings.values())
