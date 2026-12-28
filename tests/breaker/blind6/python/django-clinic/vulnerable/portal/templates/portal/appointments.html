@@ -1,0 +1,5 @@
+<ul>
+  {% for a in appointments %}
+    <li><a href="/appointments/{{ a.pk }}/">{{ a.date }} with {{ a.doctor.name }}</a></li>
+  {% endfor %}
+</ul>

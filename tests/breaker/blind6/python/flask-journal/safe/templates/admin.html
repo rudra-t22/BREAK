@@ -1,0 +1,7 @@
+<!doctype html>
+<h1>Users</h1>
+<table>
+  {% for u in users %}
+    <tr><td>{{ u['id'] }}</td><td>{{ u['username'] }}</td><td>{{ u['email'] }}</td></tr>
+  {% endfor %}
+</table>

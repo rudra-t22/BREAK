@@ -1,0 +1,7 @@
+<!doctype html>
+<h1>Your entries</h1>
+<ul>
+  {% for e in entries %}
+    <li><a href="{{ url_for('view_entry', entry_id=e['id']) }}">{{ e['title'] }}</a></li>
+  {% endfor %}
+</ul>

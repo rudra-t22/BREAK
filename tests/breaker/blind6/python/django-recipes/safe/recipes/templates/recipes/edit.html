@@ -1,0 +1,6 @@
+<form method="post">
+  {% csrf_token %}
+  <input name="title" value="{{ recipe.title }}">
+  <textarea name="steps">{{ recipe.steps }}</textarea>
+  <button>Save</button>
+</form>
