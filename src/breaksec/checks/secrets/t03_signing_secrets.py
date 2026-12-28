@@ -7,7 +7,8 @@ recognised by where it stands: in a constant such as JWT_SECRET, or in session({
 jwt.sign(user, secret).
 
 `process.env.JWT_SECRET || "dev"` is only something to check: it is harmless as long as the
-variable is set on the real server.
+variable is set on the real server. "your-secret-key" counts too: it works like any other
+secret, and an attacker tries it first.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from itertools import islice
 
 from breaksec.checks.auth._routes import split
 from breaksec.checks.auth._t01_code import Source, is_code, parse
-from breaksec.checks.secrets.t03_browser_secrets import _PLACEHOLDER, secret_provider
+from breaksec.checks.secrets.t03_browser_secrets import secret_provider
 from breaksec.models import Finding, Label, Repo
 
 # const JWT_SECRET = ..., and jwtSecret: ... in an object with settings
@@ -63,8 +64,6 @@ def _written(source: Source, at: int) -> tuple[int, bool] | None:
             at, fallback = found.end(), fallback or step is _FROM_ENV
     text = _TEXT.match(code, at)
     if not text or _VARIABLE_NAME.fullmatch(text[2]) or secret_provider(text[2]):
-        return None
-    if _PLACEHOLDER.search(text[2]) and not fallback:
         return None
     return at, fallback
 

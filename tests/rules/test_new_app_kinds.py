@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from breaksec import semgrep_runner
 from breaksec.checks.auth import t01_admin, t02_object_owner, t08_self_assigned_role
 from breaksec.checks.commerce import t06_paid, t06_webhooks, t07_redemptions
 from breaksec.checks.input import t12_uploads
@@ -363,14 +364,24 @@ def test_signing_secret_in_code(code):
     assert "supersecret" not in finding.message + finding.guidance
 
 
-@pytest.mark.parametrize(
-    "code",
-    [
-        'const JWT_SECRET = process.env.JWT_SECRET || "dev";',
-        'app.use(session({ secret: process.env.SESSION_SECRET ?? "change-me" }));',
-        'jwt.sign(user, process.env.JWT_SECRET || "your-secret-key");',
-    ],
-)
+FALLBACKS = [
+    'const JWT_SECRET = process.env.JWT_SECRET || "dev";',
+    'app.use(session({ secret: process.env.SESSION_SECRET ?? "change-me" }));',
+    'jwt.sign(user, process.env.JWT_SECRET || "your-secret-key");',
+]
+
+
+def test_a_placeholder_works_as_a_secret():
+    (finding,) = run(t03_signing_secrets, 'const JWT_SECRET = "your-secret-key";')
+    assert finding.label is Label.DETECT_ONLY
+
+
+def test_large_repos_do_not_skip_server_functions():
+    code = "createServerFn().handler(({ data }) => db.insert(orders).values({ total: data.total }))"
+    assert semgrep_runner.may_have_amounts(code)
+
+
+@pytest.mark.parametrize("code", FALLBACKS)
 def test_signing_secret_as_a_fallback(code):
     (finding,) = run(t03_signing_secrets, code)
     assert finding.label is Label.MANUAL_CHECK
@@ -381,7 +392,6 @@ def test_signing_secret_as_a_fallback(code):
     [
         "const JWT_SECRET = process.env.JWT_SECRET;",
         "const JWT_SECRET = process.env.JWT_SECRET!;",
-        'const JWT_SECRET = "your-secret-here";',
         'const JWT_SECRET = requireEnv("JWT_SECRET");',
         'const JWT_SECRET = "JWT_SECRET";',
         'const JWT_SECRET = process.env["JWT_SECRET"];',

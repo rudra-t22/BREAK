@@ -74,6 +74,7 @@ def _semgrep_path() -> str:
 # Prices and quantities: a request (or a browser that saves data), and also some amount.
 _REQUEST = re.compile(
     r"(?i)\bjson\s*\(|formData|\bbody\b|\bquery\b|searchParams|use server|\bpayload\b"
+    r"|createServerFn"
 )
 _SAVES = re.compile(r"\.\s*(?:insert|update|upsert|create|createMany|set|values)\s*\(")
 _AMOUNT = re.compile(
