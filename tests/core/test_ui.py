@@ -4,6 +4,7 @@ import io
 import re
 
 import pytest
+from rich.cells import cell_len
 from rich.console import Console
 
 from breaksec.dismissals import View
@@ -103,6 +104,19 @@ def test_long_diff_lines_are_not_broken():
     s = screen()
     s.diff("+" + "x" * 500 + "\n")
     assert "+" + "x" * 500 in COLOUR.sub("", shown(s))
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_wrapped_diff_line_cannot_look_like_another_line(terminal, capsys):
+    s = screen(terminal)
+    s.diff("+// hello" + " " * 91 + "+safe();\n+wide " + "\u6f22" * 60 + " +fake\n+ok\n")
+    out = COLOUR.sub("", shown(s) if terminal else capsys.readouterr().out)
+    rows = out.splitlines()
+    assert [row[:6] for row in rows if row.startswith("+")] == ["+// he", "+wide ", "+ok"]
+    assert all(row[:1] in ("+", "|", "") for row in rows)
+    assert all(cell_len(row) <= 100 for row in rows)
+    text = "".join(row.removeprefix("| ") for row in rows)
+    assert " " * 91 + "+safe();" in text and "\u6f22 +fake" in text  # nothing is left out
 
 
 def test_every_threat_has_a_title():

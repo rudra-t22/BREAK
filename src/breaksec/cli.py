@@ -33,6 +33,9 @@ from breaksec.safety import UnsafePathError, load_repo, printable_name, write_fi
 from breaksec.ui import Screen, use_safe_encoding
 
 
+MAX_FIXES = 100  # each one needs its own Semgrep run of a few seconds
+
+
 def ask(question: str) -> bool:
     try:
         return input(question).strip().lower() in {"y", "yes"}
@@ -57,6 +60,7 @@ def fix_repo(
     # numbers move when a fix is applied. Findings are always handled from top to bottom.
     done: Counter[tuple[str, str]] = Counter()
     shown = visible(repo, result, state) if respect_dismissals else result
+    checked = 0
     while True:
         finding = _next_finding(shown, done)
         if finding is None:
@@ -69,6 +73,13 @@ def fix_repo(
         if fix is None:
             screen.note("No automatic fix. Follow the advice above.")
             continue
+        if checked == MAX_FIXES:
+            screen.note(
+                f"Stopped: BREAK checks at most {MAX_FIXES} fixes at a time. There may be more. "
+                "Apply these fixes or dismiss the findings, then run breaksec fix again."
+            )
+            return repo, shown
+        checked += 1
         with screen.busy("Checking the fix..."):
             after, problem = verify(repo, result, finding, fix)
         if problem:
