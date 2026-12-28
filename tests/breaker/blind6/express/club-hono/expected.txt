@@ -1,0 +1,5 @@
+src/index.ts:30 t09
+src/index.ts:56 t08
+src/index.ts:70 t10
+src/index.ts:76 t01
+src/index.ts:82 t01

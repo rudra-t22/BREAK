@@ -1,0 +1,29 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            Int     @id @default(autoincrement())
+  email         String  @unique
+  name          String?
+  favoriteGenre String?
+  role          String  @default("member")
+}
+
+model LoginCode {
+  email     String   @id
+  code      String
+  attempts  Int      @default(0)
+  expiresAt DateTime
+}
+
+model Book {
+  id     Int    @id @default(autoincrement())
+  title  String
+  author String
+}

@@ -1,0 +1,5 @@
+<table>
+  {% for p in patients %}
+    <tr><td>{{ p.username }}</td><td>{{ p.profile.phone }}</td></tr>
+  {% endfor %}
+</table>

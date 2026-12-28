@@ -1,0 +1,7 @@
+clinic/settings.py:6 t03
+portal/views.py:21 t08
+portal/views.py:55 t02
+portal/views.py:62 t02
+portal/views.py:71 t12
+portal/views.py:76 t01
+portal/templates/portal/appointment.html:2 t11

@@ -1,0 +1,29 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Course {
+  id         Int    @id @default(autoincrement())
+  title      String
+  priceCents Int
+  authorId   Int
+}
+
+model Purchase {
+  id       Int     @id @default(autoincrement())
+  userId   Int
+  courseId Int
+  paid     Boolean @default(false)
+}
+
+model Review {
+  id       Int    @id @default(autoincrement())
+  userId   Int
+  courseId Int
+  text     String
+}

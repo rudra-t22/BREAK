@@ -1,0 +1,14 @@
+{
+  "name": "lunch-orders",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@fastify/jwt": "9.0.2",
+    "@fastify/multipart": "9.0.1",
+    "bcryptjs": "2.4.3",
+    "fastify": "5.2.0",
+    "pg": "8.13.1"
+  }
+}

@@ -1,0 +1,9 @@
+<!doctype html>
+<title>Journal</title>
+<h1>My Journal</h1>
+{% for message in get_flashed_messages() %}<p>{{ message }}</p>{% endfor %}
+<form method="post" action="/login">
+  <input name="username" placeholder="Username">
+  <input name="password" type="password" placeholder="Password">
+  <button>Log in</button>
+</form>
