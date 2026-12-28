@@ -1,0 +1,4 @@
+server.ts:19 t04
+src/components/Tickets.tsx:16 t06
+src/components/AdminDashboard.tsx:5 t01
+database.rules.json:5 t14

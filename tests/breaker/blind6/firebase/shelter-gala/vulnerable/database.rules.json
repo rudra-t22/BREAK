@@ -1,0 +1,8 @@
+{
+  "rules": {
+    "cheers": {
+      ".read": true,
+      ".write": true
+    }
+  }
+}

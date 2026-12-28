@@ -1,0 +1,2 @@
+firestore.rules:15 t08
+storage.rules:6 t12

@@ -1,0 +1,4 @@
+.env.local:1 t03
+src/services/gemini.ts:3 t03
+src/services/gemini.ts:10 t10
+firestore.rules:5 t14

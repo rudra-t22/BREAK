@@ -1,0 +1,5 @@
+.env:3 t03
+src/lib/openai.ts:4 t03
+supabase/functions/tutor/index.ts:27 t10
+supabase/functions/export-conversation/index.ts:9 t02
+supabase/migrations/20260402101500_tutor.sql:20 t14

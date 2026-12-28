@@ -1,0 +1,16 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /tickets/{ticketId} {
+      allow create: if request.auth != null
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow read: if request.auth != null && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /pledges/{pledgeId} {
+      allow create: if request.resource.data.keys().hasOnly(['name', 'email', 'amount']);
+      allow read: if request.auth != null && request.auth.token.admin == true;
+    }
+  }
+}
