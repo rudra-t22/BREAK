@@ -46,24 +46,114 @@ def _webhook(path: str, text: str, function: t.Function) -> Finding | None:
     )  # fmt: skip
 
 
+_PROVIDER = re.compile(r"(?i)stripe|razorpay|paypal")
+_ORDER = re.compile(r"(?i)order|booking|invoice|purchase|payment|subscription|reservation|ticket")
+# A call that asks the payment provider, or charges the card on the server.
+_PROOF = re.compile(
+    r"(?i)retrieve|construct_event|verify|signature|capture|confirm|succeeded|charge\.create"
+    r"|\.list$|\.search$"
+)
+
+
+def _says_paid(field: str, value: ast.expr) -> bool:
+    if field in ("paid", "is_paid"):
+        return isinstance(value, ast.Constant) and value.value is True
+    word = t.text_of(value) or t.dotted(value).split(".")[-1]
+    return field in ("status", "payment_status", "state") and word.lower() in ("paid", "completed")
+
+
+def _marks_paid(function: t.Function):
+    """Lines where an order is stored as paid."""
+    for node in t.walk(function):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Attribute) and _ORDER.search(t.dotted(target.value)):
+                    if _says_paid(target.attr, node.value):
+                        yield node.lineno
+        elif isinstance(node, ast.Call) and t.dotted(node.func).endswith(".update"):
+            if not _ORDER.search(" ".join(t.names(node))):
+                continue
+            pairs = [(k.arg, k.value) for k in node.keywords]
+            for value in node.args:
+                if isinstance(value, ast.Dict):
+                    pairs += zip(map(t.text_of, value.keys), value.values, strict=True)
+            if any(_says_paid(field, value) for field, value in pairs if field):
+                yield node.lineno
+
+
+def _unproven_payment(path: str, function: t.Function, helpers: dict) -> list[Finding]:
+    words = [function.name, *(r.url for r in t.routes(function))]
+    words += [t.dotted(d) for d in function.decorator_list]
+    words += t.names(function.args)
+    # A webhook has its own check, and an admin may mark a cash order as paid.
+    if not t.is_view(function) or re.search(r"(?i)webhook|admin|staff|superuser", " ".join(words)):
+        return []
+    lines = sorted(_marks_paid(function))
+    used = t.names(function)
+    bodies = [function, *(helpers[name] for name in used & set(helpers))]
+    calls = [t.dotted(n.func) for b in bodies for n in t.walk(b) if isinstance(n, ast.Call)]
+    if not lines or any(map(_PROOF.search, calls)):
+        return []
+    if any(re.search(r"(?i)is_admin|is_staff|superuser|payment_status", n) for n in used):
+        return []
+    message = (
+        "This marks an order as paid without asking the payment provider. Anyone can open this "
+        "address themselves and get the goods without paying."
+    )
+    guidance = (
+        "Mark it as paid in the provider's signed webhook, or first ask the provider, for "
+        "example stripe.PaymentIntent.retrieve(order.payment_intent).status == 'succeeded'."
+    )
+    return [
+        t.finding(
+            "t06.python-paid-without-proof", path, lines[0], message, guidance,
+            "CWE-345: Insufficient Verification of Data Authenticity",
+            "A06:2025 Insecure Design",
+        )
+    ]  # fmt: skip
+
+
+def _unchecked_forms(trees: list) -> set[str]:
+    """Django forms with a FileField that nothing checks."""
+    found = set()
+    for _, _, tree in trees:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            if any(isinstance(i, t.Function) and i.name.startswith("clean") for i in node.body):
+                continue
+            for item in node.body:
+                value = getattr(item, "value", None)
+                if isinstance(value, ast.Call) and t.dotted(value).endswith("forms.FileField"):
+                    if not t.keyword(value, "validators"):
+                        found.add(node.name)
+    return found
+
+
 def _is_files(node: ast.expr) -> bool:
     return t.dotted(node).endswith(("request.files", "request.FILES"))
 
 
-def _uploads(function: t.Function) -> dict[str, str]:
-    """Variables that hold an uploaded file or its bytes -> "streamlit", "typed" or ""."""
+def _uploads(function: t.Function, forms: set[str]) -> dict[str, str]:
+    """Variables that hold an uploaded file or its bytes -> "streamlit", "typed", "form" or ""."""
     found: dict[str, str] = {}
+    filled: set[str] = set()  # variables that hold an unchecked form
     for arg in [*function.args.args, *function.args.kwonlyargs]:
         if arg.annotation and "UploadFile" in t.names(arg.annotation):
             found[arg.arg] = ""
     for targets, value in t.assignments(function):
         source = None
+        if isinstance(value, ast.Call) and t.dotted(value).split(".")[-1] in forms:
+            filled.update(targets)
         # A Django form or model (a name with a capital letter) checks the file itself.
         if isinstance(value, ast.Call) and t.dotted(value).split(".")[-1][:1].isupper():
             continue
         for node in ast.walk(value):
             if isinstance(node, ast.Subscript) and _is_files(node.value):
                 source = ""
+            elif isinstance(node, ast.Subscript) and t.dotted(node.value).endswith("cleaned_data"):
+                if t.dotted(node.value).split(".")[0] in filled:
+                    source = "form"
             elif (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -88,21 +178,27 @@ def _stores(function: t.Function, uploads: dict[str, str]):
         parts = name.split(".")
         if parts[-1] == "save" and (parts[0] in uploads or "request.files" in name.lower()):
             yield node.lineno, uploads.get(parts[0], "")
-        elif parts[-1] in ("write", "copyfileobj", "write_bytes"):
+        elif parts[-1] in ("write", "copyfileobj", "write_bytes") or (
+            parts[-1] == "save" and "storage" in name.lower()
+        ):
             used = {n.id for a in node.args for n in ast.walk(a) if isinstance(n, ast.Name)}
             for variable in sorted(used & set(uploads))[:1]:
                 yield node.lineno, uploads[variable]
 
 
-def _upload(path: str, function: t.Function, helpers: dict, limited: bool) -> list[Finding]:
-    stores = sorted(_stores(function, _uploads(function)))
+def _upload(
+    path: str, function: t.Function, helpers: dict, limited: bool, forms: set[str]
+) -> list[Finding]:
+    stores = sorted(_stores(function, _uploads(function, forms)))
     if not stores:
         return []
     line, source = stores[0]
     used = t.names(function)
     for name in used & set(helpers):  # a check may be in a helper of the same file
         used |= t.names(helpers[name])
-    used -= {function.name}
+    used -= {function.name, "unsafe_allow_html"}  # st.markdown's setting checks no file
+    if source == "form":  # is_valid() of a form without validators checks nothing
+        used -= {"is_valid", "cleaned_data"}
     missing = []
     if source != "typed" and not any(_TYPE_CHECK.search(n) for n in used):
         missing.append("a check of the file type")
@@ -133,6 +229,8 @@ def check(repo: Repo) -> list[Finding]:
     findings = []
     trees = list(t.trees(repo))
     limited = any("MAX_CONTENT_LENGTH" in text for _, text, _ in trees)
+    forms = _unchecked_forms(trees)
+    shop = any(_PROVIDER.search(text) for text in repo.files.values())
     for path, text, tree in trees:
         functions = t.functions(tree)
         helpers = {f.name: f for f in functions}
@@ -144,5 +242,7 @@ def check(repo: Repo) -> list[Finding]:
         for function in functions:
             if found := _webhook(path, text, function):
                 findings.append(found)
-            findings += _upload(path, function, helpers, limited)
+            findings += _upload(path, function, helpers, limited, forms)
+            if shop:
+                findings += _unproven_payment(path, function, helpers)
     return findings

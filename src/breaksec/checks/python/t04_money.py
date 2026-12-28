@@ -21,10 +21,15 @@ _SINK = re.compile(r"(?i)^(unit_amount(_decimal)?|amount(_total)?|price|total(_p
 _LIMITS = re.compile(r"\b(gt|ge)=|conint|confloat|PositiveInt|PositiveFloat|validator")
 
 
-def _models(trees: list) -> dict[str, set[str]]:
-    """Pydantic models: class name -> the fields that have a lower limit."""
+# A donation or a tip: the visitor is meant to choose the amount.
+_GIFT = re.compile(r"(?i:donat|(?<![a-z])tips?(?![a-z]))|Tips?(?![a-z])")
+
+
+def _models(trees: list) -> tuple[dict[str, set[str]], dict[str, dict]]:
+    """Pydantic models: the fields with a lower limit, and where each number field is."""
     models: dict[str, set[str]] = {}
-    for _, text, tree in trees:
+    places: dict[str, dict] = {}
+    for path, text, tree in trees:
         lines = text.split("\n")
         for node in ast.walk(tree):
             if not isinstance(node, ast.ClassDef):
@@ -33,9 +38,12 @@ def _models(trees: list) -> dict[str, set[str]]:
             if "BaseModel" not in bases and not bases & set(models):
                 continue
             limited = set()
+            numbers = places[node.name] = {}
             for item in node.body:
                 if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                     source = "\n".join(lines[item.lineno - 1 : item.end_lineno])
+                    if {"int", "float"} & t.names(item.annotation):
+                        numbers[item.target.id] = (path, item.lineno)
                     if _LIMITS.search(source):
                         limited.add(item.target.id)
                 elif isinstance(item, t.Function):  # a validator for some field
@@ -43,13 +51,14 @@ def _models(trees: list) -> dict[str, set[str]]:
                         if isinstance(d, ast.Call) and "validator" in t.dotted(d):
                             limited |= {t.text_of(a) for a in d.args}
             models[node.name] = limited
-    return models
+    return models, places
 
 
 class _Client:
     """Which values in one function come from the browser, and under which field name."""
 
-    def __init__(self, function: t.Function, models: dict[str, set[str]]):
+    def __init__(self, function: t.Function, models: dict[str, set[str]], places: dict):
+        self.where: dict[str, tuple[str, int]] = {}  # field -> its line in the model
         self.data: set[str] = set()  # variables that hold the whole request
         self.fields: dict[str, set[str]] = {}  # variable -> client fields inside it
         self.limited: set[str] = set()
@@ -59,10 +68,13 @@ class _Client:
             if model in models:
                 self.data.add(arg.arg)
                 self.limited |= models[model]
+                self.where.update(places[model])
         for targets, value in t.assignments(function):
             found = self.read(value)
             if found:
                 self.fields.update(dict.fromkeys(targets, found))
+            elif t.DATABASE.search(t.dotted(value)):
+                continue  # a row that we looked up is ours, not what the browser sent
             elif t.passes_on(value, self.data) and t.reads_request(value, self.data):
                 self.data.update(targets)
 
@@ -120,6 +132,15 @@ def _compared(function: t.Function, client: _Client) -> set[str]:
     return checked
 
 
+def _is_gift(function: t.Function) -> bool:
+    words = [function.name, *(r.url for r in t.routes(function))]
+    words += [t.dotted(a.annotation) for a in function.args.args if a.annotation]
+    for node in t.walk(function):
+        if isinstance(node, ast.keyword) and node.arg == "metadata":
+            words += [t.text_of(n) for n in ast.walk(node.value)]
+    return any(map(_GIFT.search, words))
+
+
 def _finding(kind: str, path: str, line: int) -> Finding:
     if kind == "t04":
         message = (
@@ -148,13 +169,13 @@ def _finding(kind: str, path: str, line: int) -> Finding:
 
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
-    models = _models(trees)
-    findings = []
+    models, places = _models(trees)
+    found: set[tuple[str, str, int]] = set()  # (threat, file, line)
     for path, text, tree in trees:
         if not _SHOP.search(text):  # an "amount" in an expense tracker is the user's own
             continue
         for function in t.functions(tree):
-            client = _Client(function, models)
+            client = _Client(function, models, places)
             if not client.data and not client.fields and "request" not in t.names(function):
                 continue
             compared = _compared(function, client)
@@ -164,11 +185,16 @@ def check(repo: Repo) -> list[Finding]:
                     if _QUANTITY.match(field):
                         if field in client.limited:
                             continue
+                        if field in client.where:  # the fix belongs in the model
+                            found.add(("t05", *client.where[field]))
+                            continue
                         kind = "t05"
+                    elif _GIFT.search(field) or _is_gift(function):
+                        continue
                     else:
                         kind = "t04"
                     # A price: where it is charged. A quantity: where it is first used.
                     rank = (kind == "t04" and not in_call, line)
                     best[kind] = min(best.get(kind, rank), rank)
-            findings += [_finding(kind, path, line) for kind, (_, line) in best.items()]
-    return findings
+            found.update((kind, path, line) for kind, (_, line) in best.items())
+    return [_finding(*item) for item in sorted(found)]

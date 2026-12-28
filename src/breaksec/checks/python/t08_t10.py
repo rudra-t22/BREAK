@@ -16,17 +16,17 @@ _MODEL_CALL = re.compile(
 _RUNS = {"eval", "exec", "os.system", "os.popen"}
 
 
-def _role_models(trees: list) -> set[str]:
-    """Classes (pydantic models) that let the sender set a role or admin flag."""
-    found = set()
+def _role_models(trees: list) -> dict[str, set[str]]:
+    """Classes (pydantic models) that let the sender set a role or admin flag: their fields."""
+    found = {}
     for _, _, tree in trees:
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef) and any(
                 t.dotted(b).endswith("BaseModel") for b in node.bases
             ):
                 fields = [t.dotted(i.target) for i in node.body if isinstance(i, ast.AnnAssign)]
-                if any(_RIGHTS.match(f) for f in fields):
-                    found.add(node.name)
+                if rights := {f for f in fields if _RIGHTS.match(f)}:
+                    found[node.name] = rights
     return found
 
 
@@ -54,16 +54,49 @@ def _sent(function: t.Function) -> set[str]:
     return sent
 
 
-def _mass_assignment(function: t.Function, sent: set[str], role_models: set[str]):
+def _columns(trees: list) -> dict[str, set[str]]:
+    """Class name -> its role and admin columns."""
+    found = {}
+    for _, _, tree in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                targets = [x for i in node.body for x in getattr(i, "targets", [])]
+                targets += [i.target for i in node.body if isinstance(i, ast.AnnAssign)]
+                found[node.name] = {t.dotted(x) for x in targets if _RIGHTS.match(t.dotted(x))}
+    return found
+
+
+def _dumped(value: ast.expr, typed: dict[str, str]) -> tuple[str, set[str]] | None:
+    """body.model_dump(exclude={"role"}) -> (the model of body, {"role"})."""
+    if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute):
+        return None
+    base = t.dotted(value.func.value)
+    if value.func.attr not in ("model_dump", "dict") or base not in typed:
+        return None
+    exclude = t.keyword(value, "exclude")
+    return typed[base], {t.text_of(n) for n in ast.walk(exclude)} if exclude else set()
+
+
+def _mass_assignment(function: t.Function, sent: set[str], role_models: dict, columns: dict):
     """Lines where the sender's data fills a user, or its admin flag."""
     args = [*function.args.args, *function.args.kwonlyargs]
     typed = {a.arg: t.dotted(a.annotation) for a in args if a.annotation}
 
+    dumps = {}
+    for targets, value in t.assignments(function):
+        if dump := _dumped(value, typed):
+            dumps.update(dict.fromkeys(targets, dump))
+
     def whole_request(value: ast.expr) -> bool:
+        dump = _dumped(value, typed)
+        if isinstance(value, ast.Name):
+            dump = dumps.get(value.id)
+        if dump:  # only the model's own fields, without the excluded ones
+            return bool(role_models.get(dump[0], set()) - dump[1])
         base = {n.id for n in ast.walk(value) if isinstance(n, ast.Name)}
         models = {typed[name] for name in base if name in typed}
         if models:  # a pydantic model only passes on the fields that it has
-            return bool(models & role_models)
+            return bool(models & set(role_models))
         if {"cleaned_data", "validated_data"} & t.names(value):  # a form checked it
             return False
         is_field = isinstance(value, ast.Subscript)
@@ -73,7 +106,14 @@ def _mass_assignment(function: t.Function, sent: set[str], role_models: set[str]
         if isinstance(node, ast.Call):
             name = t.dotted(node.func)
             stars = [k.value for k in node.keywords if k.arg is None]
-            if _USER.search(name) and any(map(whole_request, stars)):
+            # role="user" next to **data: ours wins, or Python stops the request.
+            fixed = {
+                k.arg
+                for k in node.keywords
+                if k.arg and _RIGHTS.match(k.arg) and isinstance(k.value, ast.Constant)
+            }
+            safe = fixed and not columns.get(name.split(".")[-1], set()) - fixed
+            if _USER.search(name) and not safe and any(map(whole_request, stars)):
                 yield node.lineno
             for k in node.keywords:
                 if k.arg and _RIGHTS.match(k.arg) and _USER.search(name):
@@ -148,13 +188,14 @@ def check(repo: Repo) -> list[Finding]:
     findings = []
     trees = list(t.trees(repo))
     role_models = _role_models(trees)
+    columns = _columns(trees)
     for path, _, tree in trees:
         functions = t.functions(tree)
         script = ast.parse("def script(): pass").body[0]  # Streamlit code outside functions
         script.body = [n for n in tree.body if not isinstance(n, t.Function | ast.ClassDef)]
         for function in [*functions, script]:
             sent = _sent(function)
-            for line in sorted(set(_mass_assignment(function, sent, role_models))):
+            for line in sorted(set(_mass_assignment(function, sent, role_models, columns))):
                 findings.append(
                     t.finding(
                         "t08.python-self-assigned-role", path, line,

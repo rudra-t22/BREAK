@@ -159,6 +159,18 @@ def passes_on(value: ast.expr, tainted: set[str]) -> bool:
     return isinstance(value.func, ast.Attribute) and reads_request(value.func.value, tainted)
 
 
+# A chain that reads rows from the database: User.objects.get(..), db.query(X).first().
+DATABASE = re.compile(
+    r"(^|\.)(query|objects|execute|scalars?)(\.|$)|get_object_or_404|get_or_404"
+    r"|\.(first|one|one_or_none|scalar_one|scalar_one_or_none|fetchone|fetchall)$|^db\.get$"
+)
+
+
+def is_view(function: Function) -> bool:
+    """A Flask or FastAPI route, or a Django view: def page(request, ...)."""
+    return bool(routes(function)) or [a.arg for a in function.args.args[:1]] == ["request"]
+
+
 def finding(
     rule: str, path: str, line: int, message: str, guidance: str, cwe: str, owasp: str,
     label: Label = Label.DETECT_ONLY,
