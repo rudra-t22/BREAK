@@ -25,6 +25,7 @@ from breaksec.checks.commerce._code import (
     functions,
     helper_text,
     imported_names,
+    is_entry,
     line_of,
     without_comments,
 )
@@ -200,9 +201,21 @@ def is_webhook_file(path: str, code: str) -> bool:
     return bool(_ROUTE.search(path) and _is_payment_webhook(path, code))
 
 
+# function save(order) {...} or const save = async (order) => {...}
+_NAMED_FUNCTION = re.compile(
+    r"(?:async\s)?function\b|(?:const|let|var)\s\w{1,80}\s?=\s?(?:async\s?)?"
+    r"(?:\([^()]{0,300}\)|\w{1,80})\s?=>"
+)
+
+
 def _webhook_functions(repo: Repo) -> Iterator[Function]:
     # A check in GET or PUT says nothing about the POST that the provider sends.
-    return (f for f in functions(repo) if not f.routes and is_webhook(f))
+    # And a helper counts only if the POST uses it: `Proofs` follows the calls from here.
+    return (
+        f
+        for f in functions(repo)
+        if not f.routes and is_webhook(f) and (is_entry(f) or not _NAMED_FUNCTION.match(f.text))
+    )
 
 
 def _is_payment_webhook(path: str, code: str) -> bool:

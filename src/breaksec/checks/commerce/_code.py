@@ -322,6 +322,7 @@ _ROUTE = re.compile(r"(?:^|/)(?:route\.\w+$|pages/api/|supabase/functions/)")
 _PAGE = re.compile(r"(?:^|/)(?:app/(?:.*/)?(?:page|layout)\.\w+$|pages/)")
 _BROWSER_ONLY = re.compile(r"\b(?:useState|useEffect|useRouter)\s{0,9}[(<]|\bonClick=")
 _CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})\s{0,9}\(")
+_METHOD_CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})\.[\w$]{1,60}\(")
 _PASSED = re.compile(r"[(,]\s{0,9}([A-Za-z_$][\w$]{0,60})\s{0,9}(?=[,)])")
 _NOT_APP_CODE = re.compile(r"(?:^|/)scripts/|seed\.\w+$")  # and test code
 
@@ -360,9 +361,15 @@ def functions(repo: Repo) -> Iterator[Function]:
                     yield Function(path, source, piece, handles)
 
 
-def called(repo: Repo, function: Function) -> Iterator[Function]:
-    """The functions of this repo that this function calls."""
+def called(repo: Repo, function: Function, methods: bool = False) -> Iterator[Function]:
+    """The functions of this repo that this function calls.
+
+    With `methods`, orderService.finish(id) leads to all of orderService. That is right for "who
+    can reach this code?", but a check in another method proves nothing.
+    """
     names = _CALL.findall(function.text)
+    if methods and not function.routes:
+        names += _METHOD_CALL.findall(function.text)
     if is_entry(function):  # export const POST = withAuth(handler)
         names += _PASSED.findall(function.text)
     for name in list(dict.fromkeys(names))[:60]:
@@ -477,7 +484,7 @@ def reached_from(repo: Repo, every: list[Function]) -> dict[tuple[str, int, int]
         todo, seen = [(entry, 0)], {entry.key}
         while todo:
             function, depth = todo.pop()
-            for other in called(repo, function) if depth < 3 else ():
+            for other in called(repo, function, methods=True) if depth < 3 else ():
                 if other.key not in seen and len(seen) < 100:
                     seen.add(other.key)
                     reached.setdefault(other.key, []).append(entry)
@@ -570,6 +577,12 @@ _FROM_DATABASE = re.compile(
 )
 
 
+_AWAITED = re.compile(r"await\s{1,9}([\w$.]{1,100})\(")
+_PROVIDER = re.compile(
+    r"(?i)stripe|paypal|paddle|lemon|razorpay|polar|mollie|provider|gateway|fetch\(|\.retrieve\("
+)
+
+
 class Proofs:
     """Does a function, or a helper it calls, make sure that a payment really happened?
 
@@ -602,6 +615,15 @@ class Proofs:
             return True
         return any(self.has(helper, depth + 1) for helper in helpers)
 
+    def _loads_our_row(self, function: Function, value: str) -> bool:
+        """`await getOrder(id)`: a helper of this repo that only reads our own database."""
+        call = _AWAITED.match(value)
+        for path, piece in definitions(self.repo, function.path, call[1]) if call else ():
+            text = parse(self.repo.files[path]).code[piece.start : piece.end]
+            if _FROM_DATABASE.search(text) and not _PROVIDER.search(text):
+                return True
+        return False
+
     def _asks_provider(self, function: Function) -> bool:
         """Does it look at the status in the payment provider's own answer?"""
         text = function.text
@@ -610,7 +632,7 @@ class Proofs:
             theirs |= parameter_names(function)
         for match in list(_DECLARED.finditer(text))[:300]:
             value = text[match.start(2) : match.start(2) + 300].split(";")[0]
-            if _FROM_DATABASE.search(value):  # nor does our own row
+            if _FROM_DATABASE.search(value) or self._loads_our_row(function, value):  # nor our row
                 theirs |= set(re.findall(r"[\w$]{1,60}", match[1]))
         if any(m[1] not in theirs for m in _STATUS.finditer(text)):
             return True

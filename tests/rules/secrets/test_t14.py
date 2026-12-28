@@ -95,6 +95,28 @@ def test_statements(sql, expected):
     assert expected is None or found == expected  # None: broken SQL, must only not crash
 
 
+OPEN = "create table a (x int);\n"
+ON = "alter table a enable row level security;"
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (f"{OPEN}begin; {ON} rollback;", ["table-without-rls 1"]),
+        (f"{OPEN}start transaction; {ON} rollback;", ["table-without-rls 1"]),
+        (f"{OPEN}do $$ begin if false then {ON} end if; end $$;", ["table-without-rls 1"]),
+        (f"begin; {OPEN}rollback;", []),  # this table never exists
+        (f"{OPEN}begin; {ON} commit;", []),
+        (f"{OPEN}begin; {ON} rollback to savepoint s; commit;", []),
+        (f"{OPEN}begin; {ON} commit; rollback;", []),
+        (f"{OPEN}do $$ begin if false then select 1; end if; {ON} end $$;", []),
+        (f"{OPEN}do $$ begin if not done then {ON} end if; end $$;", []),
+    ],
+)
+def test_sql_without_effect_is_no_protection(sql, expected):
+    assert scan(sql) == expected
+
+
 def test_plain_postgres_is_left_alone():
     sql = {"db/schema.sql": "create table a (x int);"}
     assert t14.check(Repo(Path(), sql)) == []
