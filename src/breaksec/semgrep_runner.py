@@ -16,12 +16,19 @@ import sysconfig
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from breaksec.models import Finding, Label, Repo, ScanResult
-from breaksec.safety import CODE_SUFFIXES, PYTHON_SUFFIXES, is_test_code, run_program
+from breaksec.safety import (
+    CODE_SUFFIXES,
+    PAGE_SUFFIXES,
+    PYTHON_SUFFIXES,
+    is_test_code,
+    run_program,
+    script_of,
+)
 
 BLOCKED_BY_WINDOWS = 0xC0E90002  # what a program returns if Windows refuses to load it
 START_BLOCKED_BY_WINDOWS = 4551  # the error if it may not even start
@@ -140,10 +147,18 @@ def _parts(repo: Repo, code: list[str]) -> list[Part]:
     return parts
 
 
+def _is_page(path: str) -> bool:
+    return PurePosixPath(path).suffix.lower() in PAGE_SUFFIXES
+
+
 def run_semgrep(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanResult:
     """Run all code rules. `tell` gets a short progress text."""
+    # The rules see only the scripts of .vue pages and the like, as TypeScript.
+    pages = {p: script_of(p, t) for p, t in repo.files.items() if _is_page(p)}
+    pages = {p: t for p, t in pages.items() if t.strip()}
+    repo = replace(repo, files={**repo.files, **pages})
     suffixes = CODE_SUFFIXES | PYTHON_SUFFIXES
-    code = [p for p in repo.files if PurePosixPath(p).suffix.lower() in suffixes]
+    code = [p for p in repo.files if p in pages or PurePosixPath(p).suffix.lower() in suffixes]
     # Tests never reach visitors, and a .d.ts file describes types and holds no code that runs.
     code = [p for p in code if not (is_test_code(p) or p.lower().endswith(".d.ts"))]
     # Thousands of brackets inside each other would keep Semgrep busy until the time limit.
@@ -187,7 +202,7 @@ def _run_part(repo: Repo, part: Part, deadline: float) -> ScanResult:
         (src / ".semgrepignore").touch()
         real_path = {}
         for i, path in enumerate(part.paths):
-            name = f"f{i:06}{PurePosixPath(path).suffix.lower()}"
+            name = f"f{i:06}{'.ts' if _is_page(path) else PurePosixPath(path).suffix.lower()}"
             (src / name).write_bytes(repo.files[path].encode())
             real_path[name] = path
         return parse_output(_run(work, part, deadline), repo, real_path)

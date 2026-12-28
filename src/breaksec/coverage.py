@@ -15,7 +15,13 @@ from breaksec.safety import CODE_SUFFIXES
 
 MAIN_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma", ".rules", ".html"}
 # Languages in which BREAK looks for some mistakes only: what it does there
-PARTLY_READ: dict[str, str] = {}
+PARTLY_READ = {
+    "Python": "looks for common mistakes in Flask, FastAPI, Django and Streamlit, but not in "
+    "HTML templates, and not for mistakes that are spread over several functions",
+    "Vue": "reads the script of each page, but knows little about this framework",
+    "Svelte": "reads the script of each page, but knows little about this framework",
+    "Astro": "reads the script of each page, but knows little about this framework",
+}
 
 # npm package -> what BREAK doesn't know about it
 _FIREBASE = (

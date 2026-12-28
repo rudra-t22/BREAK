@@ -128,6 +128,33 @@ def _is_skipped_code(path: str) -> bool:
     return parts.suffix.lower() in CODE_SUFFIXES and not SKIP_DIRS.isdisjoint(parts.parts)
 
 
+_SCRIPT = re.compile(r"(?i)<script\b[^>]{0,500}>")
+_SCRIPT_END = re.compile(r"(?i)</script\s*+>")
+_FRONT_MATTER = re.compile(
+    r"\s{0,99}---\n(.*?)\n---", re.DOTALL
+)  # Astro's code that runs on the server
+
+
+def script_of(path: str, text: str) -> str:
+    """Only the JavaScript of a .vue, .svelte, .astro or .html page.
+
+    Everything else becomes spaces, so that lines and positions stay the same.
+    """
+    kept = []
+    if path.lower().endswith(".astro") and (front := _FRONT_MATTER.match(text)):
+        kept.append(front.span(1))
+    opening = _SCRIPT.search(text)
+    while opening and (closing := _SCRIPT_END.search(text, opening.end())):
+        kept.append((opening.end(), closing.start()))
+        opening = _SCRIPT.search(text, closing.end())
+    pieces, done = [], 0
+    for start, end in kept:
+        if start >= done:
+            pieces += [re.sub(r"[^\n]", " ", text[done:start]), text[start:end]]
+            done = end
+    return "".join([*pieces, re.sub(r"[^\n]", " ", text[done:])])
+
+
 def is_test_code(path: str) -> bool:
     return bool(_TEST_CODE.search(path))
 

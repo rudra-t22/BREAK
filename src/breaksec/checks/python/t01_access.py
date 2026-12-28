@@ -172,8 +172,9 @@ def _lookup(function: t.Function, params: set[str]) -> ast.Call | None:
         values = [*node.args, *(k.value for k in node.keywords)]
         if not any(isinstance(n, ast.Name) and n.id in params for v in values for n in ast.walk(v)):
             continue
-        # The record's kind is in the call: Order.query.get(id), db.get(Order, id)
-        kind = " ".join([name, *(t.dotted(v) for v in node.args)])
+        # The record's kind is in the call: Order.query.get(id), db.get(Order, id) or
+        # db.query(Order).filter(Order.id == id)
+        kind = " ".join([name, *sorted(t.names(node))])
         if re.search(r"(?:^|\.| )[A-Z]\w*|\bfind_one\b|\bquery\b", kind) and _PRIVATE.search(kind):
             return node
     return None
@@ -220,7 +221,10 @@ def check(repo: Repo) -> list[Finding]:
             params = {a.arg for a in function.args.args if re.search(r"(?i)(id|pk)$", a.arg)}
             if not routes:  # a Django view: def order(request, order_id)
                 first = [a.arg for a in function.args.args[:1]]
-                if first == ["request"] and params and not function.decorator_list:
+                # @login_required proves who asks, not that the record is theirs.
+                others = {t.dotted(d).split(".")[-1] for d in function.decorator_list}
+                others -= _NO_CHECK | {"login_required"}
+                if first == ["request"] and params and not others:
                     if found := _object_owner(path, function, params):
                         findings.append(found)
                 continue

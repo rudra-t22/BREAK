@@ -20,7 +20,7 @@ from pathlib import PurePosixPath
 
 from breaksec.checks.secrets.env_files import is_env_file, is_template
 from breaksec.models import Finding, Label, Repo
-from breaksec.safety import CODE_SUFFIXES
+from breaksec.safety import CODE_SUFFIXES, PAGE_SUFFIXES
 
 PUBLIC_NAME = "breaksec.t03.secret-in-public-variable"
 KEY_IN_CODE = "breaksec.t03.secret-key-in-code"
@@ -323,6 +323,6 @@ def check(repo: Repo) -> list[Finding]:
         if is_env_file(path) or is_template(path):
             for number, line in enumerate(text.split("\n"), start=1):
                 findings += _check_env_line(path, number, line)
-        elif PurePosixPath(path).suffix.lower() in CODE_SUFFIXES:
+        elif PurePosixPath(path).suffix.lower() in CODE_SUFFIXES | PAGE_SUFFIXES:
             findings += _check_code(path, text)
     return findings

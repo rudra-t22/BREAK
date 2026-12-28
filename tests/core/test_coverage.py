@@ -32,7 +32,13 @@ def test_a_python_app_is_not_clean(app, capsys):
     folder = app(app_dot_py="import flask", requirements_dot_txt="flask")
     assert cli.main(["scan", str(folder)]) == 2
     out = capsys.readouterr().out
-    assert "NOT CHECKED: 1 Python file(s)" in out and "INCOMPLETE" in out
+    assert "ONLY PARTLY CHECKED: Python" in out and "INCOMPLETE" in out
+
+
+def test_a_language_that_break_cannot_read_is_not_clean(app, capsys):
+    folder = app(main_dot_go="package main", go_dot_mod="module x")
+    assert cli.main(["scan", str(folder)]) == 2
+    assert "NOT CHECKED: 1 Go file(s)" in capsys.readouterr().out
 
 
 def test_a_firebase_app_is_not_clean(app, capsys):
