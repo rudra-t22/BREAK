@@ -21,17 +21,24 @@ Run them from the project's root folder.
 - `breaksec scan --format json` lists `findings` and `warnings`. It changes nothing.
 - `breaksec scan --changed --format json` lists only what is new since the last complete scan. Use it
   after your own edits, if you ran a scan before them. `older` says how many problems were there
-  already. Here, exit code `0` means "nothing new", not "nothing found".
-- `breaksec prompt` prints instructions for fixing the problems. It changes nothing.
+  already. If `compared_with` is `null`, there was no complete scan to compare with, so it lists every
+  problem.
+- `breaksec prompt` prints instructions for fixing the most urgent problems. Add `--all` for every
+  problem. It changes nothing.
 
 If `breaksec` is not installed, tell the user. Don't install anything without their permission.
 
 ## Exit codes of `scan`
 
 - `0`: everything BREAK reads was checked and it found nothing. Say exactly that, not "secure".
-- `1`: there are findings. Also read `warnings`: something may be unchecked too.
+- `1`: there are findings. Also read `warnings`: something may be unchecked too. If `findings` is empty,
+  the user has dismissed them all: `dismissed` says how many.
 - `2`: not everything was checked, or the scan failed. Never report this as clean. Tell the
-  user what was not checked.
+  user what was not checked. Python, Vue, Svelte and Astro apps never get `0`, because BREAK only
+  partly checks them.
+
+With `--changed`, `0` means "nothing new", not "nothing found". `2` means that not everything was
+checked, even if there are findings.
 
 ## What to do with the results
 
