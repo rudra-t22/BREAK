@@ -1,0 +1,217 @@
+"""What do the repo's SQL files let visitors do? Used for apps that run in the browser.
+
+There the page can't protect anything, only the database can. Threat 14's replay tells us
+which row-level security (RLS) policies exist in the end. This file asks who they let in.
+"""
+
+from __future__ import annotations
+
+import re
+from enum import IntEnum
+from functools import lru_cache
+
+from breaksec.checks.secrets._sql import Unclosed, statements
+from breaksec.checks.secrets._t14_replay import VISITORS, Database, Policy
+from breaksec.checks.secrets.t14_public_database import (
+    _NOT_REPLAYED,
+    MAX_SQL_CHARS,
+    _passes,
+    _projects,
+)
+from breaksec.models import Repo
+
+
+class Who(IntEnum):
+    """Who gets in. If a table has several policies, the most open one counts."""
+
+    ADMIN = 0  # only admins, or nobody
+    RULE = 1  # some other rule about the row
+    OWNER = 2  # everyone, for their own rows
+    OPEN = 3  # everyone who has an account, or simply everyone
+    UNKNOWN = 4  # the SQL files don't say
+
+
+# People can change their own user_metadata, so a policy must not believe it.
+_USER_METADATA = re.compile(r"user_metadata|raw_user_meta_data")
+_ADMIN = re.compile(
+    r"admin|has_role|has_permission|authorize|is_staff|moderator|service_role|\brole\b"
+)
+_ASKS_WHO = re.compile(r"auth\s?\.\s?(?:uid|jwt|role)|admin|has_role|has_permission")
+_COPIES_ROLE = re.compile(
+    r"(?:user_metadata|raw_user_meta_data)\W{1,20}(?:user_?)?(?:role|is_admin)"
+)
+_TESTS_ROLE = re.compile(r"'admin'|\bin\s?\(")
+_ROLE_COLUMN = re.compile(r"\b(?:\w{1,30}_)?(?:role|admin)\b")
+_GUARDS_ROLE = re.compile(r"\b(?:new|old)\s?\.\s?(?:\w{1,30}_)?(?:role|admin)\b")
+
+MAX_WORDS = 2000  # in one condition; only matters in hostile files
+
+
+def _judge(words: list[str]) -> Who:
+    """Who gets through a condition such as `auth.uid() = user_id or is_admin()`?"""
+    if len(words) > MAX_WORDS:
+        return Who.UNKNOWN
+    while words[:1] == ["("] and words[-1:] == [")"] and _closes_at_end(words):
+        words = words[1:-1]
+    parts: list[list[str]] = [[]]
+    depth = 0
+    for word in words:
+        depth += (word == "(") - (word == ")")
+        if word == "or" and depth == 0:
+            parts.append([])
+        else:
+            parts[-1].append(word)
+    return max(map(_judge_part, parts))
+
+
+def _closes_at_end(words: list[str]) -> bool:
+    depth = 0
+    for i, word in enumerate(words):
+        depth += (word == "(") - (word == ")")
+        if depth == 0:
+            return i == len(words) - 1
+    return False
+
+
+def _judge_part(words: list[str]) -> Who:
+    text = " ".join(words).lower()
+    if _passes(words) or _USER_METADATA.search(text):
+        return Who.OPEN
+    if "'authenticated" in text and "uid" not in text:
+        return Who.OPEN
+    if _ADMIN.search(text):
+        return Who.ADMIN
+    return Who.OWNER if "auth . uid" in text and "from" not in words else Who.RULE
+
+
+def _applies(policy: Policy, command: str) -> bool:
+    roles = {w.removeprefix('"') for w in policy.clauses.get("to", ["public"])}
+    commands = (policy.clauses.get("for") or ["all"])[0]
+    return commands in ("all", command) and bool(roles & (VISITORS | {"public"}))
+
+
+def _condition(policy: Policy, command: str) -> list[str]:
+    """`with check` judges new rows, `using` picks the existing ones."""
+    check = policy.clauses.get("with", [])[1:]
+    return check if command == "insert" and check else policy.clauses.get("using", [])
+
+
+class Rules:
+    """The answers for one database."""
+
+    def __init__(self, files: tuple[tuple[str, str], ...]) -> None:
+        self.db = Database()
+        self.functions: dict[str, str] = {}  # name -> its text
+        self.triggers: list[tuple[str, str]] = []  # (table, function)
+        self.closed: set[str] = set()  # functions visitors may not call
+        self.fixed_columns: set[str] = set()  # tables whose role column can't be updated
+        self._known: dict[tuple[str, str], Who] = {}
+        for path, text in files:
+            self.db.run_file(path, text)
+            for statement in statements(text):
+                if not isinstance(statement, Unclosed):
+                    self._read([token.text.removeprefix('"') for token in statement])
+
+    def _read(self, words: list[str]) -> None:
+        """Remember functions, triggers and grants, which threat 14 doesn't need."""
+        start = words[:5]
+        if words[0] == "create" and "function" in start:
+            self.functions[_name(words, words.index("function") + 1)] = " ".join(words).lower()
+        elif words[0] == "create" and "trigger" in start and "on" in words:
+            called = {"function", "procedure"} & set(words)
+            if called and ("before" in words or "users" in words):
+                table = _name(words, words.index("on") + 1)
+                self.triggers.append((table, _name(words, words.index(called.pop()) + 1)))
+        elif words[0] in ("grant", "revoke") and "on" in words:
+            on = words.index("on")
+            what, rest = words[1:on], words[on + 1 :]
+            name = _name(rest, 1 if rest[:1] in (["table"], ["function"]) else 0)
+            if "authenticated" not in rest:
+                return
+            if rest[0] == "function":
+                (self.closed.add if words[0] == "revoke" else self.closed.discard)(name)
+            elif {"update", "all"} & set(what):
+                # `revoke update (role)` does nothing while the whole table may be updated.
+                if words[0] == "revoke" and "(" not in what:
+                    self.fixed_columns.add(name)
+                elif words[0] == "grant" and (
+                    "(" not in what or _ROLE_COLUMN.search(" ".join(what))
+                ):
+                    self.fixed_columns.discard(name)
+
+    def who(self, table: str, command: str) -> Who:
+        """Who may select, insert, update, upsert or delete rows of this table?"""
+        if (table, command) not in self._known:
+            self._known[table, command] = self._who(table, command)
+        return self._known[table, command]
+
+    def _who(self, table: str, command: str) -> Who:
+        if command == "upsert":
+            return max(self.who(table, "insert"), self.who(table, "update"))
+        found = self.db.schemas.get("public", {}).get(table)
+        if not found or found.loop or not (found.created or found.has_rls):
+            return Who.UNKNOWN
+        if found.blocked >= VISITORS:
+            return Who.ADMIN
+        if not found.has_rls:
+            return Who.OPEN
+        allowed, limits = [Who.ADMIN], [Who.OPEN]  # without any policy, nobody gets in
+        for policy in found.policies.values():
+            if _applies(policy, command):
+                restrictive = "restrictive" in policy.clauses.get("as", [])
+                (limits if restrictive else allowed).append(_judge(_condition(policy, command)))
+        return min(max(allowed), *limits)
+
+    def who_calls(self, function: str) -> Who:
+        """Who can get something out of supabase.rpc("function")?"""
+        text = self.functions.get(function)
+        if text is None:
+            return Who.UNKNOWN
+        # Without `security definer` it has only the rights of the person who calls it.
+        harmless = function in self.closed or "security definer" not in text
+        return Who.RULE if harmless or _ASKS_WHO.search(text) else Who.OPEN
+
+    def protects_role(self, table: str) -> bool:
+        """Does a trigger, a column grant or a `with check` stop people changing their role?"""
+        if table in self.fixed_columns:
+            return True
+        if any(
+            on == table and _GUARDS_ROLE.search(self.functions.get(function, ""))
+            for on, function in self.triggers
+        ):
+            return True
+        found = self.db.schemas.get("public", {}).get(table)
+        updates = [p for p in found.policies.values() if _applies(p, "update")] if found else []
+        checks = [" ".join(p.clauses.get("with", [])) for p in updates]
+        return bool(checks) and all(map(_ROLE_COLUMN.search, checks))
+
+    def sign_up_role(self) -> str:
+        """What the database does with a role from the sign-up form: copied, tested, ignored."""
+        texts = [text for text in self.functions.values() if _COPIES_ROLE.search(text)]
+        if texts:
+            return "tested" if all(map(_TESTS_ROLE.search, texts)) else "copied"
+        return "ignored" if any(table == "users" for table, _ in self.triggers) else "unknown"
+
+
+def _name(words: list[str], position: int) -> str:
+    """`users` for auth.users, "auth"."users" and users."""
+    if words[position + 1 : position + 2] == ["."]:
+        position += 2
+    return words[position] if position < len(words) else ""
+
+
+@lru_cache(maxsize=4)
+def _rules(files: tuple[tuple[str, str], ...]) -> Rules:
+    return Rules(files)
+
+
+def rules_for(repo: Repo, app: str) -> Rules:
+    """The database of the app in this folder. A repo can have several."""
+    projects = _projects(repo.files)
+    roots = [root for root in projects if app.startswith(root)]
+    if len(projects) == 1:
+        roots = list(projects)
+    paths = projects[max(roots, key=len)] if roots else []
+    files = tuple((p, repo.files[p]) for p in paths if not _NOT_REPLAYED.search(p))
+    too_much = sum(len(text) for _, text in files) > MAX_SQL_CHARS
+    return _rules(() if too_much else files)

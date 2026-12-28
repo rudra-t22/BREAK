@@ -43,6 +43,10 @@ _PARAMETERS = re.compile(r"(?:function\b[^(]{0,100}|=\s*(?:async\s*)?)\(")
 _PARAMETER = re.compile(r"\b(\w++)\s*+(?:\?\s*+)?(?=[:,)}=])")
 # { params: { id } } in the parameters, as in older versions of Next.js.
 _PARAMS_PATTERN = re.compile(r"\b(?:params|searchParams)\s*:\s*\{([^{}]{0,300})\}")
+# TanStack Start: createServerFn().validator(Schema).handler(async ({ data, context }) => ...)
+_HANDLER = re.compile(r"\.handler\(\s*(?:async\s*)?\(\s*\{([^()]{0,300})\}")
+_VALIDATOR = re.compile(r"\.(?:inputValidator|validator)\(\s*(?:zodValidator\(\s*)?(z\.|\w{1,80})")
+_FROM_SERVER = {"context", "signal", "method", "serverFnMeta"}
 
 
 class Request:
@@ -85,6 +89,15 @@ class Request:
                 self.names.update(_PARAMETER.findall(parameters))
         for match in INLINE_ACTION.finditer(code, start, end):
             self.names.update(_PARAMETER.findall(match[1]))
+        handler = _HANDLER.search(code, start, end)
+        if handler and "createServerFn" in code[start:end]:
+            schema = _VALIDATOR.search(code, start, handler.start())
+            # `z.object({ name: ... })` right here, or the name of a schema
+            inline = schema and schema[1] == "z."
+            text = code[schema.start(1) : handler.start()] if inline else schema and schema[1]
+            is_function = schema and code[schema.end() :].lstrip()[:2] == "=>"  # d => d
+            if not schema or is_function or self._keeps_input(text):
+                self.names.update(set(bound_names(handler[1])) - _FROM_SERVER)
 
     def has(self, position: int) -> bool:
         """Is the expression that starts here a value from the request?"""

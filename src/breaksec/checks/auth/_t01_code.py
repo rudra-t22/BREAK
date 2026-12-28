@@ -48,6 +48,7 @@ _IMPORT = re.compile(r"^import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,3
 INLINE_ACTION = re.compile(
     r"(\([^()]{0,500}\))\s*(?::[^{}]{0,100})?(?:=>\s*)?(\{)\s*[\"']use server[\"']"
 )
+_DEFAULT_NAME = re.compile(r"export\s++default\s++(?:\w++\()*+(\w++)\)*+\s*+;?\s*+$")
 _ENDINGS = ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
 
 
@@ -176,6 +177,16 @@ def find_declaration(repo: Repo, path: str, name: str) -> tuple[str, Piece] | No
         if piece.default if original == "default" else piece.name == original:
             return file, piece
     return None
+
+
+def default_export(source: Source) -> list[tuple[int, int]]:
+    """Where `export default function A` is, or `export default A` and the A it means."""
+    for piece in source.pieces:
+        if piece.default:
+            name = _DEFAULT_NAME.search(source.bare[piece.start : piece.end])
+            named = source.by_name.get(name[1]) if name and not piece.name else None
+            return [(p.start, p.end) for p in (named, piece) if p]
+    return []
 
 
 def bound_names(target: str) -> list[str]:
