@@ -13,9 +13,9 @@ from __future__ import annotations
 import re
 
 from breaksec.checks.commerce._code import (
-    OTHER_METHODS,
     Proofs,
     Write,
+    all_writes,
     functions,
     in_browser,
     is_entry,
@@ -24,9 +24,8 @@ from breaksec.checks.commerce._code import (
     reached_from,
     request_names,
     root,
-    writes,
 )
-from breaksec.checks.commerce.t06_webhooks import is_webhook_file
+from breaksec.checks.commerce.t06_webhooks import is_webhook
 from breaksec.models import Finding, Label, Repo
 
 # Columns that say "this one has paid", whatever the table is.
@@ -91,13 +90,13 @@ def check(repo: Repo) -> list[Finding]:
         if re.search(r"(?:^|/)admin/", path):
             continue
         # Providers send a POST. Another method in the same file is not the webhook.
-        if function.piece.name not in OTHER_METHODS and is_webhook_file(path, function.source.code):
+        if is_webhook(function):
             continue
         browser = in_browser(function)
         callers = [function] if browser or is_entry(function) else reached.get(function.key, [])
         if not callers:
             continue  # nobody we know of can start it
-        found = writes(function.source, function.piece.start, function.piece.end)
+        found = all_writes(repo, function)
         names = request_names(function) if found else set()
         for write in found:
             theirs = set(names)

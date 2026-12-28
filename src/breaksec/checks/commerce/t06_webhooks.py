@@ -12,15 +12,18 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from functools import lru_cache
 from itertools import islice
 
+from breaksec.checks.auth._t01_code import parse
 from breaksec.checks.commerce._code import (
     OTHER_METHODS,
     Function,
     Proofs,
     code_files_by_name,
     functions,
+    helper_text,
     imported_names,
     line_of,
     without_comments,
@@ -58,6 +61,7 @@ _CHECKS_SENDER = re.compile(
         \.verify\s{0,9}\(
       | \bevents\.retrieve\s{0,9}\(   # asks Stripe for the event itself
       | \bwebhooks\.unmarshal\s{0,9}\(  # Paddle
+      | \bsync\.processWebhook\(  # Replit's stripe-replit-sync, which checks the signature
       | \bWebhooks\(\s{0,9}\{\s{0,99}webhookSecret\b  # Polar's Webhooks({ webhookSecret, ... })
       # A helper whose name says it: verifyStripeSignature(...), validateEvent(...)
       | \b\w{0,30}(?:verif|valid)\w{0,30}(?:signature|webhook|event|hmac|stripe)\w{0,30}\s{0,9}\(
@@ -65,7 +69,9 @@ _CHECKS_SENDER = re.compile(
       | (?:Bearer\ \$\{|[!=]==?\s?)process\.env\.\w{0,40}SECRET""",
     re.VERBOSE | re.IGNORECASE,
 )
-_READS_BODY = r"(?:await\s{1,9}\w{1,50}\.json\(\)|\bJSON\.parse\(|\breq(?:uest)?\.body\b)"
+_READS_BODY = (
+    r"(?:await\s{1,9}(?:c\.req|\w{1,50})\.json\(\)|\bJSON\.parse\(|\breq(?:uest)?\.body\b)"
+)
 _READS = re.compile(_READS_BODY)
 # constructEvent gives back the event, so nothing else should make one from the message.
 _UNCHECKED_EVENT = re.compile(rf"\bevent\s{{0,9}}(?::[\w. ]{{1,50}})?=\s{{0,9}}{_READS_BODY}")
@@ -98,6 +104,15 @@ _HOW = (
     "messages too."
 )
 
+
+_HOW_ROUTE = (
+    "Check Stripe's signature before you use anything in the message: "
+    "stripe.webhooks.constructEvent(rawBody, signature, webhookSecret). It needs the message "
+    "exactly as it was sent. In Express, give this route express.raw({ type: "
+    '"application/json" }) and put it above app.use(express.json()); then req.body is the raw '
+    "message. In Hono, use await c.req.text(). Fastify needs a plugin that keeps the raw body. "
+    "Other providers sign their messages too."
+)
 
 # The answer of a check, saved under a name: const ok = verifySignature(...)
 _SAVED_ANSWER = re.compile(
@@ -146,22 +161,46 @@ def check(repo: Repo) -> list[Finding]:
             line = line_of(code, handler.start())
             finding = _judge(helpers, path, code, line, path in proven)
             findings += [finding] if finding else []
-    return findings
+    # An edge function with Hono has routes in a file that is a route itself: report it once.
+    routes = list(_check_routes(repo, proofs))
+    with_routes = {f.path for f in routes}
+    return [f for f in findings if f.path not in with_routes] + routes
+
+
+def _check_routes(repo: Repo, proofs: Proofs) -> Iterator[Finding]:
+    """The same for a webhook in an Express, Hono or Fastify app."""
+    for function in functions(repo):
+        if not (function.routes and is_webhook(function)):
+            continue
+        route, code, helpers = function.routes[0], function.text, helper_text(repo, function)
+        if _checks_sender(helpers) and not _is_hollow(helpers):
+            continue  # in middleware, or in a function that gets the message
+        line = parse(repo.files[route.path]).line(route.start)
+        finding = _judge([], route.path, code, line, proofs.has(function))
+        if finding:
+            how = finding.guidance if finding.guidance != _HOW else _HOW_ROUTE
+            yield replace(finding, guidance=how)
+
+
+def is_webhook(function: Function) -> bool:
+    """Does the payment provider call this function? Then this check judges it, not t06_paid.py."""
+    if function.routes:
+        posts = [route for route in function.routes if route.method in ("POST", "ALL")]
+        return any(_is_payment_webhook(route.url, function.text) for route in posts)
+    if function.piece.name in OTHER_METHODS:
+        return False
+    return is_webhook_file(function.path, function.source.code)
 
 
 @lru_cache(maxsize=1_000)  # asked once for every function of a file
 def is_webhook_file(path: str, code: str) -> bool:
-    """Is this the webhook's own file? Then this check judges it, not t06_paid.py."""
+    """Is this the webhook's own file?"""
     return bool(_ROUTE.search(path) and _is_payment_webhook(path, code))
 
 
 def _webhook_functions(repo: Repo) -> Iterator[Function]:
     # A check in GET or PUT says nothing about the POST that the provider sends.
-    return (
-        f
-        for f in functions(repo)
-        if f.piece.name not in OTHER_METHODS and is_webhook_file(f.path, f.source.code)
-    )
+    return (f for f in functions(repo) if not f.routes and is_webhook(f))
 
 
 def _is_payment_webhook(path: str, code: str) -> bool:

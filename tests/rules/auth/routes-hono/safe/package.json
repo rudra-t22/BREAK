@@ -1,0 +1,1 @@
+{ "dependencies": { "hono": "4", "drizzle-orm": "0.39" } }

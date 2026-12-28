@@ -1,13 +1,14 @@
 """Find the database calls in a piece of code: Supabase, Prisma, Drizzle and Model.create().
 
-Used by threats 2 and 8. Raw SQL and other libraries are not recognised.
+Used by threats 2 and 8. Raw SQL is in _t02_sql.py. Other libraries are not
+recognised.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from typing import NamedTuple
 
 from breaksec.checks.auth._t01_code import Source
 
@@ -47,8 +48,7 @@ PUBLIC = re.compile(
 MAX_CHAIN = 40  # calls in one chain; only matters in hostile files
 
 
-@dataclass(frozen=True)
-class Query:
+class Query(NamedTuple):
     start: int
     table: str
     supabase: bool
@@ -56,6 +56,7 @@ class Query:
     filters: list[tuple[str, int]]  # (column, where the value starts)
     stored: list[int]  # where the values that are written start
     method: str  # the first call: select, insert, update...
+    sets: tuple[tuple[str, int], ...] = ()  # in raw SQL: (column, where its new value starts)
 
 
 def entries(source: Source, opener: int) -> Iterator[tuple[str, int, int]]:

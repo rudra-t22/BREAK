@@ -15,6 +15,7 @@ from collections.abc import Iterator
 
 from breaksec.checks.auth._app_kind import Kind, app_of, is_admin_file, runs_in_browser
 from breaksec.checks.auth._policies import Who, rules_for
+from breaksec.checks.auth._routes import Routes
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import (
     Piece,
@@ -26,6 +27,7 @@ from breaksec.checks.auth._t01_code import (
 )
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import PUBLIC, Query, queries
+from breaksec.checks.auth._t02_routes import risky_calls
 from breaksec.models import Finding, Label, Repo
 
 _ID = re.compile(r"(?:^|_)(?:id|uuid)$|[a-z]Id$")
@@ -69,6 +71,10 @@ _MESSAGE = (
     "This {} an object by an id from the request, and BREAK saw nothing that checks whose object "
     "it is. If ids can be guessed or leak, one user could reach another's data. With Supabase, "
     "row-level security may already prevent this, unless this code uses the secret key."
+)
+_ROUTE_MESSAGE = (
+    "This route {} an object by an id from the request, and BREAK saw nothing that checks whose "
+    "object it is. If ids can be guessed or leak, one user could reach another's data."
 )
 _BROWSER_MESSAGE = (
     'This browser code {} a row of "{}" by an id from the address. Only the database can refuse '
@@ -132,11 +138,14 @@ def _skips_rls(repo: Repo, path: str, source: Source) -> bool:
     return any(file and _SKIPS_RLS.search(parse(repo.files[file]).code) for file in files)
 
 
-def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Finding]:
+def _check_file(routes: Routes, path: str, protected: set[str]) -> Iterator[Finding]:
+    access = routes.access
     source = parse(access.repo.files[path])
     found: list[Query] = []
     kind = app_of(access.repo, path)[1]
-    for piece in source.pieces if not source.is_client else ():
+    for piece, handles in routes.pieces(path) if not source.is_client else ():
+        if handles:
+            continue
         if runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
             continue
         calls = queries(source, piece.start, piece.end)
@@ -152,6 +161,22 @@ def _check_file(access: Access, path: str, protected: set[str]) -> Iterator[Find
     for query in found:
         message = _MESSAGE.format("changes or deletes" if query.writes else "loads")
         yield _finding(path, source.line(query.start), message)
+
+
+def _check_routes(routes: Routes, path: str) -> Iterator[Finding]:
+    """The same for the handlers of Express, Hono and Fastify in this file."""
+    source = parse(routes.repo.files[path])
+    for piece, handles in routes.pieces(path):
+        # Threat 1 looks at the admin routes. Another company's server calls the webhooks.
+        handles = tuple(r for r in handles if not r.is_admin and "webhook" not in r.url.lower())
+        if not handles:
+            continue
+        level = min(map(routes.guard_level, handles))
+        if max(level, routes.access.level(path, piece.start, piece.end)) is Level.ADMIN:
+            continue
+        for query in risky_calls(routes.repo, path, piece, handles, _is_risky, _tied_to_visitor):
+            message = _ROUTE_MESSAGE.format("changes or deletes" if query.writes else "loads")
+            yield _finding(path, source.line(query.start), message)
 
 
 def _check_browser(repo: Repo, app: tuple[str, Kind], paths: list[str]) -> Iterator[Finding]:
@@ -193,7 +218,7 @@ def _finding(path: str, line: int, message: str) -> Finding:
 
 
 def check(repo: Repo) -> list[Finding]:
-    access, protected = Access(repo), _tables_with_policies(repo)
+    routes, protected = Routes(Access(repo)), _tables_with_policies(repo)
     paths = [path for path in repo.files if is_code(path)]
     paths = [path for path in paths if not is_admin_file(path, app_of(repo, path)[1])]
     # A webhook is called by another company's server, so there is no signed-in visitor.
@@ -201,11 +226,12 @@ def check(repo: Repo) -> list[Finding]:
     findings = []
     in_browser: dict[tuple[str, Kind], list[str]] = {}
     for path in paths:
+        findings += _check_routes(routes, path)
         app = app_of(repo, path)
         if app[1] is not Kind.BROWSER:
-            findings += _check_file(access, path, protected)
+            findings += _check_file(routes, path, protected)
         if app[1] is not Kind.OTHER:
             in_browser.setdefault(app, []).append(path)
     for app, files in in_browser.items():
         findings += _check_browser(repo, app, files)
-    return findings
+    return list(dict.fromkeys(findings))

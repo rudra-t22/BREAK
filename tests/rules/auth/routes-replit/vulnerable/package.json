@@ -1,0 +1,1 @@
+{ "type": "module", "dependencies": { "express": "4", "drizzle-orm": "0.39" }, "devDependencies": { "vite": "5" } }
