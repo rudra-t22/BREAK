@@ -38,7 +38,7 @@ rules:
               def $FUNC(..., $ARG: int, ...):
                 ...
           - pattern-not-inside: | # FastAPI fills these in itself, such as db=Depends(get_db)
-              def $FUNC(..., $ARG=Depends(...), ...):
+              def $FUNC(..., $ARG=Depends($GIVEN, ...), ...):
                 ...
           - metavariable-regex: { metavariable: $METHOD, regex: "^(route|get|post|put|patch)$" }
           - metavariable-regex: { metavariable: $URL, regex: "^[^<]{0,300}(<(?!int:)[^<]{0,100}){0,9}$|\\{" }

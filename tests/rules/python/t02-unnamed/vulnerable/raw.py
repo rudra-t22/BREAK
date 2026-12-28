@@ -16,3 +16,10 @@ def diary(entry_id):
 def drop(thing_id):
     db().execute("DELETE FROM things WHERE id = ?", (thing_id,))
     return "ok"
+
+
+@app.route("/recipes/<int:recipe_id>/delete", methods=["POST"])
+@login_required
+def remove_recipe(recipe_id):
+    db().execute(text("DELETE FROM recipes WHERE id = :id"), {"id": recipe_id})
+    return ""

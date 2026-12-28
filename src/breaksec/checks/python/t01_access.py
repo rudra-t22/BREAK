@@ -210,6 +210,13 @@ def _owned(repo: Repo, trees: list) -> set[str]:
     return owned
 
 
+def _sql(value: ast.expr) -> str:
+    """The SQL in execute("select ..") or execute(text("select .."))."""
+    if isinstance(value, ast.Call):
+        return t.text_of(value.args[0]) if value.args else ""
+    return t.text_of(value)
+
+
 def _lookup(function: t.Function, params: set[str]) -> tuple[ast.Call, str, bool] | None:
     """The first call that loads a record by an id from the address: (call, model, is SQL)."""
     for node in t.walk(function):
@@ -219,9 +226,9 @@ def _lookup(function: t.Function, params: set[str]) -> tuple[ast.Call, str, bool
         last = name.split(".")[-1]
         values = [*node.args, *(k.value for k in node.keywords)]
         if last == "execute" and len(values) > 1:
-            sql = values[0].args[0] if isinstance(values[0], ast.Call) else values[0]
-            found = _SQL.match(t.text_of(sql))
-            where = t.text_of(sql).lower().partition(" where ")[2]
+            sql = _sql(values[0])
+            found = _SQL.match(sql)
+            where = sql.lower().partition(" where ")[2]
             if not found or "id" not in where or _SQL_OWNER.search(where):
                 continue
             if _SQL_OWNER.search(found[2]):  # a public profile reads the users table
@@ -244,7 +251,8 @@ def _lookup(function: t.Function, params: set[str]) -> tuple[ast.Call, str, bool
 def _changes(function: t.Function, call: ast.Call, is_sql: bool) -> bool:
     """Is the record that this call loads then edited or deleted? A view counter doesn't count."""
     if is_sql:
-        return not t.text_of(call.args[0]).lstrip().lower().startswith("select")
+        first = call.args[0] if call.args else call.keywords[0].value
+        return not _sql(first).lstrip().lower().startswith("select")
     rows = set()
     for names, value in t.assignments(function):
         if any(node is call for node in ast.walk(value)):

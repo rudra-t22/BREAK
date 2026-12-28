@@ -26,3 +26,15 @@ def diary_raw(entry_id):
 @login_required
 def thing(thing_id):
     return dict(db().execute("SELECT * FROM things WHERE id = ?", (thing_id,)).fetchone())
+
+
+@app.route("/recipes/<int:recipe_id>")
+@login_required
+def recipe(recipe_id):
+    return dict(db().execute(text("SELECT * FROM recipes WHERE id = :id"), {"id": recipe_id}))
+
+
+@app.route("/built/<int:recipe_id>")
+@login_required
+def built(recipe_id):
+    return dict(db().execute(recipe_query(), {"id": recipe_id}))

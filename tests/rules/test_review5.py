@@ -34,7 +34,7 @@ DELETE = "await db.delete(users).where(eq(users.id, req.params.id));"
 @pytest.mark.parametrize(
     "route",
     [
-        f'app.post("/admin/users/:id", async (req, res) => {{ {DELETE} res.redirect("/admin"); }});',
+        f'app.post("/admin/users/:id", async (req, res) => {{ {DELETE} res.redirect("/admin"); }});',  # noqa: E501
         f'app.post("/admin/users/:id/status", async (req, res) => {{ {DELETE} }});',
         "const adminLayout = (req, res, next) => next();\n"
         f'app.post("/admin/users/:id", adminLayout, async (req, res) => {{ {DELETE} }});',
