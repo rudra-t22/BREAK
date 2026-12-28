@@ -13,7 +13,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-
 LIMIT = 2_000_000
 HEX = re.compile("[0-9a-f]{64}")
 WARNING = "Cannot trust saved dismissals. Showing all findings. Check BREAK's local data folder."
@@ -117,13 +116,11 @@ class State:
         try:
             if _read(target, LIMIT) != self.original or _read(home / "key", 32) != self.key:
                 raise ValueError("State changed while scanning")
-            with tempfile.NamedTemporaryFile(dir=home, delete=False) as stream:
-                temp = Path(stream.name)
+            with tempfile.NamedTemporaryFile(dir=home, delete_on_close=False) as stream:
                 stream.write(data)
-            try:
-                temp.replace(target)
-            finally:
-                temp.unlink(missing_ok=True)
+                stream.close()
+                Path(stream.name).replace(target)
+            self.original = data
         finally:
             lock.unlink(missing_ok=True)
 

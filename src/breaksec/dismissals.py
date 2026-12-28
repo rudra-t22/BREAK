@@ -23,7 +23,9 @@ def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
         if text is None:
             continue
         lines = text.split("\n")
+        context = {}
         groups = defaultdict(list)
+        line_ids = {}
         for i in indices:
             f = findings[i]
             if f.rule_id.startswith("breaksec.t13.") or f.rule_id in WHOLE_FILE:
@@ -31,7 +33,10 @@ def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
             elif 0 <= f.start < f.end <= len(text):
                 code = text[f.start : f.end]
             elif f.start == f.end == 0 and 1 <= f.line <= len(lines):
-                code = lines[f.line - 1].strip()
+                if f.line not in line_ids:
+                    code = lines[f.line - 1].strip()
+                    line_ids[f.line] = digest(key, "line", code) if code else ""
+                code = line_ids[f.line]
                 if not code:
                     continue
             else:
@@ -47,8 +52,10 @@ def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
             contexts = []
             for i in ordered:
                 line = findings[i].line
-                nearby = lines[max(0, line - 2) : line + 1]
-                contexts.append(digest(key, *nearby, str(findings[i].start - findings[i].end)))
+                if line not in context:
+                    nearby = lines[max(0, line - 2) : line + 1]
+                    context[line] = digest(key, *nearby)
+                contexts.append(context[line])
             batch = digest(key, identity, *contexts)
             for number, i in enumerate(ordered):
                 result[i] = digest(key, batch, str(number))
@@ -64,7 +71,7 @@ def short_ids(codes: list[str]) -> dict[str, str]:
 
 @dataclass(frozen=True)
 class Tagged(Finding):
-    id: str
+    id: str = ""
 
 
 def badge(finding: Finding) -> str:

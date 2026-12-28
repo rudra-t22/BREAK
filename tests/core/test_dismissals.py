@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -155,3 +156,53 @@ def test_stale_update_cannot_erase_other_changes(app):
     with pytest.raises(ValueError):
         second.save(app.root)
     assert local_state.load(app.root).records == first.records
+
+
+def test_hostile_file_name_never_reaches_state_or_listing(app, monkeypatch, capsys):
+    name = "a\n\x1b[2Jfake.js"
+    repo = replace(app, files={name: "bad()"})
+    monkeypatch.setattr(cli, "load_repo", lambda _: repo)
+    monkeypatch.setattr(cli, "scan", lambda *_: ScanResult([finding(path=name)]))
+    root = str(app.root)
+    assert cli.main(["scan", root, "--format", "json"]) == 1
+    code = json.loads(capsys.readouterr().out)["findings"][0]["id"]
+    assert cli.main(["dismiss", code, root]) == 0
+    assert cli.main(["dismissed", root]) == 0
+    listing = capsys.readouterr().out
+    assert "fake.js" in listing and name not in listing and "\x1b" not in listing
+    assert b"fake.js" not in (local_state.folder() / "dismissals.dat").read_bytes()
+
+
+def test_warning_reaches_cli_on_unreadable_state(app, monkeypatch, capsys):
+    def denied(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(local_state, "_read", denied)
+    assert cli.main(["scan", str(app.root), "--format", "json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["warnings"] and data["dismissed"] == 0
+    assert len(data["findings"]) == 1
+
+
+def test_failed_replace_preserves_saved_state(app, monkeypatch):
+    state = local_state.load(app.root)
+    state.records["a" * 64] = "original"
+    state.save(app.root)
+    state.records.clear()
+
+    def interrupted(*args):
+        raise OSError
+
+    monkeypatch.setattr(Path, "replace", interrupted)
+    with pytest.raises(OSError):
+        state.save(app.root)
+    assert local_state.load(app.root).records == {"a" * 64: "original"}
+    assert {f.name for f in local_state.folder().iterdir()} == {"key", "dismissals.dat"}
+
+
+def test_refuse_junction_even_if_link_creation_is_unavailable(app, monkeypatch):
+    home = local_state.folder()
+    home.mkdir(mode=0o700)
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == home)
+    assert read_state(app) is None
+    assert not list(home.iterdir())
