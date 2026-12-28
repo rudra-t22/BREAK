@@ -64,7 +64,7 @@ def _semgrep_path() -> str:
     for folder in folders:
         if (folder / exe).is_file():
             return str(folder / exe)
-    raise SemgrepUnusable(f"Semgrep not found in {folders[0]}. Install requirements.txt.")
+    raise SemgrepUnusable(f"Semgrep not found in {folders[0]}. Install BREAK again.")
 
 
 # Two rule files take most of the time, so in a large repo they see only the files in which they
@@ -218,33 +218,52 @@ def _is_too_deep(text: str) -> bool:
     return False
 
 
+def _environment(semgrep: str, work: Path) -> dict[str, str]:
+    """Semgrep starts its helper `pysemgrep` by name, so PATH decides which one runs. A fake one,
+    for example in the scanned project's own .venv, could answer "nothing found". So PATH only
+    has the folder of our Semgrep and the system's own programs."""
+    if sys.platform == "win32":
+        system = [str(Path(os.environ["SYSTEMROOT"]) / "System32")]
+    else:
+        system = ["/usr/bin", "/bin"]
+    # PYTHONPATH and similar settings could make Semgrep load other code too.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("SEMGREP_", "PYTHON"))}
+    return env | {
+        "PATH": os.pathsep.join([str(Path(semgrep).parent), *system]),
+        "SEMGREP_SETTINGS_FILE": str(work / "settings.yml"),
+        "PYTHONUTF8": "1",
+    }
+
+
 def _run(work: Path, part: Part, deadline: float) -> dict[str, Any]:
-    cmd = [_semgrep_path(), "scan", "--json", "--quiet", f"--timeout={part.rule_seconds}"]
+    semgrep = _semgrep_path()
+    cmd = [semgrep, "scan", "--json", "--quiet", f"--timeout={part.rule_seconds}"]
     for rules in part.rules:
         cmd += ["--config", str(rules)]
     cmd += ["--metrics=off", "--disable-version-check"]  # no network use
     cmd += ["--disable-nosem"]  # a comment in the repo must not hide a finding
     cmd += ["--no-git-ignore", "--no-rewrite-rule-ids", "--max-target-bytes=0"]
     cmd += ["--max-memory=2000", "src"]  # megabytes
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SEMGREP_")}
-    env |= {"SEMGREP_SETTINGS_FILE": str(work / "settings.yml"), "PYTHONUTF8": "1"}
     seconds = min(SCAN_TIMEOUT_SECONDS, max(deadline - time.monotonic(), 0))
     if not seconds:
         raise SemgrepError(f"no time left after {TOTAL_TIMEOUT_SECONDS} seconds in total")
     try:
-        status, out, err = run_program(cmd, work, seconds, env)
+        status, out, err = run_program(cmd, work, seconds, _environment(semgrep, work))
     except subprocess.TimeoutExpired:
         raise SemgrepError(f"stopped after {seconds:.0f} seconds") from None
     except OSError as error:
         if getattr(error, "winerror", None) == START_BLOCKED_BY_WINDOWS:
             raise SemgrepUnusable(BLOCKED) from None
-        raise
+        raise SemgrepUnusable(f"Semgrep could not start ({error}). Install BREAK again.") from None
     if status & 0xFFFFFFFF == BLOCKED_BY_WINDOWS:
         raise SemgrepUnusable(BLOCKED)
     if status != 0:
         details = (err or out).decode("utf-8", "replace")[-2000:]
         raise SemgrepError(f"Semgrep exited with status {status}: {details}")
-    return json.loads(out)
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise SemgrepError("Semgrep's answer could not be read") from None
 
 
 def parse_output(data: dict[str, Any], repo: Repo, real_path: dict[str, str]) -> ScanResult:

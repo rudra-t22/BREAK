@@ -1,9 +1,12 @@
 """Test the scan and fix loop with a small rule of its own, not a Builder's rule."""
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -168,6 +171,53 @@ def test_a_block_by_windows_is_explained(fixer, app, monkeypatch, capsys):
     monkeypatch.setattr(semgrep_runner, "run_program", lambda *_: (0xC0E90002, b"", b""))
     assert cli.main(["scan", str(app)]) == 2
     assert "Smart App Control blocked" in capsys.readouterr().out
+
+
+def test_a_fake_helper_on_path_does_not_run(fixer, app, tmp_path, monkeypatch, capsys):
+    """Semgrep starts `pysemgrep` by name. A fake one answered "nothing found" for it."""
+    (app / "a.js").write_text("bad();\n")
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    if sys.platform == "win32":  # any other program will do: it gives no findings
+        shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32/whoami.exe", fake / "pysemgrep.exe")
+    else:
+        empty = '{"results": [], "errors": []}'
+        (fake / "pysemgrep").write_text(f"#!/bin/sh\necho '{empty}'\n")
+        (fake / "pysemgrep").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    assert cli.main(["scan", str(app)]) == 1
+    assert "a.js:1" in capsys.readouterr().out
+
+
+def test_python_settings_do_not_reach_semgrep(fixer, app, tmp_path, monkeypatch, capsys):
+    (app / "a.js").write_text("bad();\n")
+    marker = tmp_path / "ran"
+    (tmp_path / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    result = semgrep_runner.run_semgrep(load_repo(app))
+    assert [f.line for f in result.findings] == [1]
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "answer, message",
+    [
+        (OSError(193, "not a valid program"), "Semgrep could not start"),
+        ((0, b"not json", b""), "Semgrep's answer could not be read"),
+    ],
+)
+def test_a_broken_semgrep_is_explained(fixer, app, monkeypatch, capsys, answer, message):
+    (app / "a.js").write_text("bad();\n")
+
+    def broken(*_):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(semgrep_runner, "run_program", broken)
+    assert cli.main(["scan", str(app)]) == 2
+    out = capsys.readouterr().out
+    assert message in out and "INCOMPLETE" in out
 
 
 def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsys):
