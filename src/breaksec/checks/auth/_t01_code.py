@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 from pathlib import PurePosixPath
 from posixpath import dirname, join, normpath
 
@@ -57,6 +58,12 @@ _REQUIRE = re.compile(
 )
 _DEFAULT_NAME = re.compile(
     r"(?:export\s++default\s|module\.exports\s?=)\s*+(?:\w++\()*+(\w++)\)*+\s*+;?\s*+$"
+)
+# export * from "./a", export { a as b } from "./a", module.exports.a = require("./a")
+_PASSED_ON = re.compile(
+    r"^(?:export\s(?:(\*)|\{([^{}]{1,500})\})\s?from\s|(?:module\.)?exports\.(\w{1,80})\s?=\s?"
+    r"require\(\s?)[\"']([^\"'\n]{1,300})[\"']",
+    re.MULTILINE,
 )
 _ENDINGS = ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
 
@@ -176,14 +183,43 @@ def imported_file(repo: Repo, path: str, source: str) -> str | None:
     elif source.startswith(("@/", "~/")):
         # Usually the project folder or its src/. This file is somewhere below that.
         bases = [(folder / source[2:]).as_posix() for folder in PurePosixPath(path).parents[:20]]
-    elif source.startswith("@shared/"):  # in apps made by Replit
-        bases = [(folder / source[1:]).as_posix() for folder in PurePosixPath(path).parents[:20]]
+    elif source.startswith(("@", "#", "src/")):
+        # @shared/schema or @controllers/admin: usually named after the folder that they mean.
+        short = source.lstrip("@#")
+        folders = PurePosixPath(path).parents[:20]
+        bases = [(folder / src / short).as_posix() for folder in folders for src in ("", "src")]
     else:
         return None  # an npm package
     # TypeScript lets you write "./auth.js" for auth.ts.
     bases += [base.removesuffix(".js") for base in bases if base.endswith(".js")]
     files = (base + ending for base in bases for ending in _ENDINGS)
     return next((f for f in files if f in repo.files and is_code(f)), None)
+
+
+def exported_by(repo: Repo, file: str, name: str) -> tuple[str, str]:
+    """An index.ts often only passes on what other files export. Which file really has `name`?"""
+    for _ in range(3):
+        source = parse(repo.files[file])
+        if name in source.by_name:
+            break
+        for match in islice(_PASSED_ON.finditer(source.code), 100):
+            other = imported_file(repo, file, match[4])
+            if not other:
+                continue
+            if match[1] == "*" and name in parse(repo.files[other]).by_name:
+                file = other
+                break
+            if match[3] == name:  # module.exports.users = require("./users")
+                file, name = other, "default"
+                break
+            words = [part.split() for part in (match[2] or "").split(",")]
+            original = next((w[0] for w in words if w and w[-1] == name), "")
+            if original:  # export { default as users } from "./users"
+                file, name = other, original
+                break
+        else:
+            break
+    return file, name
 
 
 def find_declaration(repo: Repo, path: str, name: str) -> tuple[str, Piece] | None:
@@ -193,6 +229,8 @@ def find_declaration(repo: Repo, path: str, name: str) -> tuple[str, Piece] | No
         return path, source.by_name[name]
     original, origin = source.imports.get(name, ("", ""))
     file = imported_file(repo, path, origin)
+    if file and original != "default":
+        file, original = exported_by(repo, file, original)
     for piece in parse(repo.files[file]).pieces if file else ():
         if piece.default if original == "default" else piece.name == original:
             return file, piece

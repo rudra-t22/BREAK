@@ -32,7 +32,6 @@ from breaksec.report import as_json
 from breaksec.safety import UnsafePathError, load_repo, printable_name, write_file
 from breaksec.ui import Screen, use_safe_encoding
 
-
 MAX_FIXES = 100  # each one needs its own Semgrep run of a few seconds
 
 

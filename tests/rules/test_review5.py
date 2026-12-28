@@ -131,7 +131,8 @@ def test_keys_in_test_folders_stay_as_something_to_check():
         return Finding(rule, "tests/a", 1, "", "", Label.DETECT_ONLY, "", "")
 
     keys = [found("breaksec.t03.python-secret-key-in-code"), found("breaksec.t13.env-file-tracked")]
-    kept = engine._without_tests([*keys, found("breaksec.t01.admin-without-check")])
+    others = [found("breaksec.t01.admin-without-check")]
+    kept = engine._without_tests(keys + others, frozenset({"tests/a"}))
     assert [f.rule_id for f in kept] == [f.rule_id for f in keys]
     assert {f.label for f in kept} == {Label.MANUAL_CHECK}
 

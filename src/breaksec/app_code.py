@@ -16,9 +16,7 @@ from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES, PAGE_SUFFIXES, is_test_code
 
 # from "./tests", import("./tests") and require("./tests")
-_IMPORT = re.compile(
-    r"(?:\bfrom|\bimport|\brequire)\s{0,9}\(?\s{0,9}[\"']([^\"'\n]{1,300})[\"']"
-)
+_IMPORT = re.compile(r"(?:\bfrom|\bimport|\brequire)\s{0,9}\(?\s{0,9}[\"']([^\"'\n]{1,300})[\"']")
 # Python: from school.tests import views, import school.tests, and Django's include("school.tests")
 _PYTHON_IMPORT = re.compile(
     r"^[ \t]{0,40}from[ \t]{1,9}([\w.]{1,200})[ \t]{1,9}import\b[ \t(]{0,9}([\w, \t]{0,300})"

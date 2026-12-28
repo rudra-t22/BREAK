@@ -19,6 +19,7 @@ from breaksec.checks.auth._t01_code import INLINE_ACTION, Source, default_export
 from breaksec.checks.auth._t01_middleware import middleware_level
 from breaksec.models import Finding, Label, Repo
 
+_MAX_WARNINGS = 10
 _METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 _RENAMED = re.compile(r"\b(\w{1,80}) as (GET|POST|PUT|PATCH|DELETE)\b")  # export { a as GET }
 _ONLY_REDIRECTS = re.compile(
@@ -159,6 +160,21 @@ def _check_route(routes: Routes, route: Route) -> Finding | None:
     line = parse(files[route.path]).line(route.start)
     message = message.format(kind="route")
     return Finding(rule, route.path, line, message, _GUIDANCE, Label.DETECT_ONLY, cwe, owasp)
+
+
+def not_checked(repo: Repo) -> list[str]:
+    """Warnings about routes of Express, Hono or Fastify that BREAK can't follow."""
+    lost = Routes(Access(repo)).not_followed()
+    warnings = [
+        f"ONLY PARTLY CHECKED: {count} route(s) in {path}: BREAK can't work out their address or "
+        "find their code. Check yourself who may use them"
+        for path, count in list(lost.items())[:_MAX_WARNINGS]
+    ]
+    if len(lost) > _MAX_WARNINGS:
+        warnings.append(
+            f"ONLY PARTLY CHECKED: {len(lost) - _MAX_WARNINGS} more file(s) with such routes"
+        )
+    return warnings
 
 
 def check(repo: Repo) -> list[Finding]:
