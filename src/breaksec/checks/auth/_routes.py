@@ -1,0 +1,429 @@
+"""Find the routes of Express, Hono and Fastify, which are registered by a call.
+
+Next.js finds a handler by its file name. These servers have lines such as
+`app.get("/api/notes/:id", requireLogin, handler)` instead. This file turns each of them into a
+`Route`: the method, the full path, what runs before the handler, and where the handler is.
+What runs before it can also stand in an earlier `app.use(...)`, or in the file that mounts the
+router: `app.use("/admin", requireAdmin, adminRouter)`.
+"""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_left
+from collections.abc import Iterator
+from functools import lru_cache
+from itertools import islice
+from typing import NamedTuple
+
+from breaksec.checks.auth._app_kind import is_admin_path
+from breaksec.checks.auth._t01_access import Access, Level
+from breaksec.checks.auth._t01_code import (
+    Piece,
+    Source,
+    default_export,
+    find_declaration,
+    imported_file,
+    parse,
+)
+from breaksec.models import Repo
+
+# const app = express(), express.Router(), new Hono<Env>(), Fastify({ logger: true })
+_CREATED = re.compile(
+    r"(?:\b(?:const|let|var)\s{1,9}|\bthis\.)(\w{1,60})(?:\s?:[^=\n]{0,100})?\s?=\s{0,9}"
+    r"(?:await\s)?(?:express\(|(?:express\.)?Router\(|new\s(?:\w{1,20})?Hono\b[^(\n]{0,200}\("
+    r"|[fF]astify\(|require\([^()\n]{1,20}\)(?:\.Router)?\()"
+)
+# registerRoutes(app: Express), and without types: (app) => or function (router)
+_GIVEN = re.compile(
+    r"\b(\w{1,60})\s?:\s?(?:\w{1,20}\.)?(?:Express|Application|I?Router|FastifyInstance|Hono)\b"
+    r"|(?:\bfunction\s?\w{0,60}\s?|[=(]\s?(?:async\s?)?)\(\s?(app|router|fastify|server)\s?"
+    r"(?:,[^()]{0,100})?\)\s?(?:=>|\{)"
+    r"|\.register\(\s{0,99}(?:async\s?)?\(?(\w{1,60})[^()]{0,60}\)?\s?=>"
+)
+_VERBS = r"(get|post|put|patch|delete|all|use|route|register|addHook|basePath)"
+_CALL = re.compile(
+    rf"(?<![\w.$])(?:this\.)?(\w{{1,60}})\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\("
+)
+_CHAINED = re.compile(rf"\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\(")
+_GIVES_APP = re.compile(r"(?<![\w.$])(\w{1,60})\(([\w\s,]{1,200})\)")  # registerRoutes(app)
+_PREFIX = re.compile(r"\bprefix\s?:\s?[\"'`]([^\"'`\n]{0,200})")
+_REQUIRED = re.compile(r"require\(\s?[\"']([^\"'\n]{1,200})[\"']\s?\)")
+_DOTTED = re.compile(r"[\s.]*((?:[A-Za-z_$][\w$]{0,60}[?!]?\.){0,3}[A-Za-z_$][\w$]{0,60})")
+_SPLITTER = re.compile(r"[,(\[{]")
+_PARAMETER = re.compile(r"(\w{1,60})")
+_HOOKS = ("onRequest", "preValidation", "preHandler")
+
+# A function inside another one, a method of a class, or a function in an object
+_INNER = re.compile(
+    r"^[ \t]{1,80}(?:(?:public|private|protected|static|async|const|let|var|function)\s{1,9}){0,4}"
+    r"(\w{1,80})\s?(?:(?::[^=\n(]{0,100})?=\s?|:\s?)?(?:async\s?)?(?:function\s?\w{0,60}\s?)?"
+    r"(?:<[^()\n]{0,100}>)?\(",
+    re.MULTILINE,
+)
+_BODY = re.compile(r"[^;{}\n]{0,200}\{")
+_NOT_A_NAME = {"if", "for", "while", "switch", "catch", "return", "function", "await"}
+_HELPER_CALL = re.compile(r"(?<![\w.$])((?:\w{1,60}\.){0,3}\w{1,60})\s?\(")
+
+# Middleware that we can't read, judged by its name
+_NO_GUARD = re.compile(r"(?i)limit|log|cors|pars|upload|static|valid|helmet|error")
+_ADMIN_GUARD = re.compile(
+    r"(?i)admin|role|permission|staff|superuser|basic_?auth|bearer_?auth|authorize|restrict"
+)
+_LOGIN_GUARD = re.compile(r"(?i)auth|log_?in|logged|signed|session|jwt|token|protect|user")
+
+# These only tell the visitor whether they are an admin, or let them become one.
+_ABOUT_ME = re.compile(r"/(?:check|me|session|status|verify|whoami)/?$")
+
+MAX_ROUTES = 3_000  # these two only matter in hostile files
+MAX_CALLS = 200  # middleware of one router, or helpers called by one handler
+
+Span = tuple[int, int]
+Place = tuple[str, int, int]  # (file, start, end)
+Router = tuple[str, str]  # (file, the router's name there)
+
+
+class Route(NamedTuple):
+    path: str  # the file with the registration
+    start: int
+    method: str  # GET, POST... or ALL
+    url: str
+    guards: tuple[Place, ...]  # everything that runs before the handler
+    handlers: tuple[tuple[str, Piece], ...]  # empty if we can't find it
+
+    @property
+    def is_admin(self) -> bool:
+        return is_admin_path(self.url.strip("/") + "/") and not _ABOUT_ME.search(self.url)
+
+
+class HelperCall(NamedTuple):
+    """`storage.getNote(id)`: the call, and the function in this repo that it means."""
+
+    start: int
+    arguments: dict[str, Span]  # the helper's name for each value -> the value in the call
+    path: str
+    piece: Piece
+
+
+class _Use(NamedTuple):
+    start: int
+    url: str
+    guards: list[Place]
+
+
+def split(source: Source, opener: int) -> list[Span]:
+    """Where each part between the brackets at `opener` is: `(a, b(c, d))` has two parts."""
+    end, parts = source.pairs.get(opener, opener), []
+    begin = position = opener + 1
+    while position <= end and len(parts) < 50:
+        found = _SPLITTER.search(source.bare, position, end)
+        position = found.start() if found else end
+        if found and found[0] != ",":
+            position = max(source.pairs.get(position, position), position) + 1
+            continue
+        while begin < position and source.code[begin].isspace():
+            begin += 1
+        if begin < position:
+            parts.append((begin, position))
+        begin = position = position + 1
+    return parts
+
+
+def _fields(source: Source, opener: int) -> dict[str, Span]:
+    """`{ preHandler: requireAdmin, handler }` -> where the value of each name is."""
+    fields = {}
+    for start, end in split(source, opener):
+        key = re.compile(r"(\w{1,40})(\s?:\s?)?").match(source.code, start, end)
+        if key:
+            fields[key[1]] = (key.end() if key[2] else start, end)
+    return fields
+
+
+@lru_cache(maxsize=500)
+def _inner(source: Source) -> dict[str, list[Piece]]:
+    """The functions that are not at the top level of a file, by name."""
+    found: dict[str, list[Piece]] = {}
+    for match in _INNER.finditer(source.bare):
+        closer = source.pairs.get(match.end() - 1)
+        body = _BODY.match(source.bare, closer + 1) if closer else None
+        end = source.pairs.get(body.end() - 1) if body else None
+        if end and match[1] not in _NOT_A_NAME:
+            piece = Piece(match[1], match.start(), end + 1, False, False)
+            found.setdefault(match[1], []).append(piece)
+    return found
+
+
+def definitions(repo: Repo, path: str, name: str) -> list[tuple[str, Piece]]:
+    """The functions that `requireAdmin` or `storage.getNote` can mean in this file."""
+    source = parse(repo.files[path])
+    owner, _, name = name.replace("?", "").replace("!", "").rpartition(".")
+    if not owner:
+        place = find_declaration(repo, path, name)
+        if not place:
+            return [(path, piece) for piece in _inner(source).get(name, [])[:5]]
+        if place[1].default and not place[1].name:  # export default requireAdmin
+            start, end = default_export(parse(repo.files[place[0]]))[0]
+            return [(place[0], Piece(name, start, end, True, True))]
+        return [place]
+    owner = owner.rpartition(".")[2]
+    origin = source.imports.get(owner)
+    file = imported_file(repo, path, origin[1]) if origin else path
+    if not file or not (origin or owner in source.by_name):
+        return []
+    for _ in range(2):
+        source = parse(repo.files[file])
+        if name in source.by_name:
+            return [(file, source.by_name[name])]
+        if name in _inner(source):
+            return [(file, piece) for piece in _inner(source)[name][:5]]
+        made = source.by_name.get(origin[0] if origin else owner)  # storage = new PgStorage()
+        made = re.search(r"\bnew (\w{1,80})", source.bare[made.start : made.end]) if made else None
+        place = find_declaration(repo, file, made[1]) if made else None
+        if not place:
+            break
+        file = place[0]
+    return []
+
+
+def helper_calls(repo: Repo, path: str, start: int, end: int) -> Iterator[HelperCall]:
+    """The calls in this handler to functions of this repo."""
+    source = parse(repo.files[path])
+    for match in islice(_HELPER_CALL.finditer(source.bare, start, end), MAX_CALLS):
+        for file, piece in definitions(repo, path, match[1]):
+            helper = parse(repo.files[file])
+            opener = helper.bare.find("(", piece.start, piece.end)
+            words = (_PARAMETER.match(helper.bare, at) for at, _ in split(helper, opener))
+            names = [word[1] if word else "" for word in words]
+            values = split(source, match.end() - 1)
+            yield HelperCall(match.start(), dict(zip(names, values, strict=False)), file, piece)
+
+
+def _join(*parts: str) -> str:
+    return "/" + "/".join(part.strip("/") for part in parts if part.strip("/"))
+
+
+def _covers(prefix: str, url: str) -> bool:
+    prefix = prefix.split("*")[0].rstrip("/")
+    return url == prefix or url.startswith(prefix + "/")
+
+
+class Routes:
+    """All registered routes of a repo."""
+
+    def __init__(self, access: Access) -> None:
+        self.access, self.repo = access, access.repo
+        self._routers: dict[str, dict[str, list[int]]] = {}  # file -> name -> where it is made
+        self._uses: dict[Router, list[_Use]] = {}
+        self._parents: dict[Router, tuple[Router, _Use]] = {}  # where a router is mounted
+        self._bases: dict[Router, str] = {}  # new Hono().basePath("/api")
+        found: list[tuple[Router, int, str, str, list[Place], Span]] = []
+        for path in self.repo.files:
+            if path.endswith((".ts", ".js", ".mjs", ".cjs", ".mts", ".tsx", ".jsx")):
+                self._find_routers(path)
+        for path in self._routers:
+            found += islice(self._read(path), MAX_ROUTES - len(found))
+        self.all = [self._route(*route) for route in found]
+        self._handlers: dict[str, dict[Span, list[Route]]] = {}  # file -> place -> its routes
+        self._starts: dict[str, list[int]] = {}
+        for route in self.all:
+            self._starts.setdefault(route.path, []).append(route.start)
+            for file, piece in route.handlers:
+                handlers = self._handlers.setdefault(file, {})
+                handlers.setdefault((piece.start, piece.end), []).append(route)
+
+    def pieces(self, path: str) -> Iterator[tuple[Piece, tuple[Route, ...]]]:
+        """The top-level pieces of a file. One that registers routes is cut into its handlers."""
+        handlers, whole = self._handlers.get(path, {}), set()
+        pieces = parse(self.repo.files[path]).pieces
+        places = {(piece.start, piece.end) for piece in pieces}
+        cuts = self._starts.get(path, []) + [place[0] for place in handlers if place not in places]
+        cuts = sorted(cuts)
+        for piece in pieces:
+            place = piece.start, piece.end
+            if place in handlers or bisect_left(cuts, place[0]) == bisect_left(cuts, place[1]):
+                whole.add(place)
+                yield piece, tuple(handlers.get(place, ()))
+        for place, routes in handlers.items():
+            if place not in whole:
+                yield Piece(routes[0].method, *place, True, False), tuple(routes)
+
+    def guard_level(self, route: Route) -> Level:
+        """The strictest check that runs before the handler."""
+        return max((self._guard(*guard) for guard in route.guards), default=Level.NONE)
+
+    def _guard(self, path: str, start: int, end: int) -> Level:
+        source = parse(self.repo.files[path])
+        text = source.bare[start:end]
+        if "=>" in text or text.startswith(("function", "async")):
+            return self.access.level(path, start, end, 1)
+        name = _DOTTED.match(source.bare, start, end)
+        if not name:
+            return Level.NONE
+        places = definitions(self.repo, path, name[1])
+        levels = [self.access.level(file, p.start, p.end, 1) for file, p in places]
+        level = max(levels, default=Level.NONE)
+        if level or _NO_GUARD.search(name[1]):
+            return level
+        if _ADMIN_GUARD.search(name[1]):
+            return Level.ADMIN
+        if _LOGIN_GUARD.search(name[1]):
+            says_admin = re.search(r"(?i)[\"'`]admin", source.code[start:end])
+            return Level.ADMIN if says_admin else Level.SIGNED_IN
+        return Level.NONE
+
+    # --- Reading the files ---
+
+    def _find_routers(self, path: str) -> None:
+        source = parse(self.repo.files[path])
+        names: dict[str, list[int]] = {}
+        for pattern in (_CREATED, _GIVEN):
+            for match in pattern.finditer(source.bare):
+                name = next(filter(None, match.groups()))
+                names.setdefault(name, []).append(match.start())
+        if names:
+            self._routers[path] = names
+
+    def _calls(self, path: str) -> Iterator[tuple[Router, int, str, int, str]]:
+        """(router, start, verb, "(", path so far) for each call on a router, also chained."""
+        source, names = parse(self.repo.files[path]), self._routers[path]
+        starts = [(m[1], m.start(), m[2], m.end() - 1) for m in _CALL.finditer(source.bare)]
+        for match in _CREATED.finditer(source.bare):  # new Hono().get(...).post(...)
+            starts.append((match[1], match.start(), "", match.end() - 1))
+        for name, start, verb, opener in sorted(starts, key=lambda call: call[1]):
+            base = ""
+            for _ in range(MAX_CALLS if name in names else 0):
+                if verb:
+                    yield (path, name), start, verb, opener, base
+                if verb == "route" and len(split(source, opener)) == 1:
+                    base = self._text(source, split(source, opener)[0])  # app.route("/x").get(...)
+                chained = _CHAINED.match(source.bare, source.pairs.get(opener, opener) + 1)
+                if not chained:
+                    break
+                start, verb, opener = chained.end() - 1, chained[1], chained.end() - 1
+
+    @staticmethod
+    def _text(source: Source, part: Span) -> str:
+        """The path in `"/api/x"` or in `["/a", "/b"]`, or "" if it is something else."""
+        text = re.compile(r"\[?\s?[\"'`]([/*][^\"'`\n]{0,300})?[\"'`]").match(source.code, *part)
+        return (text[1] or "") if text else ""
+
+    def _read(self, path: str) -> Iterator[tuple[Router, int, str, str, list[Place], Span]]:
+        source = parse(self.repo.files[path])
+        for match in _GIVES_APP.finditer(source.bare):
+            for name in re.findall(r"\w+", match[2]):
+                if name in self._routers[path]:
+                    child = self._router(path, (match.start(1), match.end(1)))
+                    self._mount(child, (path, name), _Use(match.start(), "", []))
+        for router, start, verb, opener, base in self._calls(path):
+            parts = split(source, opener)
+            if not parts:
+                continue
+            is_text = source.code[parts[0][0]] in "\"'`["
+            url = self._text(source, parts[0]) if is_text else ""
+            if verb == "basePath":
+                self._bases[router] = url
+            elif verb in ("use", "register", "addHook") or (verb == "route" and len(parts) > 1):
+                self._add_use(router, start, verb, url, parts[1:] if is_text else parts)
+            elif verb == "route" and source.bare[parts[0][0]] == "{":  # Fastify's route({...})
+                fields = _fields(source, parts[0][0])
+                if "handler" in fields and "url" in fields:
+                    method = re.search(
+                        r"[A-Z]{3,6}", source.code[slice(*fields.get("method", (0, 0)))]
+                    )
+                    guards = self._guards(path, parts)
+                    url = self._text(source, fields["url"])
+                    yield (
+                        router,
+                        start,
+                        method[0] if method else "ALL",
+                        url,
+                        guards,
+                        fields["handler"],
+                    )
+            elif verb != "route" and (url and len(parts) > 1 or base):
+                parts = parts[1:] if is_text else parts
+                handler = parts[-1]
+                if source.bare[handler[0]] == "{":  # get("/x", { preHandler, handler })
+                    handler = _fields(source, handler[0]).get("handler", handler)
+                    guards = self._guards(path, parts)
+                else:
+                    guards = self._guards(path, parts[:-1])
+                yield router, start, verb.upper(), base or url, guards, handler
+
+    def _add_use(self, router: Router, start: int, verb: str, url: str, parts: list[Span]) -> None:
+        path = router[0]
+        source = parse(self.repo.files[path])
+        if verb == "register":  # Fastify: register(adminRoutes, { prefix: "/admin" })
+            prefix = _PREFIX.search(source.code, *parts[-1])
+            url, parts = prefix[1] if prefix else "", parts[:1]
+        guards = []
+        for part in parts:
+            child = self._router(path, part)
+            if child:
+                self._mount(child, router, _Use(start, url, list(guards)))
+            elif verb in ("use", "addHook"):
+                guards += self._guards(path, [part])
+        uses = self._uses.setdefault(router, [])
+        if guards and len(uses) < MAX_CALLS:
+            uses.append(_Use(start, _join(url), guards))
+
+    def _guards(self, path: str, parts: list[Span]) -> list[Place]:
+        """The middleware in `a, [b, c], { preHandler: d }`, one by one."""
+        source, found = parse(self.repo.files[path]), []
+        for start, end in parts:
+            if source.bare[start] == "[":
+                found += self._guards(path, split(source, start))
+            elif source.bare[start] == "{":
+                fields = _fields(source, start)
+                found += self._guards(path, [fields[hook] for hook in _HOOKS if hook in fields])
+            else:
+                found.append((path, start, end))
+        return found
+
+    def _mount(self, child: Router | None, parent: Router, use: _Use) -> None:
+        if child and child != parent:
+            self._parents.setdefault(child, (parent, use))
+
+    def _router(self, path: str, part: Span) -> Router | None:
+        """The router that `adminRouter`, `require("./admin")` or `makeRoutes()` means."""
+        source = parse(self.repo.files[path])
+        inline = _GIVEN.search(source.bare, part[0] - 60, min(part[0] + 200, part[1]))
+        if inline and inline[3] and inline.start() < part[0] <= inline.start(3):
+            return path, inline[3]  # register(async (admin) => {...})
+        required = _REQUIRED.match(source.code, *part)
+        name = _DOTTED.match(source.bare, *part)
+        if required:
+            file = imported_file(self.repo, path, required[1])
+            places = default_export(parse(self.repo.files[file])) if file else []
+        elif name and name[1] in self._routers[path] and name[1] not in source.imports:
+            return path, name[1]
+        else:
+            found = definitions(self.repo, path, name[1]) if name else []
+            file = found[0][0] if found else None
+            places = [(piece.start, piece.end) for _, piece in found]
+        for name, positions in self._routers.get(file, {}).items():
+            if any(start <= at < end for start, end in places for at in positions):
+                return file, name
+        return None
+
+    def _route(
+        self, router: Router, start: int, method: str, url: str, guards: list[Place], handler: Span
+    ) -> Route:
+        path, at, place = router[0], start, router
+        for _ in range(6):  # a router in a router in a router
+            url = _join(url)
+            uses = [u for u in self._uses.get(place, []) if u.start < at and _covers(u.url, url)]
+            guards = [guard for use in uses for guard in use.guards] + guards
+            url = _join(self._bases.get(place, ""), url)
+            if place not in self._parents:
+                break
+            place, use = self._parents[place]
+            guards, url, at = use.guards + guards, _join(use.url, url), use.start
+        source = parse(self.repo.files[path])
+        text = source.bare[slice(*handler)]
+        handlers = [(path, Piece(method, *handler, True, False))]
+        if "=>" not in text and not re.match(r"(?:async\s)?function\b", text):
+            names = [m[1] for m in islice(_DOTTED.finditer(source.bare, *handler), 5)]
+            names += [name.removesuffix(".bind") for name in names if name.endswith(".bind")]
+            handlers = [place for name in names for place in definitions(self.repo, path, name)]
+        return Route(path, start, method, url, tuple(guards), tuple(handlers[:5]))

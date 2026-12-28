@@ -358,3 +358,60 @@ def test_repeated_work_is_quick():
     for module in (t06_paid, t06_webhooks, t07_redemptions):
         module.check(Repo(Path(), files))
     assert time.monotonic() - start < 30
+
+
+# --- Express: the webhook is a route, and the check can run before the handler ---
+
+EXPRESS = 'import express from "express";\nconst app = express();\n'
+MARK_PAID = 'await db.update(orders).set({ status: "paid" }).where(eq(orders.id, id));'
+
+
+def express_findings(code, **files):
+    others = {f"{name}.ts": text for name, text in files.items()}
+    repo = Repo(Path(), {"index.ts": EXPRESS + code, **others})
+    checks = (t06_paid, t06_webhooks, t07_redemptions)
+    return sorted(f.rule_id.split(".")[-1] for check in checks for f in check.check(repo))
+
+
+@pytest.mark.parametrize(
+    ("middle", "body", "expected"),
+    [
+        ("", "const event = req.body;", ["webhook-not-verified"]),
+        ("", "const event = stripe.webhooks.constructEvent(req.body, s, k);", []),
+        ("verifyStripe, ", "const event = req.event;", []),
+        ("", "await Hooks.run(req.body, s);", []),
+    ],
+)
+def test_express_webhooks(middle, body, expected):
+    code = (
+        'import { Hooks } from "./hooks";\n'
+        "const verifyStripe = (req, res, next) => {\n"
+        "  req.event = stripe.webhooks.constructEvent(req.body, s, k);\n  next();\n};\n"
+        f'app.post("/webhooks/stripe", {middle}async (req, res) => {{ {body} {MARK_PAID} }});'
+    )
+    hooks = (
+        "export class Hooks {\n  static async run(payload, signature) {\n"
+        "    const event = stripe.webhooks.constructEvent(payload, signature, k);\n  }\n}\n"
+    )
+    assert express_findings(code, hooks=hooks) == expected
+
+
+def test_paid_in_an_express_route():
+    route = 'app.post("/api/orders/:id/done", {}async (req, res) => {{ {} }});'
+    assert express_findings(route.format("", MARK_PAID)) == ["paid-without-proof"]
+    assert express_findings(route.format("isAuthenticated, ", MARK_PAID)) == ["paid-without-proof"]
+    assert express_findings(route.format("requireAdmin, ", MARK_PAID)) == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        f'app.post("/webhook/stripe", async (req, res) => {{ {MARK_PAID} }});\n' * 5_000,
+        'app.post("/x", (req) => {' + "s.f(req.body);" * 20_000 + "});",
+        'app.post("/x", (req) => {' + "a.b(" * 50_000,
+    ],
+)
+def test_hostile_express_files_stay_fast(code):
+    started = time.perf_counter()
+    express_findings(code)
+    assert time.perf_counter() - started < 10

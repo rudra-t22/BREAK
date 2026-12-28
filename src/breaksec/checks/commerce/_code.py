@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import PurePosixPath
 
+from breaksec.checks.auth._routes import HelperCall, Route, Routes, definitions, helper_calls
+from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import Piece, Source, find_declaration, is_code, parse
 from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES
@@ -248,6 +250,7 @@ class Function:
     path: str
     source: Source
     piece: Piece
+    routes: tuple[Route, ...] = ()  # what it answers in an Express, Hono or Fastify app
 
     @property
     def text(self) -> str:
@@ -260,11 +263,18 @@ class Function:
 
 
 def functions(repo: Repo) -> Iterator[Function]:
+    routes = Routes(Access(repo))
+
+    def for_admins(route: Route) -> bool:
+        return route.is_admin or routes.guard_level(route) is Level.ADMIN
+
     for path, text in repo.files.items():
         if is_code(path) and not _NOT_APP_CODE.search(path):
             source = parse(text)
-            for piece in source.pieces:
-                yield Function(path, source, piece)
+            for piece, handles in routes.pieces(path):
+                # Only an admin can start these, or threat 1 says that there is no check.
+                if not handles or not all(map(for_admins, handles)):
+                    yield Function(path, source, piece, handles)
 
 
 def called(repo: Repo, function: Function) -> Iterator[Function]:
@@ -278,10 +288,59 @@ def called(repo: Repo, function: Function) -> Iterator[Function]:
             other = Function(found[0], parse(repo.files[found[0]]), found[1])
             if other.key != function.key:
                 yield other
+    for call in _helpers(repo, function):  # storage.getOrder(id)
+        yield Function(call.path, parse(repo.files[call.path]), call.piece)
+
+
+def _helpers(repo: Repo, function: Function) -> list[HelperCall]:
+    """The calls to a method or an inner function, which find_declaration doesn't know."""
+    if not function.routes:
+        return []
+    place = function.path, function.piece.start, function.piece.end
+    return list(helper_calls(repo, *place))[:60]
+
+
+def helper_text(repo: Repo, function: Function) -> str:
+    """The code of what a route calls, and of what runs before it."""
+    pieces = [(call.path, call.piece) for call in _helpers(repo, function)]
+    for path, start, end in {guard for route in function.routes for guard in route.guards}:
+        guard = parse(repo.files[path])
+        pieces.append((path, Piece("", start, end, False, False)))
+        name = re.compile(r"[\w.]{1,99}").match(guard.bare, start, end)
+        pieces += definitions(repo, path, name[0]) if name else []
+    return "\n".join(parse(repo.files[p]).code[q.start : q.end] for p, q in pieces)
+
+
+def all_writes(repo: Repo, function: Function) -> list[Write]:
+    """The writes in a function, and for a route also those one call away: in storage.markPaid(id).
+
+    Those get the values and the place of the call, so they read as if they were in the route.
+    """
+    found = writes(function.source, function.piece.start, function.piece.end)
+    for call in _helpers(repo, function):
+        helper, piece = parse(repo.files[call.path]), call.piece
+        given = {
+            name: function.source.code[slice(*place)] for name, place in call.arguments.items()
+        }
+        for write in writes(helper, piece.start, piece.end)[:20]:
+            fields = [(column, given.get(value, value)) for column, value in write.fields]
+            saved = _WHOLE.search(helper.code, write.start, write.end + 1)
+            copied = [value for column, value in write.fields if column == "..."]
+            for name in copied + ([saved[1]] if saved else []):
+                if name in call.arguments:  # .set(updates) or .set({ ...updates })
+                    at = call.arguments[name][0]
+                    fields += _object_at(function.source, at, function.piece.start)
+            found.append(replace(write, start=call.start, end=call.start, fields=fields))
+    return found[:MAX_WRITES]
+
+
+_WHOLE = re.compile(r"\.(?:set|values)\(\s{0,99}(\w{1,60})\s{0,99}\)")
 
 
 def in_browser(function: Function) -> bool:
     source = function.source
+    if function.routes:
+        return False
     if source.is_client:
         return True
     hooks = function.path.endswith((".tsx", ".jsx")) and _has_hooks(source)
@@ -307,6 +366,8 @@ def is_entry(function: Function) -> bool:
     """Can a visitor start this function by opening an address or sending a request?"""
     path, source, piece = function.path, function.source, function.piece
     text = function.text
+    if function.routes:
+        return True
     if (
         re.search(r"""^[ \t]{0,200}["']use server["']""", text, re.M)
         and not source.is_server_actions
@@ -347,6 +408,7 @@ _FROM_REQUEST = re.compile(
         ([A-Za-z_$][\w$]{0,60})""",
     re.VERBOSE,
 )
+_HONO = re.compile(r"(?:await\s)?\(?(?:await\s)?(?:c|ctx|context)\.req\.")
 _REQUEST = {"request", "req", "searchParams", "params", "body", "formData", "input", "query"}
 _PARAMETERS = re.compile(r"\bfunction\b[^()]{0,100}\(([^()]{0,300})\)")
 
@@ -361,7 +423,7 @@ def request_names(function: Function) -> set[str]:
         names |= set(re.findall(r"(\w{1,60})\s{0,9}(?=[,:=}]|$)", parameters[1]))
     for match in list(_DECLARED.finditer(text))[:300]:
         value = _FROM_REQUEST.match(match[2])
-        if value and value[1] in names:
+        if value and (value[1] in names or _HONO.match(match[2])):
             names |= set(re.findall(r"[\w$]{1,60}", match[1]))
     return names
 

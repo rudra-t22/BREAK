@@ -14,10 +14,12 @@ from functools import partial
 
 from breaksec.checks.auth._app_kind import app_of, is_admin_file, runs_in_browser
 from breaksec.checks.auth._policies import Rules, Who, rules_for
+from breaksec.checks.auth._routes import Route, Routes, helper_calls
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import bound_names, find_declaration, is_code, parse
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import entries, queries
+from breaksec.checks.auth._t02_sql import sql_queries
 from breaksec.models import Finding, Label, Repo
 
 _USERS = re.compile(r"(?i)(?:user|profile|account|member|membership|employee|staff|admin|role)s?$")
@@ -49,6 +51,11 @@ _KEEPS_EXTRA = re.compile(
 )
 _SCHEMA_FIELD = re.compile(r"(\w{1,80})\s*:\s*([^\n]{0,300})")
 
+# drizzle-zod: createInsertSchema(users) accepts every column of the table
+_FROM_TABLE = re.compile(r"\bcreate(?:Insert|Update)Schema\(\s*(\w{1,80})|=\s?(\w{1,80})\s*(?=\.)")
+_COLUMN = re.compile(r"(\w{1,80})\s?:\s?\w{1,40}\(")  # role: text("role")
+_PICKS = re.compile(r"\.(pick|omit)\(\s*\{([^{}]{0,2000})\}")
+
 _MESSAGES = {
     "request-copied-into-user": (
         "This copies everything in the request into a user record. A visitor can add fields that "
@@ -74,8 +81,29 @@ _GUIDANCE = (
 )
 
 
+def _table_roles(repo: Repo, path: str, schema: str, depth: int = 0) -> set[str] | None:
+    """The role columns that a schema made from a Drizzle table accepts. None: not such a schema."""
+    place = find_declaration(repo, path, schema)
+    if not place or depth > 4:
+        return None
+    code = parse(repo.files[place[0]]).code[place[1].start : place[1].end]
+    if "Table(" in code:
+        return {name for name in _COLUMN.findall(code) if _ROLE.match(name)}
+    made = _FROM_TABLE.search(code)
+    roles = _table_roles(repo, place[0], made[1] or made[2], depth + 1) if made else None
+    if roles is None:
+        return None
+    for change in _PICKS.finditer(code):
+        named = set(re.findall(r"\w+", change[2]))
+        roles = roles & named if change[1] == "pick" else roles - named
+    return roles
+
+
 def _schema_keeps_role(repo: Repo, path: str, schema: str) -> bool:
     """Does a zod schema accept a role? Unknown schemas get the benefit of the doubt."""
+    roles = _table_roles(repo, path, schema)
+    if roles is not None:
+        return bool(roles)
     place = find_declaration(repo, path, schema)
     if place:
         file, piece = place
@@ -126,7 +154,29 @@ def _check_object(
             yield spread.start(), "request-copied-into-user"
 
 
-def _check_piece(access: Access, path: str, start: int, end: int) -> Iterator[tuple[int, str]]:
+def _stored_by_helpers(repo: Repo, path: str, start: int, end: int) -> list[int]:
+    """The values in `storage.createUser(data)` that the helper saves whole as a user."""
+    stored = []
+    for call in helper_calls(repo, path, start, end):
+        source, piece = parse(repo.files[call.path]), call.piece
+        for query in queries(source, piece.start, piece.end):
+            for at in query.stored if _USERS.search(query.table) else ():
+                name = _FIRST_WORD.match(source.code, at)[1]
+                opener = source.code.find("{", at, at + 100)
+                if not name and opener >= 0:  # values({ ...data, createdAt: now })
+                    request = Request(source, piece.start, piece.end, given=call.arguments)
+                    copied = [at for at, bug in _check_object(request, opener, set())]
+                    spreads = (_SPREAD.match(source.code, at) for at in copied)
+                    names = [_FIRST_WORD.match(source.code, s.end())[1] for s in spreads if s]
+                    name = names[0] if names else ""
+                if name in call.arguments:
+                    stored.append(call.arguments[name][0])
+    return stored
+
+
+def _check_piece(
+    access: Access, path: str, start: int, end: int, is_route: bool = False
+) -> Iterator[tuple[int, str]]:
     """(position, kind of mistake) for each mistake in one function."""
     source = parse(access.repo.files[path])
     code = source.code
@@ -134,7 +184,16 @@ def _check_piece(access: Access, path: str, start: int, end: int) -> Iterator[tu
     stored = [at for query in users for at in query.stored]
     sign_ups = [match.end() + 1 for match in _SIGN_UP.finditer(source.bare, start, end)]
     updates = [match.end() + 1 for match in _ADMIN_UPDATE.finditer(source.bare, start, end)]
-    if not (stored or sign_ups or updates) or access.level(path, start, end) is Level.ADMIN:
+    in_sql = []
+    if is_route:
+        stored += _stored_by_helpers(access.repo, path, start, end)
+        for query in sql_queries(source, start, end):
+            if _USERS.search(query.table):
+                in_sql += [at for column, at in query.sets if _ROLE.match(column)]
+    if (
+        not (stored or sign_ups or updates or in_sql)
+        or access.level(path, start, end) is Level.ADMIN
+    ):
         return
     request = Request(source, start, end, partial(_schema_keeps_role, access.repo, path))
     harmless = _harmless(request, start, end)
@@ -151,6 +210,10 @@ def _check_piece(access: Access, path: str, start: int, end: int) -> Iterator[tu
             yield from _check_object(request, at, harmless)
         elif not source.is_client and word[1] not in harmless and request.has(at):
             yield at, "request-copied-into-user"
+    for at in in_sql:  # update users set role = $1
+        word = _PLAIN_VALUE.match(code, at)
+        if request.has(at) and not (word and word[1] in harmless):
+            yield at, "role-from-request"
     for position in updates:  # position - 1 is the call's "("
         for block in _METADATA.finditer(code, position, source.pairs.get(position - 1, position)):
             yield from _check_object(request, block.end(), harmless)
@@ -197,8 +260,14 @@ def _check_browser(
                 yield position, kind, label
 
 
+def _is_guarded(routes: Routes, handles: tuple[Route, ...]) -> bool:
+    """Is this handler only for admins, or below /admin, where threat 1 looks?"""
+    return all(r.is_admin or routes.guard_level(r) is Level.ADMIN for r in handles)
+
+
 def check(repo: Repo) -> list[Finding]:
     access = Access(repo)
+    routes = Routes(access)
     findings = {}
     rules: dict[str, Rules] = {}  # app folder -> what its database allows
     cwe = "CWE-915: Mass Assignment"
@@ -206,9 +275,14 @@ def check(repo: Repo) -> list[Finding]:
     for path in filter(is_code, repo.files):
         folder, kind = app_of(repo, path)
         source = parse(repo.files[path])
-        for piece in source.pieces:
+        for piece, handles in routes.pieces(path):
             place = path, piece.start, piece.end
-            if runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
+            if handles:
+                if _is_guarded(routes, handles):
+                    continue
+                bugs = _check_piece(access, *place, is_route=True)
+                found = ((*bug, Label.DETECT_ONLY) for bug in bugs)
+            elif runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
                 if folder not in rules:
                     rules[folder] = rules_for(repo, folder)
                 found = _check_browser(repo, rules[folder], *place)

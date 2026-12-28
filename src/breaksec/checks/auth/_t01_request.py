@@ -8,20 +8,21 @@ followed, because it is probably something else, such as a row from the database
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from breaksec.checks.auth._t01_code import INLINE_ACTION, Source, bound_names
 
 # Names that Next.js apps use for request data.
 _ALWAYS = {"params", "searchParams", "formData"}
 _FROM_REQUEST = re.compile(
-    r"^(?:_?req(?:uest)?\.(?:json\(|formData\(|body\b|query\b|nextUrl\b)"
+    r"^(?:_?req(?:uest)?\.(?:json\(|formData\(|body\b|query\b|params\b|nextUrl\b)"
+    r"|(?:c|ctx|context)\.req\.(?:json|param|query|queries|parseBody|formData|valid)\("  # Hono
     r"|(?:props|ctx|context)\.(?:params|searchParams|query)\b"
     r"|\w{1,80}\.searchParams\b|(?:React\.)?useState\b)"  # a form in the browser
 )
 # Also chosen by the visitor. Supabase lets users change their own user_metadata.
 _FAKEABLE = re.compile(
-    r"^(?:_?req(?:uest)?\.(?:cookies|headers)\b|(?:cookies|headers|getCookie)\("
+    r"^(?:_?req(?:uest)?\.(?:cookies|headers)\b|(?:c|ctx|context)\.req\.header\(|(?:cookies|headers|getCookie)\("
     r"|(?:window\.)?(?:local|session)Storage\b)|\.(?:user_metadata|unsafeMetadata)\b"
 )
 # The start of an expression, without the parts that don't change where a value comes from.
@@ -59,9 +60,10 @@ class Request:
         end: int,
         keeps_input: Callable[[str], bool] = lambda schema: True,  # after schema.parse(input)
         fakeable: bool = False,  # follow cookies, headers and user_metadata too
+        given: Iterable[str] = (),  # parameters that the caller fills with request data
     ) -> None:
         self.source = source
-        self.names = set(_ALWAYS)
+        self.names = {*_ALWAYS, *given}
         self.values: dict[str, int] = {}
         # (what is on the left, where the right side starts) for each const, let and var
         self.assigned = [(m[1], m.end()) for m in _ASSIGN.finditer(source.code, start, end)]

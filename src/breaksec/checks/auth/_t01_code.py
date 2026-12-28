@@ -39,7 +39,10 @@ _CLOSES = {")": "(", "]": "[", "}": "{"}
 _PIECE = re.compile(
     r"^(?P<export>export\s+)?(?P<default>default\s+)?(?:async\s+)?"
     r"(?:function\b\s*\*?\s*(\w+)?|(?:const|let|var|class)\s+(\w+)"
-    r"|(?:type|interface|enum|import|declare)\b|(?<=default\s)|(?<=export\s))",
+    r"|(?:type|interface|enum|import|declare)\b|(?<=default\s)|(?<=export\s)"
+    r"|(?P<commonjs>(?:module\.)?exports(?:\.(\w+))?\s?=(?!=))"
+    # app.get("/x", ...) in an Express app
+    r"|\w{1,60}\.(?:get|post|put|patch|delete|all|use|route|register|addHook|listen)\b\s?[<(])",
     re.MULTILINE,
 )
 _NEXT_STATEMENT = re.compile(r";|\n\s*(?:(?:const|let|if|return|await|for|try|export)\b|\}|\n)")
@@ -48,7 +51,13 @@ _IMPORT = re.compile(r"^import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,3
 INLINE_ACTION = re.compile(
     r"(\([^()]{0,500}\))\s*(?::[^{}]{0,100})?(?:=>\s*)?(\{)\s*[\"']use server[\"']"
 )
-_DEFAULT_NAME = re.compile(r"export\s++default\s++(?:\w++\()*+(\w++)\)*+\s*+;?\s*+$")
+# const { requireAdmin } = require("./auth")
+_REQUIRE = re.compile(
+    r"^(?:const|let|var)\s([^=;\"']{1,500}?)\s?=\s?require\(\s?[\"']([^\"'\n]{1,300})", re.M
+)
+_DEFAULT_NAME = re.compile(
+    r"(?:export\s++default\s|module\.exports\s?=)\s*+(?:\w++\()*+(\w++)\)*+\s*+;?\s*+$"
+)
 _ENDINGS = ("", ".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.tsx", "/index.js", "/index.jsx")
 
 
@@ -125,7 +134,13 @@ def _pieces(bare: str) -> list[Piece]:
     ends = [m.start() for m in found] + [len(bare)]
     # Code before the first declaration, such as `module.exports = ...`, is a piece too.
     return [Piece("", 0, ends[0], False, False)] + [
-        Piece(m[3] or m[4] or "", m.start(), end, bool(m["export"]), bool(m["default"]))
+        Piece(
+            m[3] or m[4] or m[6] or "",
+            m.start(),
+            end,
+            bool(m["export"]),
+            bool(m["default"] or (m["commonjs"] and not m[6])),
+        )
         for m, end in zip(found, ends[1:], strict=True)
     ]
 
@@ -133,10 +148,11 @@ def _pieces(bare: str) -> list[Piece]:
 def _imports(code: str) -> dict[str, tuple[str, str]]:
     """Local name -> (name in the other file, or "default"; where it is imported from)."""
     names = {}
-    for match in _IMPORT.finditer(code):
+    for match in [*_IMPORT.finditer(code), *_REQUIRE.finditer(code)]:
         default, _, named = match[1].partition("{")
-        for word in re.findall(r"\w+", default)[:1]:
-            names[word] = ("default", match[2])
+        for part in default.split(","):  # Name, or * as name
+            for word in re.findall(r"\w+", part)[-1:]:
+                names[word] = ("default", match[2])
         for part in named.replace("}", "").split(","):
             words = [w for w in re.findall(r"\w+", part) if w != "type"]
             if words:
@@ -160,8 +176,12 @@ def imported_file(repo: Repo, path: str, source: str) -> str | None:
     elif source.startswith(("@/", "~/")):
         # Usually the project folder or its src/. This file is somewhere below that.
         bases = [(folder / source[2:]).as_posix() for folder in PurePosixPath(path).parents[:20]]
+    elif source.startswith("@shared/"):  # in apps made by Replit
+        bases = [(folder / source[1:]).as_posix() for folder in PurePosixPath(path).parents[:20]]
     else:
         return None  # an npm package
+    # TypeScript lets you write "./auth.js" for auth.ts.
+    bases += [base.removesuffix(".js") for base in bases if base.endswith(".js")]
     files = (base + ending for base in bases for ending in _ENDINGS)
     return next((f for f in files if f in repo.files and is_code(f)), None)
 
@@ -169,7 +189,7 @@ def imported_file(repo: Repo, path: str, source: str) -> str | None:
 def find_declaration(repo: Repo, path: str, name: str) -> tuple[str, Piece] | None:
     """Where a name used in this file is declared: in this file, or in one it imports."""
     source = parse(repo.files[path])
-    if name in source.by_name:
+    if name in source.by_name and name not in source.imports:
         return path, source.by_name[name]
     original, origin = source.imports.get(name, ("", ""))
     file = imported_file(repo, path, origin)

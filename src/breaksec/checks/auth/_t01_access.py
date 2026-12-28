@@ -59,6 +59,7 @@ _USER_ID_COOKIE = re.compile(r"(?i)cookie[^;\n]{0,60}[\"'](?:user[_-]?id|uid|use
 _REFUSES = re.compile(
     r"\b(?:return|throw|redirect|permanentRedirect|notFound|forbidden|unauthorized)\b"
     r"|\.(?:status|redirect)\(|\brouter\.(?:push|replace)\("
+    r"|(?<![\w.])next\(\s?\)|\.sendStatus\("  # Express: if (isAdmin) next(); else refuse
 )
 _BAD_INPUT = re.compile(r"\b(?:400|405|409|415|422)\b")  # refuses a value, not a person
 _FORBIDDEN = re.compile(r"(?i)\b403\b|\bforbidden\b")

@@ -215,7 +215,10 @@ def _rewards_without_record(repo: Repo, function: Function, found: list[Write]) 
     """A reward for a code, when nothing writes down that it was used."""
     text = function.text
     if not found or not (
-        _ABOUT.search(function.piece.name) or _ABOUT.search(function.path) or _looks_up_code(text)
+        _ABOUT.search(function.piece.name)
+        or _ABOUT.search(function.path)
+        or any(_ABOUT.search(route.url) for route in function.routes)
+        or _looks_up_code(text)
     ):
         return []
     rewards = [w for w in found if _is_reward(w) and not w.condition.count("null")]

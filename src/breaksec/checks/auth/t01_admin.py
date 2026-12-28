@@ -13,6 +13,7 @@ from pathlib import PurePosixPath
 
 from breaksec.checks.auth import _browser_pages
 from breaksec.checks.auth._app_kind import ROUTE, Kind, app_of, is_admin_path
+from breaksec.checks.auth._routes import Route, Routes
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import INLINE_ACTION, Source, default_export, is_code, parse
 from breaksec.checks.auth._t01_middleware import middleware_level
@@ -55,6 +56,12 @@ _NO_CHECK_IN_START = (
     "who is asking in it or in its middleware. A check in the route's beforeLoad only decides "
     "who sees the page."
 )
+_NO_CHECK_IN_ROUTE = (
+    "Anyone can call this admin {kind}: BREAK found no check of who is asking in its handler, its "
+    "middleware or its router. Hiding the page or the button in the browser doesn't stop anyone."
+)
+# A route that only sends the page itself: res.sendFile("admin.html")
+_ONLY_SENDS_PAGE = re.compile(r"\.(?:sendFile|redirect)\((?![\s\S]*\bawait\b)")
 _GUIDANCE = (
     "On the server, get the signed-in user from a verified session, look up their role in your "
     "database (or Supabase's app_metadata), and stop with redirect, notFound() or status 403 if "
@@ -134,6 +141,24 @@ def _check_server_code(access: Access, path: str, start: int, end: int) -> Findi
     return Finding(rule, path, line, message, _GUIDANCE, Label.DETECT_ONLY, cwe, owasp)
 
 
+def _check_route(routes: Routes, route: Route) -> Finding | None:
+    """A route of Express, Hono or Fastify."""
+    files = routes.repo.files
+    for path, handler in route.handlers:
+        if _ONLY_SENDS_PAGE.search(parse(files[path]).bare[handler.start : handler.end]):
+            return None
+    inside = [routes.access.level(path, p.start, p.end) for path, p in route.handlers]
+    level = max(inside + [routes.guard_level(route)])
+    if level not in _RESULTS or not route.handlers:  # we can't judge a handler we can't find
+        return None
+    rule, message = _RESULTS[level]
+    message = _NO_CHECK_IN_ROUTE if level is Level.NONE else message
+    cwe, owasp = "CWE-862: Missing Authorization", "API5:2023 Broken Function Level Authorization"
+    line = parse(files[route.path]).line(route.start)
+    message = message.format(kind="route")
+    return Finding(rule, route.path, line, message, _GUIDANCE, Label.DETECT_ONLY, cwe, owasp)
+
+
 def check(repo: Repo) -> list[Finding]:
     access = Access(repo)
     kinds = {path: app_of(repo, path)[1] for path in repo.files if is_code(path)}
@@ -141,4 +166,6 @@ def check(repo: Repo) -> list[Finding]:
     findings = [finding for path in paths for finding in _check_file(access, path)]
     server_code = _browser_pages.admin_server_code(repo)
     findings += filter(None, (_check_server_code(access, *place) for place in server_code))
+    routes = Routes(access)
+    findings += filter(None, (_check_route(routes, r) for r in routes.all if r.is_admin))
     return findings + _browser_pages.check_pages(repo)
