@@ -7,6 +7,7 @@ import pytest
 from rich.console import Console
 
 from breaksec.models import Finding, Label, ScanResult
+from breaksec.priority import URGENCY
 from breaksec.report import TITLES
 from breaksec.ui import LOGO, Screen
 
@@ -44,7 +45,8 @@ def test_text_from_the_repo_cannot_control_the_terminal():
     s = screen()
     result = ScanResult([finding(HOSTILE, message=HOSTILE)], [HOSTILE])
     s.result(result, HOSTILE, 1, 0.1)
-    s.result(result, HOSTILE, 1, 0.1, details=True)
+    s.result(result, HOSTILE, 1, 0.1, "all")
+    s.result(result, HOSTILE, 1, 0.1, "details")
     s.finding(finding(HOSTILE))
     s.diff(f"--- a/x\n+++ b/x\n@@ -1 +1 @@\n-{HOSTILE}\n+good\n")
     s.note(HOSTILE)
@@ -89,7 +91,7 @@ def test_an_incomplete_scan_is_shown_and_never_looks_secure():
 
 def test_findings_with_the_same_text_share_one_block():
     s = screen()
-    s.result(ScanResult([finding("a.ts"), finding("b.ts", line=7)]), "app", 2, 0.1, details=True)
+    s.result(ScanResult([finding("a.ts"), finding("b.ts", line=7)]), "app", 2, 0.1, "details")
     out = COLOUR.sub("", shown(s))
     assert out.count("Fix it.") == 1
     assert "a.ts:1" in out and "b.ts:7" in out
@@ -108,18 +110,18 @@ def test_every_threat_has_a_title():
 def test_the_short_list_says_what_it_leaves_out():
     many = [finding(f"{n}.ts", message=f"Bad {n}.") for n in range(8)]
     s = screen()
-    s.result(ScanResult([*many, finding("c.ts", Label.MANUAL_CHECK)]), "app", 9, 0.1)
+    s.result(ScanResult([*many, finding("c.ts", Label.MANUAL_CHECK)]), "app", 9, 0.1, "all")
     out = COLOUR.sub("", shown(s))
     assert "4.ts:1" in out and "5.ts:1" not in out
     assert "and 3 more" in out and "8 fix by hand" in out  # the total is always complete
-    assert "Fix it." not in out and "add --details" in out
+    assert "Fix it." not in out and "--details" in out
     assert out.index("FIX BY HAND") < out.index("PLEASE CHECK")
 
 
 @pytest.mark.parametrize("details", [False, True])
 def test_the_plain_list_is_always_complete(details, capsys):
     many = [finding(f"{n}.ts") for n in range(8)]
-    screen(False).result(ScanResult(many), "app", 8, 0.1, details)
+    screen(False).result(ScanResult(many), "app", 8, 0.1, "details" if details else "first")
     out = capsys.readouterr().out
     assert all(f"{n}.ts:1  [detect-only] breaksec.t09.x" in out for n in range(8))
     assert ("Fix it." in out) is details
@@ -135,3 +137,35 @@ def test_a_narrow_window_gets_a_plain_name():
         s.console.width = width
         s.result(ScanResult([]), "app", 1, 0.1)
         assert ("o888bood8P'" in shown(s)) is big
+
+
+def test_the_first_screen_answers_what_to_do_first():
+    def of(threat, label=Label.DETECT_ONLY):
+        return Finding(f"breaksec.{threat}.x", f"{threat}.ts", 1, "m", "g", label, "", "")
+
+    found = [of("t05"), of("t02", Label.MANUAL_CHECK), of("t14"), of("t03"), of("t04")]
+    s = screen()
+    s.result(ScanResult(found), "app", 5, 0.1)
+    out = COLOUR.sub("", shown(s))
+    assert "Don't ship this yet: 4 problems" in out
+    assert "1. Your database is open" in out and "2. A secret key" in out and "3. Customers" in out
+    assert "And 2 more" in out and "breaksec prompt" in out
+    assert "breaksec.t" not in out  # no rule names
+
+
+@pytest.mark.parametrize(
+    ("result", "says"),
+    [
+        (ScanResult([]), "doesn't prove your app is safe"),
+        (ScanResult([], ["NOT CHECKED: 3 Python file(s)"]), "can't tell"),
+        (ScanResult([finding(label=Label.MANUAL_CHECK)]), "Check 1 thing before you ship"),
+    ],
+)
+def test_the_verdict_is_never_a_plain_yes(result, says):
+    s = screen()
+    s.result(result, "app", 5, 0.1)
+    assert says in COLOUR.sub("", shown(s))
+
+
+def test_every_threat_has_an_urgency():
+    assert set(URGENCY) == set(TITLES)

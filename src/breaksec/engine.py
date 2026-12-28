@@ -11,6 +11,7 @@ from types import ModuleType
 
 from breaksec import checks, fixers
 from breaksec.check_runner import run_checks
+from breaksec.coverage import not_covered
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
 from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 
@@ -42,7 +43,7 @@ def scan(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanRes
 
 def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
     found, problems = run_checks(repo, [module.__name__ for module in _modules(checks)])
-    warnings = [*repo.warnings, *code.warnings, *problems]
+    warnings = [*not_covered(repo), *repo.warnings, *code.warnings, *problems]
     findings = _one_per_mistake([*code.code_findings, *found])
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
     if len(findings) > MAX_FINDINGS:

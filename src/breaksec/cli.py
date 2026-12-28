@@ -86,6 +86,9 @@ def main(argv: list[str] | None = None) -> int:
     scan_cmd.add_argument(
         "--details", action="store_true", help="also explain each problem and how to fix it"
     )
+    scan_cmd.add_argument(
+        "--all", action="store_true", help="list every problem, not only the most urgent ones"
+    )
     fix_cmd = commands.add_parser("fix", help="show each fix and ask before writing it")
     fix_cmd.add_argument("--patch-out", type=Path, help="save all fixes here; change nothing else")
     for command in (scan_cmd, fix_cmd):
@@ -107,9 +110,8 @@ def main(argv: list[str] | None = None) -> int:
                 with screen.busy("Scanning...") as tell:
                     result = scan(original, tell)
                 seconds = time.monotonic() - start
-                screen.result(
-                    result, original.root.name, len(original.files), seconds, args.details
-                )
+                show = "details" if args.details else "all" if args.all else "first"
+                screen.result(result, original.root.name, len(original.files), seconds, show)
         elif args.patch_out:
             fixed, _ = fix_repo(original, approve=lambda _: True, write=False, screen=screen)
             changed = [p for p in fixed.files if fixed.files[p] != original.files.get(p)]

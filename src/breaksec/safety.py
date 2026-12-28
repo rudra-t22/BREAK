@@ -15,9 +15,11 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
+from breaksec.languages import LANGUAGES, MANIFESTS
 from breaksec.models import Repo
 
 MAX_FILE_BYTES = 1_000_000
@@ -107,7 +109,8 @@ def _wanted(name: str) -> bool:
     name = name.lower()  # Windows and macOS treat .ENV and .env as the same file
     return (
         Path(name).suffix in TEXT_SUFFIXES
-        or name in {".gitignore", "package.json"}
+        or name in {".gitignore", "package.json", "firebase.json"}
+        or name.endswith(".rules")  # Firebase
         or name.startswith(".env")
         or name.endswith(".env")  # such as production.env
     )
@@ -138,8 +141,14 @@ def load_repo(path: Path) -> Repo:
         warnings.append(f"Git tracks code in a folder that BREAK skips ({names})")
     total = 0
     too_large = []
+    unread: Counter[str] = Counter()
+    unread_apps = set()
     for rel, entry in _walk(root, tracked, warnings):
         if not _wanted(entry.name):
+            if language := LANGUAGES.get(Path(entry.name).suffix.lower()):
+                unread[language] += 1
+            if language := MANIFESTS.get(entry.name.lower()):
+                unread_apps.add(language)
             continue
         if len(files) >= MAX_FILES or total >= MAX_TOTAL_BYTES:
             warnings.append("repo is too large: the remaining files were not scanned")
@@ -160,7 +169,7 @@ def load_repo(path: Path) -> Repo:
     if too_large:
         names = ", ".join(too_large[:3]) + (", ..." if len(too_large) > 3 else "")
         warnings.append(f"skipped {len(too_large)} very large or compressed file(s): {names}")
-    return Repo(root, files, tracked, tuple(warnings))
+    return Repo(root, files, tracked, tuple(warnings), unread, frozenset(unread_apps))
 
 
 def write_file(repo: Repo, path: str, new_text: str) -> None:

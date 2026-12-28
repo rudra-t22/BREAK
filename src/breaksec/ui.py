@@ -19,7 +19,7 @@ from rich.padding import Padding
 from rich.rule import Rule
 from rich.text import Text
 
-from breaksec import report
+from breaksec import priority, report
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.safety import printable, printable_name
 
@@ -32,7 +32,8 @@ oooooooooo.  ooooooooo.   oooooooooooo       .o.       oooo    oooo
  888    `88b  888`88b.     888    "      .88ooo8888.    888`88b.
  888    .88P  888  `88b.   888       o  .8'     `888.   888  `88b.
 o888bood8P'  o888o  o888o o888ooooood8 o88o     o8888o o888o  o888o"""
-MAX_PLACES = 5  # per problem in the short list
+MAX_PLACES = 5  # per problem in the list of --all
+MAX_FIRST_PLACES = 2  # per problem on the first screen
 # Label: symbol, words, colour. What BREAK is sure of comes before what it asks you to check.
 LOOK = {
     Label.DETECT_ONLY: ("●", "FIX BY HAND", "red"),
@@ -60,20 +61,44 @@ class Screen:
             yield lambda text: None
 
     def result(
-        self, result: ScanResult, name: str, files: int, seconds: float, details: bool = False
+        self, result: ScanResult, name: str, files: int, seconds: float, show: str = "first"
     ) -> None:
         if not self.fancy:
-            print(report.as_text(result, details))
+            print(report.as_text(result, details=show == "details"))
             return
         self._header(f"scanned {printable_name(name)} · {files} files · {seconds:.1f}s")
-        if details:
+        if show == "details":
             for group in _groups(result.findings, lambda f: (f.rule_id, f.message)):
                 self._group(group)
-        else:
+        elif show == "all":
             for group in _groups(result.findings, lambda f: (report.title(f), f.label)):
                 self._short_group(group)
+        else:
+            self._first(result)
         self.footer(result)
-        self._next_steps(result, details)
+        self._next_steps(result, show)
+
+    def _first(self, result: ScanResult) -> None:
+        """The answer to "can I ship this?", and what to do first."""
+        sure = any(f.label is not Label.MANUAL_CHECK for f in result.findings)
+        colour = "red" if sure else "yellow" if result.findings or result.warnings else "green"
+        self.console.print(_safe(priority.verdict(result), f"bold {colour}"))
+        self.console.print()
+        groups = priority.most_urgent(result.findings)
+        for number, group in enumerate(groups, 1):
+            what, danger = priority.URGENCY.get(
+                priority.threat(group[0]), (report.title(group[0]), "")
+            )
+            maybe = group[0].label is Label.MANUAL_CHECK
+            self.console.print(_safe(f"{number}. {'Maybe: ' if maybe else ''}{what}", "bold"))
+            if danger:
+                self.console.print(Padding(_safe(danger), (0, 0, 0, 3)))
+            self._places(group[:MAX_FIRST_PLACES], indent=3)
+            self._more(len(group) - MAX_FIRST_PLACES, indent=3)
+            self.console.print()
+        rest = len(result.findings) - sum(map(len, groups))
+        if rest:
+            self.console.print(_safe(f"And {rest} more after these.", "dim"))
 
     def finding(self, finding: Finding) -> None:
         if self.fancy:
@@ -137,28 +162,39 @@ class Screen:
     def _short_group(self, findings: list[Finding]) -> None:
         self._heading(findings[0])
         self._places(findings[:MAX_PLACES])
-        hidden = len(findings) - MAX_PLACES
-        if hidden > 0:
-            self.console.print(Padding(_safe(f"and {hidden} more", "dim"), (0, 0, 0, 2)))
+        self._more(len(findings) - MAX_PLACES)
         self.console.print()
+
+    def _more(self, hidden: int, indent: int = 2) -> None:
+        if hidden > 0:
+            self.console.print(Padding(_safe(f"and {hidden} more", "dim"), (0, 0, 0, indent)))
 
     def _heading(self, finding: Finding) -> None:
         symbol, words, colour = LOOK[finding.label]
         label = (f"{symbol} {words}".ljust(16), f"bold {colour}")
         self.console.print(Text.assemble(label, (report.title(finding), "bold")))
 
-    def _places(self, findings: list[Finding]) -> None:
+    def _places(self, findings: list[Finding], indent: int = 2) -> None:
         for f in findings:
             place = _safe(f"{printable_name(f.path)}:{f.line}", "cyan")
-            self.console.print(Padding(place, (0, 0, 0, 2)))
+            self.console.print(Padding(place, (0, 0, 0, indent)))
 
-    def _next_steps(self, result: ScanResult, details: bool) -> None:
-        if result.findings and not details:
-            self.console.print(_safe("What it means and how to fix it:  add --details", "bold"))
+    def _next_steps(self, result: ScanResult, show: str) -> None:
+        if not result.findings:
+            return
+        steps = [("breaksec prompt", "a text for your AI tool, so that it fixes these for you")]
         fixable = sum(f.label is Label.AUTO_FIX for f in result.findings)
         if fixable:
-            text = f"Let BREAK offer up to {fixable} fixes:       use fix instead of scan"
-            self.console.print(_safe(text, "bold"))
+            steps.append(
+                ("breaksec fix", f"BREAK can change {fixable} of them itself, if you agree")
+            )
+        if show == "first":
+            steps.append(("breaksec scan --all", "the complete list"))
+        if show != "details":
+            steps.append(("breaksec scan --details", "what each problem means and how to fix it"))
+        self.console.print(_safe("What now?", "bold"))
+        for command, meaning in steps:
+            self.console.print(Text.assemble(("  " + command.ljust(25), "cyan"), meaning))
 
 
 def _groups(

@@ -1,0 +1,70 @@
+"""Which parts of an app can BREAK not judge? "Nothing found" must never hide that.
+
+BREAK reads JavaScript, TypeScript, SQL and Prisma, and knows Next.js, Vite, TanStack Start,
+Supabase and Stripe. If an app is made with something else, a scan is incomplete: it says so
+and ends with exit code 2.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import PurePosixPath
+
+from breaksec.models import Repo
+from breaksec.safety import TEXT_SUFFIXES
+
+# npm package -> what BREAK doesn't know about it
+_FIREBASE = "Firebase: who may read and change your data is decided by rules that BREAK can't judge"
+_SERVER = "{}: BREAK finds only some mistakes in its routes, because it was made for Next.js"
+_DATABASE = "{}: BREAK doesn't check who may read and change this database"
+PACKAGES = {
+    "firebase": _FIREBASE,
+    "firebase-admin": _FIREBASE,
+    "express": _SERVER.format("Express"),
+    "fastify": _SERVER.format("Fastify"),
+    "koa": _SERVER.format("Koa"),
+    "hono": _SERVER.format("Hono"),
+    "@nestjs/core": _SERVER.format("NestJS"),
+    "@remix-run/react": _SERVER.format("Remix"),
+    "mongoose": _DATABASE.format("MongoDB"),
+    "mongodb": _DATABASE.format("MongoDB"),
+    "convex": _DATABASE.format("Convex"),
+    "appwrite": _DATABASE.format("Appwrite"),
+    "pocketbase": _DATABASE.format("PocketBase"),
+}
+# A few helper scripts in another language don't make a scan incomplete.
+SMALL_SHARE = 0.1
+
+
+def not_covered(repo: Repo) -> list[str]:
+    """One warning for each part of the app that BREAK can't judge."""
+    readable = sum(PurePosixPath(path).suffix.lower() in TEXT_SUFFIXES for path in repo.files)
+    if not readable and not repo.unread:
+        return ["NOT CHECKED: there is no code here that BREAK can read. Is this the right folder?"]
+    total = readable + sum(repo.unread.values())
+    warnings = []
+    for language, count in sorted(repo.unread.items()):
+        if count / total >= SMALL_SHARE or language in repo.unread_apps:
+            warnings.append(
+                f"NOT CHECKED: {count} {language} file(s). BREAK can't read {language}, so it "
+                "knows nothing about that part of your app"
+            )
+    reasons = {PACKAGES[name] for name in _packages(repo) if name in PACKAGES}
+    if any(path.endswith((".rules", "firebase.json")) for path in repo.files):
+        reasons.add(_FIREBASE)
+    return warnings + [f"ONLY PARTLY CHECKED: {reason}" for reason in sorted(reasons)]
+
+
+def _packages(repo: Repo) -> set[str]:
+    """The npm packages that the app needs to run. Tools for developers don't count."""
+    names: set[str] = set()
+    for path, text in repo.files.items():
+        if PurePosixPath(path).name != "package.json":
+            continue
+        try:
+            dependencies = json.loads(text)["dependencies"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        if isinstance(dependencies, dict):
+            names |= dependencies.keys()
+    return names
