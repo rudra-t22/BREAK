@@ -117,7 +117,7 @@ def _unchecked_forms(trees: list) -> set[str]:
     """Django forms with a FileField that nothing checks."""
     found = set()
     for _, _, tree in trees:
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if not isinstance(node, ast.ClassDef):
                 continue
             if any(isinstance(i, t.Function) and i.name.startswith("clean") for i in node.body):

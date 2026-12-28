@@ -30,7 +30,7 @@ def _unique(trees: list, repo: Repo) -> set[str]:
     found = set()
     for _, text, tree in trees:
         lines = text.split("\n")
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if isinstance(node, ast.ClassDef) and _USE_CLASS.search(node.name):
                 if _UNIQUE.search("\n".join(lines[node.lineno - 1 : node.end_lineno])):
                     found.add(node.name)

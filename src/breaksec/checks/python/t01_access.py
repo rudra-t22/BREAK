@@ -64,7 +64,7 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
     for path, _, tree in trees:
         stem = path.rsplit("/", 1)[-1][:-3]
         defined = {f.name: f for f in t.functions(tree)}
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if isinstance(node, t.Function):
                 for d in node.decorator_list:
                     name = t.dotted(d)
@@ -150,7 +150,7 @@ def _django_views(trees: list) -> list[Finding]:
     """Views that urls.py serves under an address with "admin" in it."""
     wanted: dict[str, str] = {}  # view name -> address
     for _, _, tree in trees:
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if isinstance(node, ast.Call) and t.dotted(node.func) in ("path", "re_path"):
                 url = t.text_of(node.args[0]) if node.args else ""
                 view = node.args[1] if len(node.args) > 1 else None
@@ -196,7 +196,7 @@ def _owned(repo: Repo, trees: list) -> set[str]:
     """Models and SQL tables whose rows belong to a user."""
     owned = set()
     for _, _, tree in trees:
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if isinstance(node, ast.ClassDef):
                 for item in node.body:
                     if isinstance(item, ast.Assign | ast.AnnAssign):
@@ -409,29 +409,39 @@ def _everyone(node: ast.Call) -> list[ast.Call] | None:
     return chain
 
 
-def _sends_out(function: t.Function, query: ast.Call) -> bool:
-    """Does what the query found end up in the answer? A count or a mail loop does not."""
-    found: set[str] = set()
+def _used_in(value: ast.expr) -> list[ast.AST]:
+    """The variables and calls that this value is made of. len(rows) is only a number."""
+    todo = [value]
+    for node in todo:  # the list grows while we read it
+        if not (isinstance(node, ast.Call) and t.dotted(node) == "len"):
+            todo += ast.iter_child_nodes(node)
+    return [node for node in todo if isinstance(node, ast.Name | ast.Call)]
 
-    def uses(value: ast.expr) -> bool:
-        todo = [value]
-        for node in todo:  # the list grows while we read it; len(rows) is only a number
-            if node is query or (isinstance(node, ast.Name) and node.id in found):
-                return True
-            if not (isinstance(node, ast.Call) and t.dotted(node) == "len"):
-                todo += ast.iter_child_nodes(node)
-        return False
 
-    for names, value in t.assignments(function):
-        if uses(value):
-            found.update(names)
-    for node in t.walk(function):
-        if isinstance(node, ast.Return) and node.value and uses(node.value):
-            return True
-        if isinstance(node, ast.Call) and t.dotted(node.func).endswith(("writerow", "writerows")):
-            if any(map(uses, node.args)):
-                return True
-    return False
+class _Flow:
+    """What a function stores and what it sends out, read once for all its queries."""
+
+    def __init__(self, function: t.Function) -> None:
+        self.stored = [(names, _used_in(value)) for names, value in t.assignments(function)]
+        self.sent = []
+        for node in t.walk(function):
+            if isinstance(node, ast.Return) and node.value:
+                self.sent.append(_used_in(node.value))
+            elif isinstance(node, ast.Call):
+                if t.dotted(node.func).endswith(("writerow", "writerows")):
+                    self.sent += map(_used_in, node.args)
+
+    def sends_out(self, query: ast.Call) -> bool:
+        """Does what the query found end up in the answer? A count or a mail loop does not."""
+        found: set[str] = set()
+
+        def uses(parts: list[ast.AST]) -> bool:
+            return any(n is query or (isinstance(n, ast.Name) and n.id in found) for n in parts)
+
+        for names, parts in self.stored:
+            if uses(parts):
+                found.update(names)
+        return any(map(uses, self.sent))
 
 
 def _everyones_data(path: str, function: t.Function) -> Finding | None:
@@ -447,6 +457,7 @@ def _everyones_data(path: str, function: t.Function) -> Finding | None:
         for node in t.walk(function)
         if isinstance(node, ast.Call) and id(node) not in inner and (chain := _everyone(node))
     ]
+    flow = _Flow(function) if queries else None
     for node, chain in queries[:5]:  # a limit, so that a hostile file stays quick
         # .values("name") or {"name": u.name} picks fields: then one of them must be private.
         picked = [
@@ -465,7 +476,7 @@ def _everyones_data(path: str, function: t.Function) -> Finding | None:
             seen = [n.attr for n in t.walk(function) if isinstance(n, ast.Attribute)]
         if (picked or built) and not any(map(_PII.search, seen)):
             continue
-        if not _sends_out(function, node):
+        if not flow.sends_out(node):
             continue
         message = (
             "This hands out the details of every user and does not check who is asking, so "
@@ -506,7 +517,7 @@ def _served(trees: list) -> set[str]:
     """The names of the views that a Django urls.py serves."""
     found = set()
     for _, _, tree in trees:
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if isinstance(node, ast.Call) and t.dotted(node.func) in ("path", "re_path"):
                 if len(node.args) > 1:
                     found.add(t.dotted(node.args[1]).split(".")[-1])

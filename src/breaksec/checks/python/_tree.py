@@ -32,8 +32,14 @@ def trees(repo: Repo) -> Iterator[tuple[str, str, ast.Module]]:
             yield path, text, tree
 
 
+@lru_cache(maxsize=256)
+def everything(tree: ast.Module) -> tuple[ast.AST, ...]:
+    """Every piece of the file. All checks need this, so it is read once."""
+    return tuple(ast.walk(tree))
+
+
 def functions(tree: ast.Module) -> list[Function]:
-    return [node for node in ast.walk(tree) if isinstance(node, Function)]
+    return [node for node in everything(tree) if isinstance(node, Function)]
 
 
 def walk(root: ast.AST) -> tuple[ast.AST, ...]:

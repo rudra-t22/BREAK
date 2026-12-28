@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 
-from breaksec.checks.python._tree import dotted, finding, text_of, trees
+from breaksec.checks.python._tree import dotted, everything, finding, text_of, trees
 from breaksec.checks.secrets.t03_browser_secrets import secret_provider
 from breaksec.models import Finding, Repo
 
@@ -45,7 +45,7 @@ def _literal(value: ast.expr) -> str:
 
 def _secret_key_lines(tree: ast.Module) -> list[int]:
     lines = []
-    for node in ast.walk(tree):
+    for node in everything(tree):
         if isinstance(node, ast.Assign):
             pairs = [(t, node.value) for t in node.targets]
         elif isinstance(node, ast.AnnAssign) and node.value:  # pydantic settings

@@ -20,7 +20,7 @@ def _role_models(trees: list) -> dict[str, set[str]]:
     """Classes (pydantic models) that let the sender set a role or admin flag: their fields."""
     found = {}
     for _, _, tree in trees:
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if isinstance(node, ast.ClassDef) and any(
                 t.dotted(b).endswith("BaseModel") for b in node.bases
             ):
@@ -58,7 +58,7 @@ def _columns(trees: list) -> dict[str, set[str]]:
     """Class name -> its role and admin columns."""
     found = {}
     for _, _, tree in trees:
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if isinstance(node, ast.ClassDef):
                 targets = [x for i in node.body for x in getattr(i, "targets", [])]
                 targets += [i.target for i in node.body if isinstance(i, ast.AnnAssign)]

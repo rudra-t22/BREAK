@@ -31,7 +31,7 @@ def _models(trees: list) -> tuple[dict[str, set[str]], dict[str, dict]]:
     places: dict[str, dict] = {}
     for path, text, tree in trees:
         lines = text.split("\n")
-        for node in ast.walk(tree):
+        for node in t.everything(tree):
             if not isinstance(node, ast.ClassDef):
                 continue
             bases = {t.dotted(b).split(".")[-1] for b in node.bases}
