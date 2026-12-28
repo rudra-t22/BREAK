@@ -169,5 +169,7 @@ def check(repo: Repo) -> list[Finding]:
     server_code = _browser_pages.admin_server_code(repo)
     findings += filter(None, (_check_server_code(access, *place) for place in server_code))
     routes = Routes(access)
-    findings += filter(None, (_check_route(routes, r) for r in routes.all if r.is_admin))
+    findings += filter(
+        None, (_check_route(routes, r) for r in routes.all if r.is_admin and not r.in_start)
+    )
     return findings + _browser_pages.check_pages(repo)

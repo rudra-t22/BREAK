@@ -50,6 +50,14 @@ _COMPARES_VISITOR = re.compile(
 )
 # These can have a price too, but they belong to somebody.
 _SOMEBODYS = re.compile(r"(?i)order|invoice|booking|reservation|payment|purchase|cart|quote|subscr")
+# A page such as /u/:id shows these to everyone.
+_SHOWN = re.compile(
+    r"(?i)^(?:uuid|id|(?:display_?|user_?|nick_?)?name|handle|title|slug|bio"
+    r"|(?:avatar|image|photo|picture|logo)(?:_?url)?|created_?at)$"
+)
+_PRIVATE_PEOPLE = re.compile(r"(?i)patient|student|client|customer|employee|contact|lead")
+_PRICE = re.compile(r"(?i)^\w{0,40}price(?:_?\w{1,10})?$")
+_STARTS_PAYMENT = re.compile(r"\b(?:checkout\.sessions|paymentIntents)\.create\(")
 _LOADED_INTO = re.compile(r"\b(?:const|let)\s+([\w\s{}\[\]:,]{1,80}?)\s*=\s*await\s+$")
 # In the address of a route, not in the name of the project around app/ or pages/.
 _WEBHOOK = re.compile(r"(?i)webhook(?!.*/(?:app|pages)/)")
@@ -103,16 +111,35 @@ def _is_for_sale(source: Source, piece: Piece, query: Query) -> bool:
 
     const { data: room } = await supabase.from("rooms")...; total = room.nightly_rate * nights
     """
-    if query.writes or _SOMEBODYS.search(query.table):
+    if query.writes:
+        return False
+    if _STARTS_PAYMENT.search(source.bare, query.start, piece.end):
+        return True  # whoever pays for somebody else's order harms nobody
+    if _SOMEBODYS.search(query.table):
         return False
     before = source.code[max(piece.start, query.start - 200) : query.start]
     names = _LOADED_INTO.search(before)
     return any(
         re.compile(
-            rf"\b{re.escape(name)}[?!]?\.(?!purchase)\w{{0,30}}(?:[pP]rice|(?:[hH]ourly|[dD]aily|[nN]ightly|[wW]eekly|[mM]onthly|[rR]oom)_?[rR]ate(?![a-z]))"
+            rf"\b{re.escape(name)}(?:\[0\])?[?!]?\.(?!purchase)\w{{0,30}}(?:[pP]rice|(?:[hH]ourly|[dD]aily|[nN]ightly|[wW]eekly|[mM]onthly|[rR]oom)_?[rR]ate(?![a-z]))"
         ).search(source.code, query.start, piece.end)
         for name in (bound_names(names[1]) if names else ())
     )
+
+
+def _reads_public_columns(query: Query) -> bool:
+    """`select name, avatar` shows nothing private; `select price` is about something for sale."""
+    words = [
+        re.match(r"\s*(?:\w+\.)?\"?(\w+)\"?\s*(?:\bas\b.*)?$", c, re.I | re.S)
+        for c in query.columns.split(",")
+    ]
+    if not query.columns or not all(words):
+        return False
+    names = [word[1] for word in words]
+    if any(map(_PRICE.match, names)) and not _SOMEBODYS.search(query.table):
+        return True
+    private = _SOMEBODYS.search(query.table) or _PRIVATE_PEOPLE.search(query.table)
+    return not private and all(map(_SHOWN.match, names))
 
 
 def _is_risky(query: Query, request: Request) -> bool:
@@ -121,6 +148,8 @@ def _is_risky(query: Query, request: Request) -> bool:
         for column, value in query.filters
         if _ID.search(column) and not _NOT_AN_ID.search(column)
     ]
+    if not query.writes and _reads_public_columns(query):
+        return False
     # { id: itemId, cartId: cart.id } only finds items in the visitor's own cart.
     return bool(ids) and all(ids) and (query.writes or not PUBLIC.search(query.table))
 
@@ -161,11 +190,18 @@ def _check_file(routes: Routes, path: str, protected: set[str]) -> Iterator[Find
         found = [q for q in found if not (q.supabase and q.table.lower() in protected)]
     for query in found:
         message = _MESSAGE.format("changes or deletes" if query.writes else "loads")
-        yield _finding(path, source.line(query.start), message)
+        yield _finding(path, _line_of_call(source, query), message)
 
 
-def _check_routes(routes: Routes, path: str) -> Iterator[Finding]:
-    """The same for the handlers of Express, Hono and Fastify in this file."""
+def _line_of_call(source: Source, query: Query) -> int:
+    """In a server function with `await supabaseAdmin` + new line + `.from(...)`, the second one."""
+    handler = source.bare.rfind("createServerFn", 0, query.start) >= 0 and query.supabase
+    start = source.code.find(".from(", query.start) if handler else -1
+    return source.line(max(start, query.start))
+
+
+def _check_routes(routes: Routes, path: str, protected: set[str]) -> Iterator[Finding]:
+    """The same for the handlers of Express, Hono, Fastify and TanStack Start in this file."""
     source = parse(routes.repo.files[path])
     for piece, handles in routes.pieces(path):
         # Threat 1 looks at the admin routes. Another company's server calls the webhooks.
@@ -175,9 +211,21 @@ def _check_routes(routes: Routes, path: str) -> Iterator[Finding]:
         level = min(map(routes.guard_level, handles))
         if max(level, routes.access.level(path, piece.start, piece.end)) is Level.ADMIN:
             continue
-        for query in risky_calls(routes.repo, path, piece, handles, _is_risky, _tied_to_visitor):
+        found = risky_calls(routes.repo, path, piece, handles, _is_risky, _tied_to_visitor)
+        found = [query for query in found if not _is_for_sale(source, piece, query)]
+        if any(q.supabase and q.table.lower() in protected for q in found):
+            if not _skips_rls(routes.repo, path, source):  # the database can check the owner
+                found = [q for q in found if not (q.supabase and q.table.lower() in protected)]
+        lines = {}  # a route that calls two helpers is still one mistake
+        for query in sorted(found, key=lambda query: not query.writes):
+            at_route = query.in_helper and handles[0].path == path
+            # Threat 6 reports storage.markPaid(id) at the call, and then speaks for both.
+            pays = re.compile(r"[\w.]{0,80}(?i:paid|payment)").match(source.bare, query.start)
+            at = handles[0].start if at_route and not pays else query.start
+            lines.setdefault(source.line(at), query)
+        for line, query in lines.items():
             message = _ROUTE_MESSAGE.format("changes or deletes" if query.writes else "loads")
-            yield _finding(path, source.line(query.start), message)
+            yield _finding(path, line, message)
 
 
 def _check_browser(repo: Repo, app: tuple[str, Kind], paths: list[str]) -> Iterator[Finding]:
@@ -227,7 +275,7 @@ def check(repo: Repo) -> list[Finding]:
     findings = []
     in_browser: dict[tuple[str, Kind], list[str]] = {}
     for path in paths:
-        findings += _check_routes(routes, path)
+        findings += _check_routes(routes, path, protected)
         app = app_of(repo, path)
         if app[1] is not Kind.BROWSER:
             findings += _check_file(routes, path, protected)

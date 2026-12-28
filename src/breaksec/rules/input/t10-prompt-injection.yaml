@@ -40,6 +40,11 @@ rules:
           - pattern: useSearchParams()
           - pattern: params
           - pattern: searchParams
+          # TanStack Start: anyone can call a server function, with any data.
+          - patterns:
+              - pattern: data
+              - pattern-inside: "$SERVER_FN.handler(async ({..., data, ...}) => { ... })"
+              - metavariable-regex: { metavariable: $SERVER_FN, regex: ^createServerFn }
           # The arguments of a server action come from the browser.
           - patterns:
               - pattern-inside: |
@@ -98,6 +103,18 @@ rules:
           - pattern-inside: |
               const {..., $TEXT, ...} = z.object({..., $TEXT: z.enum(...), ...}).parse(...);
               ...
+      # The same in TanStack Start: .inputValidator(z.object({ tone: z.enum([...]) }))
+      - label: CHECKED
+        patterns:
+          - pattern-either:
+              - pattern: data.$TEXT
+              - pattern: $TEXT
+          - pattern-either:
+              - pattern-inside: "$SERVER_FN.$VALIDATE(<... z.object({..., $TEXT: $TYPE, ...}) ...>).handler(...)"
+              - pattern-inside: |
+                  const $SCHEMA = z.object({..., $TEXT: $TYPE, ...});
+                  ...
+          - metavariable-regex: { metavariable: $TYPE, regex: '^z\s*\.\s*(coerce\s*\.\s*)?(enum|nativeEnum|literal|number|int|boolean|date|uuid)\(' }
       # A prompt with a name was already reported where it got that name.
       - label: REPORTED
         by-side-effect: true

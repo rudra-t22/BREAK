@@ -1,9 +1,9 @@
 """What the checks for threats 6 and 7 share: reading database writes, and who can call them.
 
 Both threats are about a write to the database: "this order is paid", "this code is used".
-The same write looks different in Supabase, Prisma, Drizzle and SQL, so this file turns all
-of them into one shape, `Write`. The checks then only ask simple questions about it.
-Reading files, functions and imports is borrowed from the checks for threats 1, 2 and 8.
+The same write looks different in Supabase, Prisma, Drizzle, Mongoose, Firestore and SQL, so
+this file turns all of them into one shape, `Write`. The checks then only ask simple questions
+about it. Reading files, functions and imports is borrowed from the checks for threats 1, 2 and 8.
 """
 
 from __future__ import annotations
@@ -12,9 +12,18 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from itertools import islice
 from pathlib import PurePosixPath
 
-from breaksec.checks.auth._routes import HelperCall, Route, Routes, definitions, helper_calls
+from breaksec.checks.auth import _firestore
+from breaksec.checks.auth._routes import (
+    HelperCall,
+    Route,
+    Routes,
+    definitions,
+    helper_calls,
+    split,
+)
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import Piece, Source, find_declaration, is_code, parse
 from breaksec.models import Repo
@@ -78,6 +87,16 @@ _SQL = re.compile(
         |(insert)\s{1,99}into\s{1,99}(?:public\.)?(\w{1,80}))""",
     re.VERBOSE | re.IGNORECASE,
 )
+# Mongoose: Order.updateOne({...}, {...}). MongoDB: db.collection("orders").updateOne(...)
+_DOCUMENT = re.compile(
+    r"""(?<![\w$])(?:([A-Z]\w{0,60})|[\w.]{1,60}(?:\(\))?\.collection\(\s{0,9}["'`](\w{1,80})["'`]\s{0,9}\))
+        \s{0,99}\.\s{0,9}(create|insertOne|insertMany|updateOne|updateMany|findByIdAndUpdate
+        |findOneAndUpdate|deleteOne|deleteMany|findOneAndDelete|findByIdAndDelete)(\()""",
+    re.VERBOSE,
+)
+_SAVE = re.compile(r"(?<![\w$.])(\w{1,60})\.save(\()")  # order.status = "paid"; order.save()
+_MONGO_OPERATOR = re.compile(r"[\"']?\$(\w{1,20})[\"']?\s?:\s?(?=\{)")
+_INCREMENT = re.compile(r"(?:\w{1,40}\.){0,3}increment\((.{0,200})\)", re.DOTALL)
 _RPC = re.compile(r"""\.rpc\(\s{0,99}["'`](\w{1,80})["'`]""")
 _CHAINED = re.compile(r"\s{0,99}\.\s{0,99}(\w{1,40})\s{0,9}\(")
 _RECEIVER = re.compile(r"[A-Za-z_$][\w$]{0,60}(?:\(\s{0,9}\))?\s{0,99}$")
@@ -101,6 +120,8 @@ class Write:
     end: int
     fields: list[tuple[str, str]] = field(default_factory=list)  # (column, value as written)
     condition: str = ""  # the filter: which rows may be changed
+    once: bool = False  # fails if the row exists already
+    call: _firestore.Call | None = None  # for Firestore
 
 
 def writes(source: Source, start: int, end: int) -> list[Write]:
@@ -164,7 +185,70 @@ def writes(source: Source, start: int, end: int) -> list[Write]:
         comma = re.compile(r"\s{0,99},\s{0,99}").match(code, match.end())
         write.fields = _object_at(source, comma.end(), start) if comma else []
         found.append(write)
-    return sorted(found, key=lambda w: w.start)
+    found += [*_document_writes(source, start, end), *_saves(source, start, end)]
+    for call in _firestore.calls(source, start, end):
+        if call.command != "select":
+            write = Write(plain(call.table), call.command, call.start, call.end, call=call)
+            fields = _object_at(source, call.data, start) if call.data else []
+            write.fields = [(key, _INCREMENT.sub(r"+ \1", value)) for key, value in fields]
+            write.once = call.name == "create"
+            found.append(write)
+    return sorted(found, key=lambda w: w.start)[:MAX_WRITES]
+
+
+def _document_writes(source: Source, start: int, end: int) -> Iterator[Write]:
+    for match in islice(_DOCUMENT.finditer(source.code, start, end), MAX_WRITES):
+        parts, method = split(source, match.start(4)), match[3]
+        if not parts:
+            continue
+        op = next(op for op in ("update", "delete", "insert", "create") if op in method.lower())
+        op = op.replace("create", "insert")
+        write = Write(plain(match[1] or match[2]), op, match.start(), match.end())
+        write.end = source.pairs.get(match.start(4), match.end())
+        if op == "insert":
+            write.fields = _object_at(source, parts[0][0], start)
+        else:
+            write.condition = source.code[slice(*parts[0])][:600]
+            if method.startswith("findById"):
+                write.condition = "id " + write.condition
+        if op == "update" and len(parts) > 1:
+            write.fields = _changes(source, parts[1], start)
+        yield write
+
+
+def _changes(source: Source, place: tuple[int, int], scope: int) -> list[tuple[str, str]]:
+    """{ status: "paid", $set: {...}, $inc: { uses: 1 } }: an added number is written "+ 1"."""
+    fields = [pair for pair in _object_at(source, place[0], scope) if pair[0][:1] != "$"]
+    for operator in islice(_MONGO_OPERATOR.finditer(source.code, *place), 10):
+        inside = _object_at(source, operator.end(), scope)
+        if operator[1] == "inc":  # taking something away is no reward
+            inside = [(k, v if v.startswith("-") else f"+ {v}") for k, v in inside]
+        fields += inside if operator[1] != "unset" else []
+    return fields
+
+
+def _saves(source: Source, start: int, end: int) -> Iterator[Write]:
+    """const order = await Order.findById(id); order.status = "paid"; await order.save()"""
+    code = source.code
+    for match in islice(_SAVE.finditer(code, start, end), 20):
+        first = max(start, match.start() - 5_000)
+        made = re.compile(
+            rf"\b(?:const|let)\s{{1,9}}{match[1]}\s{{0,9}}=\s{{0,99}}"
+            r"(?:await\s{1,9}([A-Z]\w{0,60})\s{0,9}\.\s?find|new\s{1,9}([A-Z]\w{0,60})\()"
+        )
+        last = next(iter(reversed(list(made.finditer(code, first, match.start())))), None)
+        if not last:
+            continue
+        write = Write(plain(last[1] or last[2]), "update", match.start(), match.end())
+        if last[2]:
+            write.op, write.fields = "insert", _object_at(source, last.end(), start)
+        changed = re.compile(
+            rf"(?<![\w$.]){match[1]}\.(\w{{1,60}})\s?(?:(\+)?=(?![=>])|(\+)\+|\.push\()([^;\n]{{0,200}})"
+        )
+        for change in islice(changed.finditer(code, last.end(), match.start()), 50):
+            value = ("+ " if change[2] or change[3] else "") + change[4].strip()
+            write.fields.append((change[1], value))
+        yield write
 
 
 def _chain(source: Source, opening: int) -> Iterator[tuple[str, int]]:
@@ -341,7 +425,7 @@ def in_browser(function: Function) -> bool:
     source = function.source
     if function.routes:
         return False
-    if source.is_client:
+    if source.is_client or (_has_browser_firebase(source) and not is_entry(function)):
         return True
     hooks = function.path.endswith((".tsx", ".jsx")) and _has_hooks(source)
     return bool(hooks) and not _ROUTE.search(function.path)
@@ -361,12 +445,18 @@ def _has_hooks(source: Source) -> bool:
     return bool(_BROWSER_ONLY.search(source.bare))
 
 
+@lru_cache(maxsize=500)
+def _has_browser_firebase(source: Source) -> bool:
+    """firebase/firestore is made for the browser. A server uses firebase-admin/firestore."""
+    return any(origin == "firebase/firestore" for _, origin in source.imports.values())
+
+
 @lru_cache(maxsize=20_000)
 def is_entry(function: Function) -> bool:
     """Can a visitor start this function by opening an address or sending a request?"""
     path, source, piece = function.path, function.source, function.piece
     text = function.text
-    if function.routes:
+    if function.routes or "createServerFn" in text:
         return True
     if (
         re.search(r"""^[ \t]{0,200}["']use server["']""", text, re.M)
@@ -419,6 +509,8 @@ def request_names(function: Function) -> set[str]:
     names = set(_REQUEST)
     is_action = function.source.is_server_actions or '"use server"' in text
     parameters = _PARAMETERS.search(text) if is_action and is_entry(function) else None
+    if "createServerFn" in text:  # .handler(async ({ data }) => ...)
+        names.add("data")
     if parameters:  # a server action's parameters are sent by the browser
         names |= set(re.findall(r"(\w{1,60})\s{0,9}(?=[,:=}]|$)", parameters[1]))
     for match in list(_DECLARED.finditer(text))[:300]:
@@ -474,7 +566,9 @@ _STAFF = re.compile(
 _FREE = re.compile(
     r"(?i:total|amount|price|cost)\w{0,20}\s{0,9}(?:===?|<=)\s{0,9}0\b(?![^;{}\n]{0,200}\)\s{0,99}\{?\s{0,99}(?:return|throw)\b)"
 )
-_FROM_DATABASE = re.compile(r"\.from\(|\.find(?:Unique|First|Many)|\bdb\.|\bprisma\.")
+_FROM_DATABASE = re.compile(
+    r"\.from\(|\.find(?:Unique|First|Many|One|ById)|\.collection\(|\bdb\.|\bprisma\."
+)
 
 
 class Proofs:

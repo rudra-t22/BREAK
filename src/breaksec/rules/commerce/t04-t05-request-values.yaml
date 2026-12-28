@@ -68,6 +68,11 @@ rules:
                       ...
                       export const $ACTION = async (..., {..., $ARG, ...}: $TYPE, ...) => { ... }
               - pattern: $ARG
+          # TanStack Start: anyone can call a server function, with any data.
+          - patterns:
+              - pattern: data
+              - pattern-inside: "$SERVER_FN.handler(async ({..., data, ...}) => { ... })"
+              - metavariable-regex: { metavariable: $SERVER_FN, regex: ^createServerFn }
       - label: PRICE
         requires: CLIENT
         patterns:
@@ -150,6 +155,14 @@ rules:
       - { pattern: "$FROM.$METHOD(($TO) => $BODY)", from: $FROM, to: $TO }
       - { pattern: "$FROM.$METHOD(($TO, $INDEX) => $BODY)", from: $FROM, to: $TO }
       - { pattern: "$FROM.reduce(($SUM, $TO) => $BODY, ...)", from: $FROM, to: $TO }
+    pattern-sanitizers:
+      # A row of our own database, although the request chose which one.
+      - &our-row
+        patterns:
+          - pattern-either:
+              - pattern: $DB.$FIND(...)
+              - pattern: $DB.$FIND(...).$NEXT(...)
+          - metavariable-regex: { metavariable: $FIND, regex: ^(find(Unique|First|Many|One|ById|ByPk)\w*|where|query)$ }
     pattern-sinks:
       # 1. A Stripe price made on the spot.
       - requires: PRICE
@@ -214,6 +227,7 @@ rules:
                 pattern-either: # Supabase, Prisma, Drizzle
                   - pattern-inside: $DB.from("$TABLE").$WRITE(...)
                   - pattern-inside: $DB.$TABLE.$WRITE(...)
+                  - pattern-inside: $TABLE.$WRITE(...) # Mongoose
                   - pattern-inside: $DB.$WRITE($TABLE).values(...)
                   - pattern-inside: $DB.$WRITE($TABLE).set(...)
               - &write
@@ -222,6 +236,9 @@ rules:
                   metavariable: $TABLE
                   regex: (?i)^\w*(order|purchase|payment|booking|reservation|sale|checkout)(_?(item|line)s?)?s?$
           - *checked
+          - pattern-not-inside: | # already reported where it is charged
+              $CHARGE = await $STRIPE.$API.create({..., amount: $VALUE, ...});
+              ...
           - pattern-not-inside: | # the next rule reports that
               "use client";
               ...
@@ -389,9 +406,24 @@ rules:
           - metavariable-regex: { metavariable: $TEST, regex: *low-limit }
           - focus-metavariable: $LIST
       # A row of our own database, although the request chose which one: promo.credits
+      - *our-row
+      - pattern: $DB.delete(...)
+      # A schema of Fastify limits the body: t05-quantity-schema.yaml judges it where it is written.
       - patterns:
-          - pattern: $DB.$FIND(...)
-          - metavariable-regex: { metavariable: $FIND, regex: ^(findUnique|findFirst|findMany|findUniqueOrThrow|findFirstOrThrow|delete)$ }
+          - pattern: $REQUEST.body
+          - pattern-either:
+              - pattern-inside: "$APP.$METHOD($PATH, {..., schema: {..., body: $BODY, ...}, ...}, ...)"
+              - patterns:
+                  - pattern-inside: |
+                      const $SCHEMA = {..., body: $BODY, ...};
+                      ...
+                  - pattern-inside: "$APP.$METHOD($PATH, {..., schema: $SCHEMA, ...}, ...)"
+          - metavariable-regex: { metavariable: $BODY, regex: '(?is)^(\w+$|.*(quantity|qty|seats|tickets|guests|nights|attendees|count))' }
+      # The same for the schema of a server function in TanStack Start.
+      - patterns:
+          - pattern: data
+          - pattern-inside: "$SERVER_FN.handler(async ({..., data, ...}) => { ... })"
+          - metavariable-regex: { metavariable: $SERVER_FN, regex: '(?s)^createServerFn.*(\bz\s*\.|alidator\(\s*\w+\s*\)|[pP]arse\()' }
       # Only the listed quantities pass: if (!ALLOWED.includes(quantity)) refuse
       - by-side-effect: true
         patterns:
@@ -409,6 +441,21 @@ rules:
           - pattern-either:
               - pattern: $PRICE * $QUANTITY
               - pattern: $QUANTITY * $PRICE
+          # Refused if the total is too low: if (cost <= 0) return
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        const $TOTAL = <... $QUANTITY ...>;
+                        ...
+                        if (<... $TOTAL < $LOW ...>) $STOP
+                        ...
+                    - pattern: |
+                        const $TOTAL = <... $QUANTITY ...>;
+                        ...
+                        if (<... $TOTAL <= $LOW ...>) $STOP
+                        ...
+                - metavariable-regex: { metavariable: $LOW, regex: '(?i)^([01]|[\w.]*min[\w.]*)$' }
           - metavariable-regex: { metavariable: $PRICE, regex: &money '(?is).*(price|cost|amount|cents|fee|(hourly|daily|nightly|weekly|monthly)_?rate|rate_?per_?\w+|per_?(night|day|hour|seat|ticket|unit|item|person))\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\)|\s{0,3}\*\s{0,3}100\))?\W*$' }
           - metavariable-regex: { metavariable: $QUANTITY, regex: '(?is)^(?!.{0,300}(price|cost|amount|cents|discount|percent|rate|tax))' }
           - focus-metavariable: $QUANTITY
@@ -453,5 +500,8 @@ rules:
           # Already reported where it is multiplied.
           - pattern-not-inside: |
               $TOTAL = <... $PRICE * $VALUE ...>;
+              ...
+          - pattern-not-inside: |
+              $TOTAL = <... $VALUE * $PRICE ...>;
               ...
           - focus-metavariable: $VALUE

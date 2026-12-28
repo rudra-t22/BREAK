@@ -16,7 +16,10 @@ Prisma or Drizzle files. BREAK can't see the real database, so it only gives a h
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from itertools import islice
 
+from breaksec.checks.auth._t01_code import parse
 from breaksec.checks.commerce._code import (
     Function,
     Proofs,
@@ -40,6 +43,13 @@ _USES = re.compile(
     r"|(?:referral|reward|bonus|gift|offer|trial|daily|welcome|dailyreward|dailybonus|freebie)claim"
     r"|^(?:used|claimed|redeemed)(?:coupon|promo|promocode|code|reward|voucher|gift|offer)"
     r"|^user(?:coupon|promocode|voucher|redeemedcode)$|^(?:referral|dailycheckin|checkin|dailyreward)$"
+)
+# These too, if the code first looks in the same table: "have you claimed this perk already?"
+_CLAIMS = re.compile(r"(?<!insurance)(?<!warranty)(?<!expense)(?<!damage)claim$")
+_READ_TABLE = re.compile(
+    r"""(?:from\(\s{0,9}["'`]?|collection\(\s{0,9}["'`]|\bfrom\s{1,9}|\bprisma\.)(\w{1,80})
+      |\b([A-Z]\w{0,60})\.(?:find|exists|count)""",
+    re.VERBOSE,
 )
 # Columns that record a use of a code. Only counted on a table of codes.
 _USED = re.compile(
@@ -77,12 +87,14 @@ _ABOUT = re.compile(
 # The database can't be raced: a lock, the strictest transaction, or a "set if not there".
 _LOCKED = re.compile(
     r"""(?i:for\s{1,9}update\b)|isolationLevel[^\n]{0,60}(?i:serializable)|pg_advisory
+      | \brunTransaction\(  # Firestore starts again if somebody else changed the document
       | \bnx\s{0,9}:\s{0,9}true | ["']NX["'] | \.setnx\( | \bacquireLock\( | \bredlock\b""",
     re.VERBOSE,
 )
 # The code expects the database to refuse a second row: these are the errors for that.
-_EXPECTS_REFUSAL = re.compile(r"23505|P2002|\bduplicate key\b|UniqueConstraint|onConflict")
-_READS = re.compile(r"\.select\(|\.find(?:Unique|First|Many)\w{0,10}\(|\.count\(|\bSELECT\b")
+_EXPECTS_REFUSAL = re.compile(
+    r"23505|P2002|\b11000\b|\bduplicate key\b|UniqueConstraint|onConflict"
+)
 _STAFF_ONLY = re.compile(
     r"(?<![\w$])(?:require|assert|ensure|check|verify|is)\w{0,20}(?:Admin|Staff)\b|\.role\s{0,9}!==?"
 )
@@ -150,12 +162,16 @@ def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[
         elif write.op in ("insert", "upsert"):
             # A unique rule works if the database shows it. Without its definition, trust code
             # that handles the database's refusal.
-            unique = tables.get(write.table, bool(_EXPECTS_REFUSAL.search(text)))
+            unique = tables.get(write.table, bool(_EXPECTS_REFUSAL.search(text))) or write.once
+            is_use = _USES.search(write.table) or (
+                _CLAIMS.search(write.table) and _looks_first(function, write)
+            )
             # An order with a unique Stripe id says nothing about the coupon.
-            about_codes = any(kind.search(write.table) for kind in (_USES, _CODES, _LEDGER))
+            kinds = (_USES, _CLAIMS, _CODES, _LEDGER)
+            about_codes = any(kind.search(write.table) for kind in kinds)
             if unique and about_codes:
                 guarded = True
-            elif _USES.search(write.table):
+            elif is_use:
                 bad.append(write)
     if any(write.op != "update" for write in bad):
         # One mistake, one finding: the row records the use, so drop the counter next to it.
@@ -163,6 +179,12 @@ def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[
     if bad or guarded:
         return bad
     return _rewards_without_record(repo, function, found)
+
+
+def _looks_first(function: Function, write: Write) -> bool:
+    """Does the function read this table before it adds a row?"""
+    before = _READ_TABLE.finditer(function.source.code, function.piece.start, write.start)
+    return any(plain(read[1] or read[2]) == write.table for read in before)
 
 
 def _requires_old_value(write: Write, columns: dict[str, str]) -> bool:
@@ -281,6 +303,9 @@ def _tables(repo: Repo) -> dict[str, bool]:
         elif path.lower().endswith(".prisma"):
             for name, body in _PRISMA_MODEL.findall(re.sub(r"//[^\n]*", "", text)):
                 add(name, bool(_PRISMA_UNIQUE.search(body)))
+        elif "Schema(" in text and "model" in text:
+            for name, unique in _mongoose_models(text):
+                add(name, unique)
         elif "Table(" in text:
             for part in without_comments(text).split("\nexport "):
                 if match := _DRIZZLE_TABLE.search(part):
@@ -289,6 +314,25 @@ def _tables(repo: Repo) -> dict[str, bool]:
                         if name:
                             add(name, unique)
     return tables
+
+
+_MODEL = re.compile(
+    r"""\bmodel(?:<[^<>()]{1,80}>)?\(\s{0,99}["'`](\w{1,60})["'`]\s{0,9},\s{0,99}(\w{1,60})"""
+)
+_IS_UNIQUE = re.compile(r"\bunique\s?:\s?(?:true|\[)")
+
+
+def _mongoose_models(text: str) -> Iterator[tuple[str, bool]]:
+    """mongoose.model("Redemption", redemptionSchema): does the schema have a unique rule?"""
+    source = parse(text)
+    for model in islice(_MODEL.finditer(source.code), 100):
+        schema = re.compile(
+            rf"\b{model[2]}\s?(?::[^=\n]{{1,80}})?=\s{{0,9}}new\s[\w.]{{1,40}}(?:<[^()]{{1,80}}>)?(\()"
+            rf"|\b{model[2]}\.index(\()"
+        )
+        openers = [m.start(m.lastindex) for m in islice(schema.finditer(source.code), 20)]
+        parts = [source.code[at : source.pairs.get(at, at)] for at in openers]
+        yield model[1], any(map(_IS_UNIQUE.search, parts))
 
 
 def _has_unique_rule(columns: str) -> bool:

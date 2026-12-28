@@ -1,4 +1,4 @@
-"""Find the database calls in a piece of code: Supabase, Prisma, Drizzle and Model.create().
+"""Find the database calls in a piece of code: Supabase, Prisma, Drizzle, Mongoose, Firestore.
 
 Used by threats 2 and 8. Raw SQL is in _t02_sql.py. Other libraries are not
 recognised.
@@ -10,6 +10,8 @@ import re
 from collections.abc import Iterator
 from typing import NamedTuple
 
+from breaksec.checks.auth import _firestore
+from breaksec.checks.auth._routes import split
 from breaksec.checks.auth._t01_code import Source
 
 # supabase.from("orders"), (await createClient()).from("orders")
@@ -25,10 +27,18 @@ _PRISMA = re.compile(
 # Drizzle: db.update(orders).set({...}).where(eq(orders.id, id))
 _DRIZZLE = re.compile(r"\b(?:db|tx|database)(?=\s*\.\s*(?:select|update|delete|insert)\s*\()")
 _DRIZZLE_TABLE = re.compile(r"\.\s*(?:from|update|delete|insert)\(\s*(\w{1,80})\s*\)")
-_MODEL = re.compile(r"\b([A-Z]\w{0,80})(?=\.create\()")  # Mongoose: User.create(...)
+# Mongoose: User.findById(id). MongoDB itself: db.collection("users").findOne({ _id })
+_MODEL = re.compile(
+    r"(?:\b([A-Z]\w{0,80})|\.collection\(\s{0,9}[\"'`](\w{1,80})[\"'`]\s{0,9}\))"
+    r"(?=\s{0,50}\.\s?(?:create|find(?:One|ById|ByPk)?(?:And(?:Update|Delete|Replace|Remove))?"
+    r"|(?:update|delete|replace|insert)(?:One|Many))\()"
+)
+_VALUE = re.compile(r"[\w\s.$?!(]{0,80}")
+_NO_ID = re.compile(r"(?i)(?:code|email|token|slug|name|phone|key|date)$")
+_SET = re.compile(r"\{\s{0,99}\$set\s?:\s?")
 
 _METHOD = re.compile(r"\s*+\.\s*+(\w{1,40})\s*+(?:<[^<>()]{0,100}>)?\s*+(?=\()")
-_WRITES = re.compile(r"insert|update|upsert|delete|create")
+_WRITES = re.compile(r"insert|update|upsert|delete|create|replace|find\w{3,4}And")
 _STORES = {"insert", "update", "upsert", "set", "values", "create"}
 
 _EQ = re.compile(r"\beq\(\s*(?:[\"'`](\w{1,80})[\"'`]|\w{1,80}\.(\w{1,80}))\s*,")
@@ -57,6 +67,8 @@ class Query(NamedTuple):
     stored: list[int]  # where the values that are written start
     method: str  # the first call: select, insert, update...
     sets: tuple[tuple[str, int], ...] = ()  # in raw SQL: (column, where its new value starts)
+    columns: str = ""  # what is read, if the code says so in a text: "name, avatar"
+    in_helper: bool = False
 
 
 def entries(source: Source, opener: int) -> Iterator[tuple[str, int, int]]:
@@ -76,8 +88,43 @@ def _chain(source: Source, position: int) -> list[tuple[str, int]]:
     return methods
 
 
+def _in_model(source: Source, name: str, opener: int) -> tuple[list, list[int]]:
+    """(filters, where the stored values start) for Order.updateOne({ _id: id }, { $set: data })."""
+    parts = split(source, opener)
+    if not parts or name.startswith(("create", "insert")):
+        return [], []
+    is_id = name.startswith(("findById", "findByPk"))
+    filters = [("id", parts[0][0])] if is_id else []
+    if source.code[parts[0][0]] == "{":
+        filters += [(column, at) for column, _, at in entries(source, parts[0][0])]
+    if len(parts) < 2 or not re.search(r"[uU]pdate|[rR]eplace", name):
+        return filters, []
+    inside = _SET.match(source.code, parts[1][0])
+    return filters, [inside.end() if inside else parts[1][0]]
+
+
+def _document_id(source: Source, collection: str, at: int) -> tuple[str, int]:
+    """doc(req.params.id) picks by id, but doc(code) or doc(email) by something else."""
+    words = re.findall(r"\w+", _VALUE.match(source.code, at)[0])
+    other = words and _NO_ID.search(words[-1])
+    return (words[-1] if other else f"{collection}Id"), at
+
+
+def _in_firestore(source: Source, start: int, end: int) -> Iterator[Query]:
+    """Only firebase-admin's style. In the browser, the rules file decides (threats 1 and 14)."""
+    for call in _firestore.calls(source, start, end):
+        if call.in_chain:
+            filters = [_document_id(source, *place) for place in call.reference.ids]
+            writes = call.command != "select"
+            stored = [call.data] if writes and call.data else []
+            yield Query(call.start, call.table, False, writes, filters, stored, call.command)
+
+
+_COLUMNS = re.compile(r"\s{0,99}[\"'`]([^\"'`]{1,500})[\"'`]")
+
+
 def queries(source: Source, start: int, end: int) -> list[Query]:
-    found = []
+    found = list(_in_firestore(source, start, end))
     for pattern in (_SUPABASE, _PRISMA, _DRIZZLE, _MODEL):
         for match in pattern.finditer(source.code, start, end):
             methods = _chain(source, match.end())
@@ -98,9 +145,17 @@ def queries(source: Source, start: int, end: int) -> list[Query]:
                 stored = [at for key, _, at in entries(source, opener) if key in keys]
             else:
                 stored = [at + 1 for method, at in methods if method in _STORES]
+            if pattern is _MODEL:
+                by_object, updated = _in_model(source, *methods[0])
+                filters, stored = filters + by_object, stored + updated
             writes = any(_WRITES.match(method) for method, _ in methods)
             begin = match.start() + len(match[0]) - len(match[0].lstrip())
             supabase = pattern is _SUPABASE
-            first = methods[0][0]
-            found.append(Query(begin, table[1], supabase, writes, filters, stored, first))
+            first, name = methods[0][0], table[1] or table[2]
+            selects = (_COLUMNS.match(source.code, at + 1) for m, at in methods if m == "select")
+            columns = next((m[1] for m in selects if m), "")
+            if pattern is _MODEL:  # Mongoose: select("name avatar")
+                columns = ",".join(columns.split())
+            query = Query(begin, name, supabase, writes, filters, stored, first, (), columns)
+            found.append(query)
     return sorted(found, key=lambda q: q.start)

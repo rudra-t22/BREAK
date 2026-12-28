@@ -1,10 +1,11 @@
-"""Find the routes of Express, Hono and Fastify, which are registered by a call.
+"""Find the routes of Express, Hono, Fastify and TanStack Start.
 
 Next.js finds a handler by its file name. These servers have lines such as
 `app.get("/api/notes/:id", requireLogin, handler)` instead. This file turns each of them into a
 `Route`: the method, the full path, what runs before the handler, and where the handler is.
 What runs before it can also stand in an earlier `app.use(...)`, or in the file that mounts the
-router: `app.use("/admin", requireAdmin, adminRouter)`.
+router: `app.use("/admin", requireAdmin, adminRouter)`. TanStack Start has the address and the
+handlers in one call: `createFileRoute("/api/x")({ server: { handlers: { POST: ... } } })`.
 """
 
 from __future__ import annotations
@@ -41,6 +42,14 @@ _GIVEN = re.compile(
     r"(?:,[^()]{0,100})?\)\s?(?:=>|\{)"
     r"|\.register\(\s{0,99}(?:async\s?)?\(?(\w{1,60})[^()]{0,60}\)?\s?=>"
 )
+# TanStack Start, now and in older versions
+_FILE_ROUTE = re.compile(r"\bcreate(?:Server)?FileRoute(\()")
+_HANDLERS = re.compile(
+    r"(?:\bhandlers\s?:\s?(?:\([^()]{0,60}\)\s?=>\s?createHandlers\(\s?)?|\.methods\(\s?)(?=\{)"
+)
+_MIDDLEWARE = re.compile(r"\bmiddleware\s?:\s?(?=\[)|\.middleware\(\s?(?=\[)")
+_METHOD = re.compile(r"GET|POST|PUT|PATCH|DELETE|ANY")
+
 _VERBS = r"(get|post|put|patch|delete|all|use|route|register|addHook|basePath)"
 _CALL = re.compile(
     rf"(?<![\w.$])(?:this\.)?(\w{{1,60}})\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\("
@@ -90,6 +99,7 @@ class Route(NamedTuple):
     url: str
     guards: tuple[Place, ...]  # everything that runs before the handler
     handlers: tuple[tuple[str, Piece], ...]  # empty if we can't find it
+    in_start: bool = False  # TanStack Start
 
     @property
     def is_admin(self) -> bool:
@@ -223,6 +233,9 @@ class Routes:
         for path in self._routers:
             found += islice(self._read(path), MAX_ROUTES - len(found))
         self.all = [self._route(*route) for route in found]
+        for path in self.repo.files:
+            if path.endswith((".ts", ".tsx", ".js", ".jsx")) and len(self.all) < MAX_ROUTES:
+                self.all += self._file_routes(path)
         self._handlers: dict[str, dict[Span, list[Route]]] = {}  # file -> place -> its routes
         self._starts: dict[str, list[int]] = {}
         for route in self.all:
@@ -282,6 +295,31 @@ class Routes:
                 names.setdefault(name, []).append(match.start())
         if names:
             self._routers[path] = names
+
+    def _file_routes(self, path: str) -> Iterator[Route]:
+        """createFileRoute("/api/x")({ server: { middleware: [auth], handlers: { POST } } })"""
+        if "FileRoute(" not in self.repo.files[path]:
+            return
+        source = parse(self.repo.files[path])
+        for match in islice(_FILE_ROUTE.finditer(source.bare), 5):
+            address = split(source, match.start(1))
+            url = self._text(source, address[0]) if address else ""
+            for handlers in islice(_HANDLERS.finditer(source.bare, match.end()), 5):
+                before = _MIDDLEWARE.search(source.bare, match.end(), handlers.start())
+                guards = self._guards(path, [(before.end(), before.end() + 1)]) if before else []
+                for method, handler in _fields(source, handlers.end()).items():
+                    if not _METHOD.fullmatch(method):
+                        continue
+                    own = []
+                    if source.bare[handler[0]] == "{":  # POST: { middleware, handler }
+                        fields = _fields(source, handler[0])
+                        own = self._guards(
+                            path, [fields["middleware"]] if "middleware" in fields else []
+                        )
+                        handler = fields.get("handler", handler)
+                    method = method.replace("ANY", "ALL")
+                    route = self._route((path, ""), handler[0], method, url, guards + own, handler)
+                    yield route._replace(in_start=True)
 
     def _calls(self, path: str) -> Iterator[tuple[Router, int, str, int, str]]:
         """(router, start, verb, "(", path so far) for each call on a router, also chained."""

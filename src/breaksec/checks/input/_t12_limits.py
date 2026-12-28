@@ -52,6 +52,15 @@ def library_limits(code: str) -> frozenset[str]:
     return written_limits("library", code) if set_up_here else frozenset({ELSEWHERE})
 
 
+def multipart_limits(repo: Repo) -> frozenset[str]:
+    """Fastify: register(multipart, { limits: { fileSize } }), often in another file."""
+    found: frozenset[str] = frozenset()
+    for text in repo.files.values():
+        if "multipart" in text and "fileSize" in text:
+            found |= written_limits("library", text)
+    return found
+
+
 def bucket_limits(repo: Repo) -> dict[str, set[str]]:
     """Supabase bucket -> which of the two limits the SQL files give it."""
     buckets: dict[str, set[str]] = {}

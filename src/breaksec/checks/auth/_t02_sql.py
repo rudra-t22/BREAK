@@ -71,5 +71,8 @@ def sql_queries(source: Source, start: int, end: int) -> list[Query]:
         begin = before.start() if before else match.start()
         method = match[1].lower()
         writes = method != "select"
-        found.append(Query(begin, table[1], False, writes, filters, [], method, tuple(sets)))
+        columns = "" if writes else text[match.end() - match.start() - 1 : table.start()]
+        found.append(
+            Query(begin, table[1], False, writes, filters, [], method, tuple(sets), columns)
+        )
     return found

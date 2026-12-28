@@ -1,0 +1,9 @@
+src/start.ts:10 t04
+src/start.ts:19 t04
+src/start.ts:26 t05
+src/fastify.js:6 t05
+src/fastify.js:17 t05
+src/fastify.js:19 t05
+src/fastify.js:22 t05
+src/mongoose.js:3 t04
+src/mongoose.js:9 t05

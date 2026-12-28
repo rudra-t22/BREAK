@@ -9,9 +9,10 @@ helper that validates, a zod schema, or the storage bucket's settings in the SQL
 3. Scan: add the limits that are set elsewhere (_t12_limits.py) and name what is missing.
 
 A helper that stores a file is judged by what its callers checked, or by itself if BREAK finds
-no caller. One storing line gives one finding. Left out on purpose, so BREAK says nothing about
-them: streams (busboy, pipe), multer that writes to disk itself, file names that the user
-chooses, type checks that allow SVG, and files that a helper hands back under an unusual name.
+no caller. One storing line gives one finding. A stream is reported only if it
+comes from Fastify or busboy and neither limit exists. Left out on purpose, so BREAK says nothing
+about them: multer that writes to disk itself, file names that the user chooses, type checks that
+allow SVG, and files that a helper hands back under an unusual name.
 """
 
 from __future__ import annotations
@@ -66,7 +67,7 @@ _MESSAGES = {
 class Sink:
     """One call that stores a file, or that signs an upload."""
 
-    kind: str  # supabase, cloud, cloudinary, disk, signed or "signed bucket"
+    kind: str  # supabase, cloud, cloudinary, disk, stream, signed or "signed bucket"
     at: int  # where the finding points
     opener: int  # the "(" of the call
     data: str = ""  # the file
@@ -75,7 +76,7 @@ class Sink:
 
 _STORES = re.compile(
     r"(?<![\w$])(put|upload|update|upload_stream|PutObjectCommand|Upload|writeFile|writeFileSync"
-    r"|copyFile|copyFileSync|rename|renameSync|createSignedUploadUrl|createPresignedPost"
+    r"|copyFile|copyFileSync|createWriteStream|rename|renameSync|createSignedUploadUrl|createPresignedPost"
     r"|handleUpload)\s{0,9}(\()"
 )
 # Forms and JSON also hold ordinary text. Cloudinary takes "data:image/png;base64,..." text, and
@@ -117,10 +118,42 @@ def _sink(source: Source, match: re.Match[str]) -> Sink | None:
         return Sink("supabase", at, opener, second, receiver=receiver)
     if name == "put" and not receiver:  # Vercel Blob
         return Sink("cloud", at, opener, second)
+    if name == "createWriteStream":
+        return _stream(source, at, opener)
     if name.startswith("writeFile"):
         return Sink("disk", at, opener, second)
     if name.startswith(("copyFile", "rename")):  # formidable's temporary file
         return Sink("disk", at, opener, first)
+    return None
+
+
+# pipeline(file.file, createWriteStream(path)) and file.pipe(createWriteStream(path))
+_PIPES = re.compile(r"\b(?:pipeline|pump|pipe)(\()")
+_COUNTS = re.compile(r"\.on\(\s{0,9}[\"'](?:data|limit)[\"']|\btruncated\b")
+_SAVED_AS = re.compile(r"\b(?:const|let)\s{1,9}(\w{1,60})\s?=\s{0,99}\Z")
+
+
+def _stream(source: Source, start: int, opener: int) -> Sink | None:
+    """What is written to this createWriteStream()?"""
+    saved = _SAVED_AS.search(source.bare, max(0, start - 100), start)
+    # const out = createWriteStream(path); file.pipe(out)
+    place = (
+        re.compile(rf"\b{saved[1]}\b").search(source.bare, opener, opener + 2000) if saved else None
+    )
+    if saved and not place:
+        return None
+    position = place.start() if place else start
+    for call in _PIPES.finditer(source.bare, max(0, position - 300), position):
+        if source.pairs.get(call.start(1), 0) > position:
+            at = js.chain_start(source, call.start())
+            first = js.arguments(source, call.start(1))
+            if len(first) > 2 or _COUNTS.search(source.code):
+                return None  # something in between can count the bytes
+            is_method = "pipe(" in call[0] and at < call.start()
+            data = (
+                source.code[at : call.start()].rstrip(". \n") if is_method else "".join(first[:1])
+            )
+            return Sink("stream", at, opener, data)
     return None
 
 
@@ -133,6 +166,7 @@ class Scan:
     def __init__(self, repo: Repo) -> None:
         self.repo = repo
         self.buckets = limits.bucket_limits(repo)
+        self.multipart = limits.multipart_limits(repo)
         # BREAK doesn't read the limits that createBucket() sets, so it can't be certain then.
         in_code = any("allowedMimeTypes" in text for text in repo.files.values())
         self.other_buckets = {ELSEWHERE} if in_code else set()
@@ -155,6 +189,8 @@ class Scan:
                 return
             flags = value.flags(sink.at)
         rule = _name_missing(flags | bucket, sink.kind == "disk")
+        if sink.kind == "stream" and (value.kind != "library" or rule != "upload-unchecked"):
+            return
         if not rule and sink.kind == "supabase" and flow.source.is_client:
             rule = "" if {SIZE, TYPE} <= bucket else "upload-from-browser"
         # A server action can also be called without the code that calls it in this repo.
