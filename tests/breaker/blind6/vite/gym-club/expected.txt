@@ -1,0 +1,3 @@
+src/components/AvatarUpload.tsx:10 t12
+supabase/functions/redeem-code/index.ts:21 t07
+supabase/functions/send-login-code/index.ts:7 t09

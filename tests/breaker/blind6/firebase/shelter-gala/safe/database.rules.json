@@ -1,0 +1,11 @@
+{
+  "rules": {
+    "cheers": {
+      ".read": true,
+      "$cheerId": {
+        ".write": "auth != null && !data.exists()",
+        ".validate": "newData.child('text').isString() && newData.child('text').val().length <= 140"
+      }
+    }
+  }
+}

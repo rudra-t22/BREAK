@@ -1,0 +1,5 @@
+[functions.send-login-code]
+verify_jwt = false
+
+[functions.verify-login-code]
+verify_jwt = false

@@ -1,0 +1,3 @@
+src/lib/checkout.functions.ts:24 t04
+src/lib/certificates.functions.ts:11 t02
+src/routes/api/public/stripe-webhook.ts:7 t06
