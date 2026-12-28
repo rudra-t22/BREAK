@@ -171,11 +171,11 @@ code itself, together with a random key that stays on your computer. The line nu
 
 - **Dismissed problems** stay hidden when you add lines above them. They come back when the code itself
   changes, or when the file gets another name. For a function, "the code" includes its whole body.
-- **New problems:** after each complete scan, BREAK saves the list of IDs. `breaksec scan --changed` scans the
+- **New problems:** after each scan, BREAK saves the list of IDs. `breaksec scan --changed` scans the
   whole project again and shows only IDs that are not in that list. So an old problem in a function that you
   edited also counts as new.
-- **No complete scan, no comparison.** If BREAK can't check your whole app, it saves no list, and `--changed`
-  shows every problem. This is always so for Python, Vue, Svelte and Astro apps.
+- **A fair comparison.** BREAK compares only with a scan that checked at least as much. Otherwise an old problem
+  that was missed before would look new. If there is no such scan, `--changed` shows every problem.
 
 BREAK saves IDs, the time of the scan and your reasons, but no code. They are in a private folder outside your
 project, so a project that you download can't bring its own list of "dismissed" problems. If this data is

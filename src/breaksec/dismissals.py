@@ -145,22 +145,38 @@ def only_new(repo: Repo, result: ScanResult, state: State | None, earlier: Saved
     return replace(shown, findings=new, changed=True, since=earlier.when, older=older)
 
 
-def read_scan(repo: Repo, state: State | None) -> SavedScan | None:
-    """The scan to compare with. If it is damaged, everything is shown, as without one."""
+def _saved_scans(repo: Repo, state: State | None) -> list[SavedScan]:
+    """If they are damaged, everything is shown, as without them."""
     try:
-        return local_state.load_scan(state, repo.root) if state else None
+        return local_state.load_scans(state, repo.root) if state else []
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return None
+        return []
+
+
+def _unchecked(result: ScanResult, state: State) -> frozenset[str]:
+    return frozenset(digest(state.key, "not checked", warning) for warning in result.warnings)
+
+
+def read_scan(repo: Repo, result: ScanResult, state: State | None) -> SavedScan | None:
+    """The newest scan to compare with. It must have checked everything that this one checked:
+    otherwise an old problem that it missed would look new."""
+    scans = _saved_scans(repo, state)
+    return next((scan for scan in scans if scan.unchecked <= _unchecked(result, state)), None)
 
 
 def remember(repo: Repo, result: ScanResult, state: State | None, when: int) -> bool:
-    """Save which findings there are now. Not after an incomplete scan: what that one missed
-    would look new the next time."""
-    if state is None or result.warnings:
+    """Save which findings there are now. It only replaces a scan with the same unchecked parts,
+    so an incomplete scan never takes the place of a complete one."""
+    if state is None:
         return False
     codes = frozenset(fingerprints(repo, result.findings, state.key)) - {""}
+    scan = SavedScan(when, codes, _unchecked(result, state))
+    others = [old for old in _saved_scans(repo, state) if old.unchecked != scan.unchecked]
+    # Never drop the most complete one, however many others there are.
+    best = min(others, key=lambda old: len(old.unchecked), default=None)
+    others = [old for i, old in enumerate(others) if i < local_state.MAX_SCANS - 2 or old is best]
     try:
-        local_state.save_scan(state, repo.root, SavedScan(when, codes))
+        local_state.save_scans(state, repo.root, [scan, *others])
     except (OSError, ValueError):
         return False
     return True
@@ -171,11 +187,13 @@ def comparison(result: ScanResult) -> Iterator[str]:
     if not isinstance(result, View) or not result.changed:
         return
     if result.since is None:
-        yield "No earlier complete scan to compare with, so this shows every problem."
+        yield "No earlier scan to compare with, so this shows every problem."
         return
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(result.since))
     yield f"Compared with the scan of {when}. New also means: in code that has changed."
     yield f"{result.older} older problem(s) still there. See them with: breaksec scan"
+    if result.warnings:
+        yield "Parts of the app are not checked, so a new problem there would not show up here."
 
 
 def read_state(repo: Repo) -> State | None:

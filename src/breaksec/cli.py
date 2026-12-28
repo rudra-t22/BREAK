@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-from breaksec import local_state
+from breaksec import __version__, local_state
 from breaksec.diff import unified_diff
 from breaksec.dismissals import (
     fingerprints,
@@ -101,6 +101,7 @@ def _next_finding(result: ScanResult, done: Counter[tuple[str, str]]) -> Finding
 
 def _arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="breaksec", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"BREAK {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     scan_cmd = commands.add_parser("scan", help="report problems; changes nothing")
     scan_cmd.add_argument("--format", choices=["text", "json"], default="text")
@@ -108,7 +109,7 @@ def _arguments() -> argparse.ArgumentParser:
         "--details", action="store_true", help="also explain each problem and how to fix it"
     )
     scan_cmd.add_argument(
-        "--changed", action="store_true", help="only what is new since your last complete scan"
+        "--changed", action="store_true", help="only what is new since an earlier scan"
     )
     prompt_cmd = commands.add_parser(
         "prompt", help="write a text for your AI coding tool, so that it can fix the problems"
@@ -150,7 +151,7 @@ def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) ->
             result = scan(repo, tell)
     state = read_state(repo)
     if args.changed:
-        shown = only_new(repo, result, state, read_scan(repo, state))
+        shown = only_new(repo, result, state, read_scan(repo, result, state))
     else:
         shown = visible(repo, result, state)
     if args.format == "json":
@@ -159,12 +160,10 @@ def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) ->
         show = "details" if args.details else "all" if args.all else "first"
         screen.result(shown, repo.root.name, len(repo.files), time.monotonic() - start, show)
     saved = remember(repo, result, state, now)
-    if not saved and not result.warnings:
+    if not saved:
         print("Could not save this scan for a later --changed.", file=sys.stderr)
     if not args.changed:
         return _exit_code(result)
-    if result.warnings:
-        print("This scan is incomplete, so BREAK won't compare with it later.", file=sys.stderr)
     return 2 if result.warnings else 1 if shown.findings else 0
 
 
@@ -218,7 +217,7 @@ def _manage(args: argparse.Namespace) -> int:
         if state.projects.get(new):
             print("The destination already has dismissals.")
             return 2
-        scan_moved = new != state.project and local_state.move_scan(state, root, target)
+        scan_moved = new != state.project and local_state.move_scans(state, root, target)
         if not state.records and not scan_moved:
             print("Nothing was saved for that folder.")
             return 2

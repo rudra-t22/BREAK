@@ -163,41 +163,49 @@ def load(root: Path, *others: Path) -> State:
 
 @dataclass(frozen=True)
 class SavedScan:
-    """The last complete scan of a project, for `scan --changed`."""
+    """What one scan found, for `scan --changed`."""
 
     when: int  # seconds since 1970
     codes: frozenset[str]  # the ID of every finding, also of the dismissed ones
+    unchecked: frozenset[str] = frozenset()  # an ID per part that was not checked
+
+
+MAX_SCANS = 5  # per project, each with other unchecked parts
 
 
 def _scan_file(home: Path, project: str) -> Path:
     return home / f"scan-{project[:32]}.dat"
 
 
-def load_scan(state: State, root: Path) -> SavedScan | None:
+def load_scans(state: State, root: Path) -> list[SavedScan]:
+    """The saved scans of this project, the newest first."""
     home = _directory(root)
     data = _read(_scan_file(home, state.project), LIMIT)
     if data is None:
-        return None
+        return []
     saved = _verify(state.key, data)
     # The project is part of the signed content, so a file can't be passed off as another's.
     if not isinstance(saved, dict) or saved.get("project") != state.project:
         raise ValueError("Invalid saved scan")
-    return SavedScan(int(saved["when"]), frozenset(saved["codes"]))
+    return [
+        SavedScan(int(when), frozenset(codes), frozenset(unchecked))
+        for when, codes, unchecked in saved["scans"]
+    ]
 
 
-def save_scan(state: State, root: Path, scan: SavedScan) -> None:
+def save_scans(state: State, root: Path, scans: list[SavedScan]) -> None:
     home = _directory(root)
     target = _scan_file(home, state.project)
     _check(target)
-    content = {"project": state.project, "when": scan.when, "codes": sorted(scan.codes)}
-    _write(home, target, _sign(state.key, content))
+    content = [[scan.when, sorted(scan.codes), sorted(scan.unchecked)] for scan in scans]
+    _write(home, target, _sign(state.key, {"project": state.project, "scans": content}))
 
 
-def move_scan(state: State, old: Path, new: Path) -> bool:
-    """Take the saved scan along when a project moves. Was there one?"""
-    scan = load_scan(state, old)
-    if scan is None:
+def move_scans(state: State, old: Path, new: Path) -> bool:
+    """Take the saved scans along when a project moves. Were there any?"""
+    scans = load_scans(state, old)
+    if not scans:
         return False
-    save_scan(State(state.key, project_id(state.key, new), {}, None), new, scan)
+    save_scans(State(state.key, project_id(state.key, new), {}, None), new, scans)
     _scan_file(_directory(old, new), state.project).unlink()
     return True

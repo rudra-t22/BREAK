@@ -107,9 +107,9 @@ def test_the_installer_notices_if_break_does_not_work(tmp_path, line, works):
 
 def test_the_package_asks_for_the_versions_that_we_tested():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
-    # Without the lines for one system only: Semgrep asks for those packages by itself.
-    tested = re.findall(r"^[a-z][^;\n]*==[^;\n]*$", _read("requirements.in"), re.M)
-    assert sorted(project["project"]["dependencies"]) == sorted(tested)
+    tested = re.findall(r"^([a-z][\w.-]*==[^\\\n]+?)\s*\\?$", _read("requirements.txt"), re.M)
+    asked = {Requirement(line) for line in project["project"]["dependencies"]}
+    assert asked == {Requirement(line) for line in tested} and len(asked) > 60
     assert project["build-system"]["requires"][0] in _read("requirements-build.in").splitlines()
 
 
@@ -352,3 +352,21 @@ def test_the_action(tmp_path, code, fail_on, path, exit_code, result):
         token = re.search(r"^::stop-commands::([0-9a-f]{32})\n", done.stdout, re.M)[1]
         ignored = done.stdout.split(token)[1]
         assert "::add-mask::x" in ignored
+
+
+def test_readme_links_also_work_on_pypi():
+    """PyPI shows the README without the rest of the repo, so a link needs the full address."""
+    links = re.findall(r"\]\(([^)#][^)]*)\)", _read("README.md"))
+    assert links and [link for link in links if not link.startswith("https://")] == []
+    ours = "https://github.com/rudra-t22/break/blob/main/"
+    for link in links:
+        if link.startswith(ours):
+            assert (ROOT / link.removeprefix(ours).split("#")[0]).exists(), link
+
+
+def test_version(capsys):
+    from breaksec import __version__, cli
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--version"])
+    assert stopped.value.code == 0 and __version__ in capsys.readouterr().out

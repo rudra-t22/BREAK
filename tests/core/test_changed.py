@@ -86,7 +86,7 @@ def test_the_text_says_that_older_problems_remain(app, run):
 
 
 def test_without_an_earlier_scan_everything_is_shown(app, run, changed):
-    assert "No earlier complete scan" in run("--changed")[1]
+    assert "No earlier scan" in run("--changed")[1]
     code, out = run("--changed", "--format", "json")
     assert json.loads(out)["compared_with"].startswith("20")
     assert "compared_with" not in json.loads(run("--format", "json")[1])
@@ -106,9 +106,34 @@ def test_an_incomplete_scan_does_not_replace_a_good_one(app, run, changed):
     assert changed() == (2, [2], 1, 0)
     run()
     app.warnings = []
-    assert changed() == (1, [2], 1, 0)
+    assert changed() == (1, [2], 1, 0)  # still compared with the complete scan
     app.warnings = ["b.js was not read"]
     assert changed() == (2, [], 2, 0)
+
+
+def test_an_app_that_is_never_checked_completely(app, run, changed):
+    """For example Python apps: compare with a scan that had the same unchecked parts."""
+    app.warnings = ["ONLY PARTLY CHECKED: Python"]
+    assert changed() == (2, [1], 0, 0)
+    app.write("bad(1)", "bad(2)")
+    code, out = run("--changed")
+    assert code == 2 and "1 new finding(s)" in out and "1 older problem(s)" in out
+    assert "a new problem there would not show up here" in out
+    # Now more is checked than before. What was missed then may be old, so show everything.
+    app.warnings = []
+    assert changed() == (1, [1, 2], 0, 0)
+
+
+def test_only_a_few_scans_are_kept_but_always_the_complete_one(app, run, changed):
+    run()
+    app.write("bad(1)", "bad(2)")
+    for number in range(8):
+        app.warnings = [f"{number} file(s) not read"]
+        run()
+    state = local_state.load(app.root)
+    assert len(local_state.load_scans(state, app.root)) <= local_state.MAX_SCANS
+    app.warnings = []
+    assert changed() == (1, [2], 1, 0)
 
 
 def test_dismissed_is_counted_apart_from_older(app, run, changed):
@@ -185,7 +210,7 @@ def test_a_failed_save_is_said_and_changes_no_exit_code(app, monkeypatch, capsys
     def full(*_):
         raise OSError("disk full")
 
-    monkeypatch.setattr(local_state, "save_scan", full)
+    monkeypatch.setattr(local_state, "save_scans", full)
     assert cli.main(["scan", str(app.root)]) == 1
     assert "Could not save this scan" in capsys.readouterr().err
 

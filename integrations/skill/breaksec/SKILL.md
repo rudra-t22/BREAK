@@ -19,9 +19,9 @@ does not prove that an app is secure, so never say or suggest that it is.
 Run them from the project's root folder.
 
 - `breaksec scan --format json` lists `findings` and `warnings`. It changes nothing.
-- `breaksec scan --changed --format json` lists only what is new since the last complete scan. Use it
+- `breaksec scan --changed --format json` lists only what is new since an earlier scan. Use it
   after your own edits, if you ran a scan before them. `older` says how many problems were there
-  already. If `compared_with` is `null`, there was no complete scan to compare with, so it lists every
+  already. If `compared_with` is `null`, there was no earlier scan to compare with, so it lists every
   problem.
 - `breaksec prompt` prints instructions for fixing the most urgent problems. Add `--all` for every
   problem. It changes nothing.
