@@ -18,7 +18,10 @@ MAIN_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma", ".rules", ".html"}
 PARTLY_READ: dict[str, str] = {}
 
 # npm package -> what BREAK doesn't know about it
-_FIREBASE = "Firebase: who may read and change your data is decided by rules that BREAK can't judge"
+_FIREBASE = (
+    "Firebase: its security rules decide who may read and change your data, and there is no rules "
+    "file in this folder. Look at them in the Firebase console"
+)
 _SERVER = "{}: BREAK finds only some mistakes in its routes, because it was made for Next.js"
 _DATABASE = "{}: BREAK doesn't check who may read and change this database"
 PACKAGES = {
@@ -58,8 +61,8 @@ def not_covered(repo: Repo) -> list[str]:
                 "knows nothing about that part of your app"
             )
     reasons = {PACKAGES[name] for name in _packages(repo) if name in PACKAGES}
-    if any(path.endswith((".rules", "firebase.json")) for path in repo.files):
-        reasons.add(_FIREBASE)
+    if any(path.endswith((".rules", "database.rules.json")) for path in repo.files):
+        reasons.discard(_FIREBASE)  # threat 14 judges that file
     return warnings + [f"ONLY PARTLY CHECKED: {reason}" for reason in sorted(reasons)]
 
 
