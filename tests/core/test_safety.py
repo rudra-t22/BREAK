@@ -232,6 +232,7 @@ def test_a_planted_python_module_does_not_run(tmp_path, repo_dir):
     marker = tmp_path / "attacked"
     (repo_dir / "argparse.py").write_text(f"open({str(marker)!r}, 'w')")
     env = {**os.environ, "PYTHONPATH": str(Path(safety.__file__).parents[1])}
+    env.pop("PYTHONSAFEPATH", None)  # an earlier scan in this process may have set it
     for flags in (["-P"], []):
         cmd = [sys.executable, *flags, "-m", "breaksec", "scan", "."]
         result = subprocess.run(cmd, cwd=repo_dir, env=env, capture_output=True, text=True)
