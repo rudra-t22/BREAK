@@ -3,12 +3,27 @@
 **Finds security mistakes that AI-generated web apps often make, and fixes the ones it can fix
 safely.**
 
-BREAK reads the code of apps built with Next.js, TypeScript, Supabase and Stripe. It uses fixed
-rules, not AI. It never runs your code or sends it anywhere, and it changes a file only after
-showing you the exact change and getting a yes.
+BREAK reads your app's code and tells you what to fix before you ship. It uses fixed rules, not AI. It
+never runs your code or sends it anywhere, and it changes a file only after showing you the exact
+change and getting a yes.
 
 > **Status: early.** BREAK looks for 14 kinds of known mistakes, so a clean result does not mean
 > that an app is secure.
+
+## Which apps it works for
+
+| Made with | Often used by | Support |
+|---|---|---|
+| Next.js | v0, Cursor, Claude Code | Good |
+| Vite + React with Supabase | Bolt, and Lovable until May 2026 | Good |
+| TanStack Start with Supabase | Lovable today | New: misses more |
+| Firebase | Google AI Studio | New. It needs `firestore.rules` in the folder |
+| Express, Hono, Fastify | Replit and others | New |
+| Python: Flask, FastAPI, Django, Streamlit | ChatGPT and others | Common mistakes only |
+| Vue, Svelte, Astro | | The scripts, and unsafe HTML |
+
+If a part of your app is made with something else, BREAK says so and ends with exit code 2, so that
+"nothing found" is not mistaken for "checked".
 
 ## What it finds
 
@@ -31,17 +46,18 @@ showing you the exact change and getting a yes.
 
 ## Install
 
-You need **Windows**, [Git](https://git-scm.com) and
-[**Python 3.14**](https://www.python.org/downloads/). Other Python versions are untested, and the
-pinned packages don't install on macOS or Linux yet.
+You need [Git](https://git-scm.com) and [**Python**](https://www.python.org/downloads/) 3.12, 3.13 or 3.14.
 
 1. Get BREAK: `git clone https://github.com/rudra-t22/zero-slop.git`
-2. Open the `zero-slop` folder and double-click **`install.cmd`**.
-3. Answer `y` when it asks to add BREAK to your PATH, and open a new terminal window.
+2. **Windows:** open the `zero-slop` folder and double-click **`install.cmd`**.
+   **macOS and Linux:** run `./install.sh` in that folder.
+3. Answer `y` when it asks to add the `breaksec` command, and open a new terminal window.
 
-BREAK gets its own folder, `%LOCALAPPDATA%\breaksec`, and doesn't touch your other programs. The
-installer refuses any package that differs from the one we tested. To remove BREAK, run
-`.\install.cmd --uninstall`.
+BREAK gets its own folder and doesn't touch your other programs. The installer refuses any package that
+differs from the one we tested. To remove BREAK, run the same file with `--uninstall`.
+
+It works on 64-bit Windows, on Linux (such as Ubuntu 22.04 or newer) and on Macs with an Apple chip. Semgrep,
+which BREAK uses, has no version for Intel Macs.
 
 **If you see "Smart App Control blocked a part of Semgrep":** this Windows protection stops unsigned
 programs that it doesn't know yet. The version of Semgrep that BREAK installs works with it on our PC.
@@ -51,16 +67,19 @@ If it is blocked on yours, please open an issue. Don't turn the protection off f
 
 Go to your project and type:
 
-```powershell
-breaksec scan              # list the problems; changes nothing
-breaksec scan --details    # also explain each problem and how to fix it
-breaksec fix               # show each fix and ask before writing it
+```
+breaksec scan              # can I ship this? The three most urgent problems
+breaksec prompt            # a text to paste into Cursor, Claude Code or Lovable, so that it fixes them
+breaksec fix               # the changes that BREAK can make itself; it asks before each one
 ```
 
-You can also name a folder: `breaksec scan C:\path\to\your\app`. Other options:
-
+- `breaksec scan --all` lists every problem, and `--details` also explains each one.
+- `breaksec scan C:\path\to\your\app` scans another folder.
 - `breaksec fix --patch-out fixes.patch` saves all fixes in a patch file and changes nothing else.
 - `breaksec scan --format json` gives output that other programs can read.
+
+Your AI tool can also run BREAK by itself: see [integrations](integrations/README.md). For every change on
+GitHub, use the action in this repo ([action.yml](action.yml)).
 
 After applying fixes, run your app's own tests: BREAK never runs them.
 
@@ -241,7 +260,7 @@ code, add `--details`.
 
 BREAK treats the repo it scans as hostile. It loads no settings from it and never runs Git inside
 it. Details: [architecture](docs/ARCHITECTURE.md) and
-[four security reviews of BREAK itself](docs/REVIEW.md).
+[five security reviews of BREAK itself](docs/REVIEW.md).
 
 ## How accurate is it?
 
@@ -269,6 +288,16 @@ These sets are small and made for this project, so **don't expect the same numbe
 Some rules were improved after their first score, without showing the test cases to the agents that
 wrote the rules. For `.env`, a problem counts as found even if BREAK pointed to another line than
 the test expected. First scores, misses and harder tests: [results](docs/RESULTS.md).
+
+These are for Next.js apps. **Other kinds of apps**, on 26 hidden test apps with 110 real mistakes:
+
+| Kind of app | Reports that were right | Mistakes that were found |
+|---|---|---|
+| Vite + Supabase | 100% (15/15) | 100% (15/15) |
+| TanStack Start + Supabase | 80% (8/10) | 53% (8/15) |
+| Firebase | 60% (9/15) | 69% (9/13) |
+| Express, Hono, Fastify | 69% (25/36) | 78% (25/32) |
+| Python | 82% (23/28) | 66% (23/35) |
 
 ## Limitations
 
