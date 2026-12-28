@@ -34,7 +34,7 @@ _ASSIGNMENT = re.compile(r"\s*(?:export\s+)?([\w.-]+)\s*=(.*)")
 # visitor, so they are not secret, unless the name says that somebody made a real
 # secret public by mistake.
 _PUBLIC_NAME = re.compile(
-    r"DOTENV_PUBLIC_KEY|NEXT_PUBLIC_(?!.*(?:SECRET|SERVICE|PRIVATE|PASSWORD))"
+    r"DOTENV_PUBLIC_KEY|(?:NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC)_(?!.*(?:SECRET|SERVICE|PRIVATE|PASSWORD))"
 )
 
 

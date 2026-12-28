@@ -237,7 +237,8 @@ def test_a_planted_python_module_does_not_run(tmp_path, repo_dir):
         result = subprocess.run(cmd, cwd=repo_dir, env=env, capture_output=True, text=True)
         assert not marker.exists()
         assert ("0 finding(s)" in result.stdout) == bool(flags)
-        assert result.returncode == (0 if flags else 2)
+        assert result.returncode == 2  # with -P: this folder holds only Python
+        assert ("Python file(s)" in result.stdout) == bool(flags)
 
 
 def test_a_planted_module_does_not_run_in_the_second_process(tmp_path, repo_dir):

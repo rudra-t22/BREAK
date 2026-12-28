@@ -53,14 +53,14 @@ def app(tmp_path):
 def test_scan_finds_code_whatever_the_repo_does_to_hide_it(fixer, app, capsys):
     (app / ".semgrepignore").write_text("*\n")
     (app / ".gitignore").write_text("*\n")
-    (app / "tests").mkdir()
+    (app / "build").mkdir()
     # é😀 checks that byte positions are converted to character positions.
-    (app / "tests" / "a.tsx").write_text('const é = "é😀"; bad(); // nosem\n', "utf-8")
+    (app / "build" / "a.tsx").write_text('const é = "é😀"; bad(); // nosem\n', "utf-8")
     (app / "-odd [name].js").write_text("\nbad();\n")
     assert cli.main(["scan", str(app), "--format", "json"]) == 1
     found = json.loads(capsys.readouterr().out)["findings"]
-    assert [(f["path"], f["line"]) for f in found] == [("-odd [name].js", 2), ("tests/a.tsx", 1)]
-    text = (app / "tests" / "a.tsx").read_text("utf-8")
+    assert [(f["path"], f["line"]) for f in found] == [("-odd [name].js", 2), ("build/a.tsx", 1)]
+    text = (app / "build" / "a.tsx").read_text("utf-8")
     assert text[found[1]["start"] : found[1]["end"]] == "bad()"
 
 
@@ -83,6 +83,16 @@ def test_prompt_prints_only_the_prompt(fixer, app, capsys):
     assert out.startswith("A security scanner (BREAK) found 3 possible problem(s)")
     assert "a.js" in out and "bad()" not in out  # never the code itself
     assert (app / "a.js").read_text() == "bad();\n"
+
+
+def test_findings_in_test_files_are_left_out_but_counted(fixer, app, capsys):
+    for name in ("a.test.js", "e2e/login.js", "tests/b.js", "app/test/page.js"):
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
+        (app / name).write_text("bad();\n")
+    assert cli.main(["scan", str(app)]) == 1
+    out = capsys.readouterr().out
+    assert "app/test/page.js:1" in out  # a real page of the app
+    assert "3 finding(s) in test files are left out" in out and "1 finding(s)." in out
 
 
 def test_no_answer_means_no(fixer, app, monkeypatch):

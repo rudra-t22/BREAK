@@ -112,7 +112,8 @@ def _sink(source: Source, match: re.Match[str]) -> Sink | None:
             end = re.compile(r"\.end(\()").search(source.bare, opener, opener + 1500)
             first = "".join(js.arguments(source, end.start(1))[:1]) if end else ""
         return Sink("cloudinary", at, opener, first)
-    if name in ("upload", "update") and receiver:
+    # `links.update(formData.id, ...)` saves a link. Only a storage bucket's update() is a file's.
+    if name == "upload" and receiver or name == "update" and "storage" in receiver:
         return Sink("supabase", at, opener, second, receiver=receiver)
     if name == "put" and not receiver:  # Vercel Blob
         return Sink("cloud", at, opener, second)

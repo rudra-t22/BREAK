@@ -84,3 +84,12 @@ def test_bucket_limits_must_be_real(sql, limited):
 def test_a_very_long_function_is_not_skipped_silently():
     assert found("  log(1);\n" * 2_000 + STORE) == ["upload-not-followed"]
     assert found("  cache.put(1);\n" * 300 + STORE) == ["upload-unchecked"]
+
+
+def test_saving_a_form_is_not_an_upload():
+    code = (
+        "export async function save(formData: LinkForm) {\n"
+        "  await links.update(formData.id, { title: formData.title });\n"
+        "}\n"
+    )
+    assert t12_uploads.check(Repo(Path(), {"src/links.ts": code})) == []

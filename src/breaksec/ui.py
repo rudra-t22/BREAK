@@ -148,6 +148,8 @@ class Screen:
             self.console.print(_safe(f"! {printable_name(warning)}", "yellow"))
         if result.warnings:
             self.console.print(_safe("INCOMPLETE: some things were not checked.", "bold yellow"))
+        if result.in_tests:
+            self.console.print(_safe(report.in_tests(result), "dim"))
         self.console.print(_safe(report.DISCLAIMER, "dim"))
 
     def _header(self, text: str) -> None:

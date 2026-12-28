@@ -45,7 +45,7 @@ rules:
                       # Text written in the code. A name in capitals is a constant.
                       "[^"\\\n]*+" | '[^'\\\n]*+' | `[^`$\\]*+`
                     | [A-Z][A-Z0-9_]*+ (?: \.\w++ | \[ [\w.]++ \] )? (?![\w.(\[])
-                    | process\.env\.NEXT_PUBLIC_\w++
+                    | process\.env\.NEXT_PUBLIC_\w++ | import\.meta\.env\.VITE_\w++
                       # Numbers.
                     | \d++
                     | (?: \w++ [?!]? \. )++ (?: length | size ) (?!\w)
