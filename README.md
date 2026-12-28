@@ -73,10 +73,13 @@ breaksec prompt            # a text to paste into Cursor, Claude Code or Lovable
 breaksec fix               # the changes that BREAK can make itself; it asks before each one
 ```
 
+- Every problem comes with the file, the line, and one sentence on what someone can do with it. "Could"
+  means that BREAK isn't sure and you should check.
 - `breaksec scan --all` lists every problem, and `--details` also explains each one.
 - `breaksec scan C:\path\to\your\app` scans another folder.
 - `breaksec fix --patch-out fixes.patch` saves all fixes in a patch file and changes nothing else.
-- `breaksec scan --format json` gives output that other programs can read.
+- `breaksec scan --format json` gives output that other programs can read. Each finding has an `attack`
+  sentence.
 
 Your AI tool can also run BREAK by itself: see [integrations](integrations/README.md). For every change on
 GitHub, use the action in this repo ([action.yml](action.yml)).
@@ -115,7 +118,7 @@ code, add `--details`.
 - **PLEASE CHECK:** this looks risky, but BREAK can't be sure. Read the code before you change it.
 
 <details>
-<summary><b>Admin page or action without a check</b></summary>
+<summary><b>Admin access checks</b></summary>
 
 - **Problem:** the server never asks whether the visitor is an admin. Hiding the link or checking in
   the browser doesn't help.
@@ -201,7 +204,7 @@ code, add `--details`.
 </details>
 
 <details>
-<summary><b>Prompt injection</b></summary>
+<summary><b>AI instructions or output</b></summary>
 
 - **Problem:** text from a user becomes part of your AI's instructions, or your app trusts what the
   AI answers.
@@ -211,9 +214,9 @@ code, add `--details`.
 </details>
 
 <details>
-<summary><b>Unsafe HTML (XSS)</b></summary>
+<summary><b>Unsafe page content</b> and <b>Unsafe server template</b></summary>
 
-- **Problem:** text from a user, such as a username, is put into the page as HTML.
+- **Problem:** text from a user, such as a username, is put into the page as HTML. This is called XSS.
 - **Attack:** the "username" contains a script. It runs in the browser of everyone who sees it, and can
   act as them.
 - **Fix:** show it as text: `{user.name}` instead of `dangerouslySetInnerHTML`. If you really need
@@ -221,7 +224,7 @@ code, add `--details`.
 </details>
 
 <details>
-<summary><b>Unsafe file upload</b></summary>
+<summary><b>Unsafe file upload</b>, <b>Missing upload size limit</b> and <b>Missing file type check</b></summary>
 
 - **Problem:** files are stored without checking their type or size.
 - **Attack:** someone uploads a web page that attacks your visitors, or huge files that fill your
@@ -240,7 +243,7 @@ code, add `--details`.
 </details>
 
 <details>
-<summary><b>Database open to everyone</b></summary>
+<summary><b>Database access rules</b></summary>
 
 - **Problem:** a Supabase table has no row-level security, or a rule that lets everyone in. Browsers
   talk to Supabase directly, so your own code can't protect the table.
