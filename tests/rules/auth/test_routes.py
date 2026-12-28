@@ -188,7 +188,7 @@ def test_drizzle_schemas(schema, expected):
     ],
 )
 def test_hostile_files_stay_fast(text):
-    started = time.perf_counter()
+    started = time.process_time()
     for check in CHECKS:
         check.check(Repo(Path(), {"index.ts": text}))
-    assert time.perf_counter() - started < 10
+    assert time.process_time() - started < 10

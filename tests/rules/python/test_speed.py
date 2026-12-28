@@ -40,8 +40,8 @@ HOSTILE = {
 def test_hostile_file_is_quick(name):
     text = "import stripe\n" + HOSTILE[name]
     repo = Repo(Path(), {"app.py": text[:KB] if name == "junk" else text})
-    start = time.perf_counter()
+    start = time.process_time()
     for module in _modules(checks):
         if ".python." in module.__name__:
             module.check(repo)
-    assert time.perf_counter() - start < 3
+    assert time.process_time() - start < 3

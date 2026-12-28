@@ -71,9 +71,25 @@ def test_uninstall_asks_first(tmp_path, monkeypatch):
 
 
 def test_the_command_does_not_load_files_from_the_scanned_folder():
-    assert " -P -m breaksec " in install.COMMAND
-    assert " -P -m breaksec " in install.HERE_COMMAND
-    assert " -P -m breaksec " in install.unix_command(Path("python"))
+    assert " -I -m breaksec " in install.COMMAND
+    assert " -P -m breaksec " in install.HERE_COMMAND  # with a PYTHONPATH of our own
+    assert " -I -m breaksec " in install.unix_command(Path("python"))
+    assert " -P -m breaksec " in install.unix_command(Path("python"), Path("src"))
+
+
+def test_the_installed_command_ignores_python_settings(tmp_path):
+    """PYTHONPATH may name the scanned folder, for example as an empty entry."""
+    marker = tmp_path / "ran"
+    (tmp_path / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'w').close()")
+    flag = install.COMMAND.split(" -m ")[0].split()[-1]
+    for path in (str(tmp_path), ".", f"{os.pathsep}x"):
+        subprocess.run(
+            [sys.executable, flag, "-c", "import json"],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": path},
+            check=True,
+        )
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize(("line", "works"), [("breaksec.t09.x", True), ("NOT CHECKED", False)])

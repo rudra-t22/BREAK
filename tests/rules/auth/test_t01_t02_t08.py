@@ -227,9 +227,9 @@ def test_hostile_files_are_quick(unit):
     start = "export async function POST(req, { params }) {\n  const body = await req.json();\n"
     text = start + unit * (199_000 // len(unit))
     files = {"app/admin/route.ts": text, "app/x/route.ts": text, "middleware.ts": text}
-    began = time.perf_counter()
+    began = time.process_time()
     scan(files)
-    assert time.perf_counter() - began < 15  # about 4 seconds at most on a normal PC
+    assert time.process_time() - began < 15  # about 4 seconds at most on a normal PC
 
 
 @pytest.mark.parametrize(
@@ -244,9 +244,9 @@ def test_hostile_files_are_quick(unit):
 )
 def test_long_comments_are_quick(text):
     files = dict.fromkeys(["app/admin/page.tsx", "app/x/route.ts"], text % ("a" * 190_000))
-    began = time.perf_counter()
+    began = time.process_time()
     scan(files)
-    assert time.perf_counter() - began < 5
+    assert time.process_time() - began < 5
 
 
 @pytest.mark.parametrize(

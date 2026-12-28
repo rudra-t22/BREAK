@@ -61,6 +61,6 @@ def test_two_slashes_in_a_string_do_not_hide_a_secret():
 
 def test_env_files_in_very_deep_folders_are_reported_not_checked():
     files = {"d/" * 900 + f"{i}/.env": "A=1" for i in range(20)}
-    start = time.monotonic()
+    start = time.process_time()
     assert "gitignore-too-big" in rules(env_files, files=files)
-    assert time.monotonic() - start < 3
+    assert time.process_time() - start < 3

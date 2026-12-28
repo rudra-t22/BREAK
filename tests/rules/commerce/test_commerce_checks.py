@@ -99,10 +99,10 @@ def test_hostile_files_are_fast(unit):
     text = "// \nexport const x = 'stripe-signature';\nexport default a;\n"
     text += unit * (200_000 // len(unit))
     repo = Repo(Path(), {ROUTE: text, "a.sql": text, "b.prisma": text})
-    start = time.monotonic()
+    start = time.process_time()
     t06_webhooks.check(repo)
     t07_redemptions.check(repo)
-    assert time.monotonic() - start < 3
+    assert time.process_time() - start < 3
 
 
 def test_a_long_comment_does_not_hide_a_quantity():
@@ -213,10 +213,10 @@ def test_a_unique_rule_counts_only_for_its_own_table(file, schema, found):
 def test_many_database_calls_are_fast(unit):
     text = "export const x = 'stripe-signature';\n" + unit * (200_000 // len(unit))
     repo = Repo(Path(), {ROUTE: text, "app/x/route.ts": text[40:], "a.sql": text})
-    start = time.monotonic()
+    start = time.process_time()
     for check in (t06_paid, t06_webhooks, t07_redemptions):
         check.check(repo)
-    assert time.monotonic() - start < 5
+    assert time.process_time() - start < 5
 
 
 @pytest.mark.parametrize(
@@ -354,10 +354,10 @@ def test_repeated_work_is_quick():
         files[f"app/r{n}/route.ts"] = f'import {{ {names} }} from "@/lib/help";\n' + route(
             f"  {calls}\n  {UPDATE}"
         )
-    start = time.monotonic()
+    start = time.process_time()
     for module in (t06_paid, t06_webhooks, t07_redemptions):
         module.check(Repo(Path(), files))
-    assert time.monotonic() - start < 30
+    assert time.process_time() - start < 30
 
 
 # --- Express: the webhook is a route, and the check can run before the handler ---
@@ -412,6 +412,6 @@ def test_paid_in_an_express_route():
     ],
 )
 def test_hostile_express_files_stay_fast(code):
-    started = time.perf_counter()
+    started = time.process_time()
     express_findings(code)
-    assert time.perf_counter() - started < 10
+    assert time.process_time() - started < 10

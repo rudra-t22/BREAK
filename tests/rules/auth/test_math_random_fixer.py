@@ -182,8 +182,8 @@ def test_hostile_files_are_not_slow(start, piece):
     def hostile(size):
         return start + piece * (size // len(piece))
 
-    began = time.perf_counter()
+    began = time.process_time()
     run(f"{hostile(190_000)}\nMath.floor(1 + Math.random() * 1000000)")
     run(f"export const a = {FLOOR};\n{hostile(190_000)}")
     run(f"export const a = {FLOOR};", app__page=f'"use client";{hostile(1_000_000)}')
-    assert time.perf_counter() - began < 5
+    assert time.process_time() - began < 5

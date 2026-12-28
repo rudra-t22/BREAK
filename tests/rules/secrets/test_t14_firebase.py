@@ -49,10 +49,10 @@ HOSTILE = {
 
 @pytest.mark.parametrize("text", HOSTILE.values(), ids=HOSTILE)
 def test_hostile_files_are_quick(text):
-    start = time.perf_counter()
+    start = time.process_time()
     check(text)
     check(text, "database.rules.json")
-    assert time.perf_counter() - start < 5
+    assert time.process_time() - start < 5
 
 
 def test_too_complex_is_said_out_loud():

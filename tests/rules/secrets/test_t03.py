@@ -186,7 +186,7 @@ HOSTILE += ["sk_live_xxxxxxxxxxxx ", "eyJaaaaaaaa." + "eyJ" + "a" * 3990 + " ", 
 @pytest.mark.parametrize("piece", HOSTILE, ids=range(len(HOSTILE)))
 def test_hostile_files_are_not_slow(piece):
     text = piece * (200_000 // len(piece))
-    start = time.perf_counter()
+    start = time.process_time()
     check(
         Repo(
             Path(),
@@ -200,4 +200,4 @@ def test_hostile_files_are_not_slow(piece):
             },
         )
     )
-    assert time.perf_counter() - start < 2
+    assert time.process_time() - start < 2

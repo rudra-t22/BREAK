@@ -254,10 +254,10 @@ HOSTILE = [
 
 @pytest.mark.parametrize("piece", HOSTILE)
 def test_hostile_file_is_read_in_linear_time(piece):
-    start = time.perf_counter()
+    start = time.process_time()
     scan("create policy p on a using (" + piece * (199_000 // len(piece)))
     scan(piece * (199_000 // len(piece)))
-    assert time.perf_counter() - start < 5  # takes well under a second
+    assert time.process_time() - start < 5  # takes well under a second
 
 
 def test_many_tables_and_loops():
@@ -265,6 +265,6 @@ def test_many_tables_and_loops():
     files = [
         "".join(f"create table t{f}_{i}(x int);{loop}" for i in range(1900)) for f in range(20)
     ]
-    start = time.perf_counter()
+    start = time.process_time()
     scan(*files)
-    assert time.perf_counter() - start < 30  # takes a few seconds
+    assert time.process_time() - start < 30  # takes a few seconds

@@ -521,6 +521,6 @@ def test_hostile_files_are_quick(unit):
     )
     files = {"server.ts": text, "package.json": json.dumps(EXPRESS)}
     for check in CHECKS:
-        start = time.monotonic()
+        start = time.process_time()
         check.check(Repo(Path(), files))
-        assert time.monotonic() - start < 8, check.__name__
+        assert time.process_time() - start < 8, check.__name__

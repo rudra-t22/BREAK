@@ -128,6 +128,23 @@ def test_a_planted_program_is_not_used(repo_dir, monkeypatch):
     assert find_program("git", repo_dir) is None
 
 
+def test_a_program_planted_elsewhere_in_the_repo_is_not_used(repo_dir, monkeypatch):
+    """We scan one folder of the repo, and PATH has another one, such as an active .venv."""
+    (repo_dir / ".git").mkdir()
+    (repo_dir / ".git" / "index").write_bytes(b"x")
+    app, planted = repo_dir / "web", repo_dir / "bin"
+    app.mkdir()
+    planted.mkdir()
+    shutil.copy(sys.executable, planted / ("git.exe" if sys.platform == "win32" else "git"))
+    monkeypatch.setenv("PATH", str(planted))
+    asked = []
+    monkeypatch.setattr(
+        safety, "find_program", lambda *args: asked.append(find_program(*args)) or asked[-1]
+    )
+    assert load_repo(app).tracked is None  # we say that we don't know
+    assert asked == [None]
+
+
 def git(folder, *args):
     subprocess.run([shutil.which("git"), "-C", str(folder), *args], check=True, capture_output=True)
 

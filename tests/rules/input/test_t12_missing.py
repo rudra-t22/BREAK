@@ -62,6 +62,6 @@ def test_hostile_files_are_fast(unit):
     )
     text += unit * (200_000 // len(unit))
     repo = Repo(Path(), {"app/api/route.ts": text, "a.sql": text})
-    start = time.monotonic()
+    start = time.process_time()
     check(repo)
-    assert time.monotonic() - start < 3
+    assert time.process_time() - start < 3

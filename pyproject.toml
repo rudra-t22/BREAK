@@ -23,7 +23,7 @@ path = "src/breaksec/__init__.py"
 packages = ["src/breaksec"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/breaksec", "README.md", "LICENSE"]
+include = ["/src/breaksec", "/README.md", "/LICENSE"] # "/": not every README in the repo
 
 [tool.pytest.ini_options]
 testpaths = ["tests/core", "tests/rules"]

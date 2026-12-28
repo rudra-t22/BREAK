@@ -302,10 +302,10 @@ def git_tracked_files(root: Path) -> frozenset[str] | None:
     runs in the scanned repo: we copy only its index, the list of tracked files, into
     an empty Git folder of our own.
     """
-    git = find_program("git", root)
     top = next((p for p in [root, *root.parents] if os.path.lexists(p / ".git")), None)
     if top is None:
         return frozenset()  # not a Git repo, so nothing is tracked
+    git = find_program("git", top)  # the whole repo is untrusted, also if we scan one folder
     if git is None:
         return None
     dot_git = top / ".git"

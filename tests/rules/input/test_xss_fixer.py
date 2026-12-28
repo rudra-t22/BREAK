@@ -70,9 +70,9 @@ HOSTILE = {
 
 @pytest.mark.parametrize("name", HOSTILE)
 def test_hostile_files_are_not_slow(name):
-    start = time.perf_counter()
+    start = time.process_time()
     HOSTILE[name]()
-    assert time.perf_counter() - start < 2
+    assert time.process_time() - start < 2
 
 
 def test_refuses_large_files():

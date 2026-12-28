@@ -44,10 +44,12 @@ OLDEST, NEWEST = (3, 12), (3, 14)
 OLDEST_GLIBC = (2, 34)  # what Semgrep's files for Linux need
 PYTHON = Path("Scripts", "python.exe") if WINDOWS else Path("bin", "python")
 LAUNCHER = "breaksec.cmd" if WINDOWS else "breaksec"
-# -P stops Python from loading files out of the folder that is being scanned.
+# -I stops Python from loading files out of the folder that is being scanned, also if a setting
+# such as PYTHONPATH points there. --here needs PYTHONPATH itself: it replaces the user's, and -P
+# keeps the current folder out.
 HERE = SOURCE / ".venv" / PYTHON
 HERE_COMMAND = f'@setlocal\r\n@set "PYTHONPATH={SOURCE / "src"}"\r\n@"{HERE}" -P -m breaksec %*\r\n'
-COMMAND = '@"%~dp0..\\venv\\Scripts\\python.exe" -P -m breaksec %*\r\n'
+COMMAND = '@"%~dp0..\\venv\\Scripts\\python.exe" -I -m breaksec %*\r\n'
 OURS = "# Made by the installer of BREAK."  # so that we never replace somebody else's command
 
 
@@ -89,7 +91,8 @@ def why_not(version: tuple[int, int], system: str, machine: str, libc: tuple[str
 def unix_command(python: Path, source: Path | None = None) -> str:
     """The small shell script that starts BREAK on macOS and Linux."""
     path = f"export PYTHONPATH={shlex.quote(str(source))}\n" if source else ""
-    return f'#!/bin/sh\n{OURS}\n{path}exec {shlex.quote(str(python))} -P -m breaksec "$@"\n'
+    flag = "-P" if source else "-I"
+    return f'#!/bin/sh\n{OURS}\n{path}exec {shlex.quote(str(python))} {flag} -m breaksec "$@"\n'
 
 
 def write_unix_command(file: Path, text: str) -> None:

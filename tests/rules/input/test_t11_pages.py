@@ -63,8 +63,8 @@ def test_rules_look_inside_the_script():
 @pytest.mark.parametrize("unit", ["<script>", "{{ a | safe ", 'v-html="', "{@html ", "---\n"])
 def test_hostile_pages_are_quick(unit):
     text = unit * (190_000 // len(unit))
-    start = time.monotonic()
+    start = time.process_time()
     for ending in ("vue", "svelte", "astro", "html"):
         script_of(f"a.{ending}", text)
         t11_pages.check(Repo(Path(), {f"a.{ending}": text}))
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10

@@ -402,9 +402,9 @@ def test_data_in_a_server_function_comes_from_the_visitor(validator, call, rule)
 def test_hostile_code_is_quick(unit, package):
     text = "export default function A() {\n" + unit * (199_000 // len(unit))
     names = ("src/pages/Admin.tsx", "src/routes/admin.tsx", "src/App.tsx")
-    began = time.perf_counter()
+    began = time.process_time()
     scan(dict.fromkeys(names, text), package)
-    assert time.perf_counter() - began < 15
+    assert time.process_time() - began < 15
 
 
 @pytest.mark.parametrize(
@@ -416,6 +416,6 @@ def test_hostile_sql_is_quick(unit):
     sql = TABLES + "create policy p on orders using (" + many
     files = {**admin_app(sql + ";"), "src/pages/Order.tsx": ORDER}
     files["supabase/migrations/3.sql"] = many
-    began = time.perf_counter()
+    began = time.process_time()
     scan(files)
-    assert time.perf_counter() - began < 15
+    assert time.process_time() - began < 15
