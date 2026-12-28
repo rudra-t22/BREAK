@@ -30,6 +30,7 @@ from breaksec.checks.auth._t01_code import (
 )
 from breaksec.checks.auth._t02_database import PUBLIC, queries
 from breaksec.models import Finding, Label, Repo
+from breaksec.prompt import safe_path
 
 # <Route path="/admin" element={<Guard><Admin /></Guard>} /> or { path: "/admin", element: ... }
 _ROUTE_PATH = re.compile(r"\bpath\s?[=:]\s?\{?[\"'`](/?[^\"'`\n]{0,200})[\"'`]")
@@ -134,6 +135,11 @@ class _Pages:
                 yield from self.component(target) if target else [place]
 
 
+def _shown(name: str) -> str:
+    """The name of a table, unless it reads like a sentence: messages can end up in an AI."""
+    return f'"{name}"' if safe_path(name) == name else "a table with an unusual name"
+
+
 def _apps(repo: Repo) -> dict[tuple[str, Kind], list[str]]:
     """The code files of each app, without those that can't have pages in the browser."""
     apps: dict[tuple[str, Kind], list[str]] = {}
@@ -187,14 +193,14 @@ def check_pages(repo: Repo) -> list[Finding]:
                 verb = {"select": "read", "rpc": "call"}.get(command, "change")
                 message = (
                     f"The database has to refuse everyone else, but it also lets people who are "
-                    f'not admins {verb} "{name}".'
+                    f"not admins {verb} {_shown(name)}."
                 )
                 # Some tables are meant to be read by everyone.
                 label = Label.DETECT_ONLY if writes else Label.MANUAL_CHECK
                 rule = "breaksec.t01.admin-data-open"
                 findings.append(_finding(repo, page, rule, message, label))
         if unclear:
-            names = ", ".join(f'"{name}"' for name in sorted(unclear)[:5])
+            names = ", ".join(_shown(name) for name in sorted(unclear)[:5])
             more = f" and {len(unclear) - 5} more" if len(unclear) > 5 else ""
             message = (
                 f"Only the database can refuse people who are not admins, and BREAK can't see its "
