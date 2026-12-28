@@ -13,7 +13,12 @@ import re
 from pathlib import PurePosixPath
 from posixpath import dirname, join, normpath
 
-from breaksec.checks.secrets.t03_browser_secrets import finding, is_secret_name, without_comment
+from breaksec.checks.secrets.t03_browser_secrets import (
+    PUBLIC_PREFIXES,
+    finding,
+    is_secret_name,
+    without_comment,
+)
 from breaksec.models import Finding, Repo
 from breaksec.safety import CODE_SUFFIXES
 
@@ -71,8 +76,8 @@ def _check_file(repo: Repo, path: str, text: str) -> list[Finding]:
         return list(found.values())
     components = _client_components(repo, path)
     for match in _PROP.finditer(code):
-        # NEXT_PUBLIC_ names are reported by the other check.
-        if not is_secret_name(match[1]) or match[1].startswith("NEXT_PUBLIC_"):
+        # Names with a public prefix are reported by the other check.
+        if not is_secret_name(match[1]) or match[1].startswith(tuple(PUBLIC_PREFIXES)):
             continue
         # The prop belongs to the nearest tag before it.
         start = code.rfind("<", max(match.start() - 2000, 0), match.start())
