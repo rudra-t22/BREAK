@@ -21,6 +21,17 @@ HOSTILE = {
     "nested": "".join(" " * i + f"def f{i}(request):\n" for i in range(90))
     + (" " * 90 + "total = request.json['price']\n") * 1500,
     "uploads": "def f():\n" + "    x = request.files['a']\n    x.save(x)\n" * (KB // 40),
+    "many queries": "@app.get('/x')\ndef f():\n" + "    a = User.query.all()\n" * (KB // 25),
+    "deep return": "@app.get('/x')\ndef f():\n    a = User.query.all()\n    return "
+    + "1 + " * 20_000
+    + "a\n",
+    "many codes": "".join(
+        f"def redeem{i}(request):\n    c = Coupon.objects.get(id=1)\n"
+        "    if c.used:\n        c.used = True\n"
+        for i in range(2000)
+    ),
+    "many pages": "def f(request):\n    a = Book.objects.get()\n"
+    + "    a = HttpResponse(f'<p>{a.title}{a}</p>')\n" * (KB // 50),
     "junk": "(" * KB,
 }
 

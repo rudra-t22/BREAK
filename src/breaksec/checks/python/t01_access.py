@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import replace
 
 from breaksec.checks.python import _tree as t
 from breaksec.models import Finding, Label, Repo
@@ -27,6 +28,33 @@ _PRIVATE = re.compile(
     r"(?i)order|invoice|message|document|payment|booking|ticket|note|receipt|address"
     r"|subscription|cart|transaction|report|upload|chat|conversation|expense|appointment"
 )
+# Checks that only prove that somebody is logged in, not who they are.
+_LOGIN = {"login_required", "fresh_login_required", "jwt_required", "auth_required"}
+_LOGIN |= {"requires_auth", "require_login"}
+_LOGIN_DEPENDS = re.compile(
+    r"(?i)^((get|require)_)?(current_|authenticated_)?(active_)?user(_id)?$|^require_login$"
+)
+_ROLE = re.compile(
+    r"(?i)admin|role|staff|superuser|perm|owner|check|verify|ensure|allow|authori[sz]|forbid"
+    r"|^can_|^HTTP_403"
+)
+_ROLE_INSIDE = re.compile(r"(?i)admin|role|staff|superuser|perm|forbid|HTTP_403")
+_CALLER = {"current_user", "session", "g", "user"}
+# Tables of people, and the details that must not be public.
+_PEOPLE = re.compile(r"(User|Customer|Patient|Client|Member|Account|Subscriber)s?")
+_PII = re.compile(r"(?i)e_?mail|phone|password|address|birth|salary|passport|\bssn\b")
+_SIGNS = re.compile(
+    r"(?i)current_?user|^session$|^user_id$|token|api_?key|auth|is_?admin|is_?staff|superuser"
+    r"|perm|^cookies$|^headers$|^g$|abort|HTTP_40[13]"
+)
+_OWNER_FIELD = {"user", "owner", "author", "user_id", "owner_id", "author_id", "created_by"}
+_OWNER_FIELD |= {"patient", "customer"}
+_TABLE = re.compile(
+    r"(?i)create table (?:if not exists )?[\"`]?(\w{1,60})[\"`]?\s*\(([^;]{0,2000})"
+)
+_SQL = re.compile(r"(?is)\s*(select\b.{0,500}?\bfrom|update|delete\s+from)\s+(\w{1,60})")
+_SQL_OWNER = re.compile(r"(?i)user|owner|author|member|tenant|account|customer|created_by")
+_PUBLIC = re.compile(r"(?i)publi|visib|shared")
 _PARAM = re.compile(r"[<{](?:\w{1,20}:)?(\w{0,60}(?:id|pk))(?::\w{1,20})?[>}]", re.IGNORECASE)
 
 
@@ -112,6 +140,12 @@ _NO_ADMIN_CHECK = (
 )
 
 
+_LOGIN_ONLY = (
+    "This admin page or route only checks that the visitor is logged in, never that they are "
+    "an admin, so every signed-up user can use this."
+)
+
+
 def _django_views(trees: list) -> list[Finding]:
     """Views that urls.py serves under an address with "admin" in it."""
     wanted: dict[str, str] = {}  # view name -> address
@@ -158,46 +192,102 @@ def _imports(tree: ast.Module) -> str:
     return " ".join(modules)
 
 
-def _lookup(function: t.Function, params: set[str]) -> ast.Call | None:
-    """The first call that loads a private record by an id from the address."""
+def _owned(repo: Repo, trees: list) -> set[str]:
+    """Models and SQL tables whose rows belong to a user."""
+    owned = set()
+    for _, _, tree in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.Assign | ast.AnnAssign):
+                        targets = getattr(item, "targets", None) or [item.target]
+                        if {t.dotted(x) for x in targets} & _OWNER_FIELD:
+                            owned.add(node.name)
+    for text in repo.files.values():
+        for table, columns in _TABLE.findall(text):
+            if re.search(r"(?i)\b(user|owner|author)_id\b|\bcreated_by\b", columns):
+                owned.add(table.lower())
+    return owned
+
+
+def _lookup(function: t.Function, params: set[str]) -> tuple[ast.Call, str, bool] | None:
+    """The first call that loads a record by an id from the address: (call, model, is SQL)."""
     for node in t.walk(function):
         if not isinstance(node, ast.Call):
             continue
         name = t.dotted(node.func)
         last = name.split(".")[-1]
-        if last not in (
-            "get",
-            "get_or_404",
-            "filter",
-            "filter_by",
-            "get_object_or_404",
-            "find_one",
-        ):
-            continue
         values = [*node.args, *(k.value for k in node.keywords)]
-        if not any(isinstance(n, ast.Name) and n.id in params for v in values for n in ast.walk(v)):
+        if last == "execute" and len(values) > 1:
+            sql = values[0].args[0] if isinstance(values[0], ast.Call) else values[0]
+            found = _SQL.match(t.text_of(sql))
+            where = t.text_of(sql).lower().partition(" where ")[2]
+            if not found or "id" not in where or _SQL_OWNER.search(where):
+                continue
+            if _SQL_OWNER.search(found[2]):  # a public profile reads the users table
+                continue
+            values, model = values[1:], found[2].lower()
+        elif last in ("get", "get_or_404", "filter", "filter_by", "get_object_or_404", "find_one"):
+            # The kind is in the call: Order.query.get(id), db.get(Order, id) or
+            # db.query(Order).filter(Order.id == id)
+            kind = [*name.split("."), *sorted(t.names(node))]
+            model = next((k for k in kind if k[:1].isupper() and k != "Depends"), "")
+            if not model and not {"find_one", "query"} & set(kind):
+                continue
+        else:
             continue
-        # The record's kind is in the call: Order.query.get(id), db.get(Order, id) or
-        # db.query(Order).filter(Order.id == id)
-        kind = " ".join([name, *sorted(t.names(node))])
-        if re.search(r"(?:^|\.| )[A-Z]\w*|\bfind_one\b|\bquery\b", kind) and _PRIVATE.search(kind):
-            return node
+        if any(isinstance(n, ast.Name) and n.id in params for v in values for n in ast.walk(v)):
+            return node, model, last == "execute"
     return None
 
 
-def _object_owner(path: str, function: t.Function, params: set[str]) -> Finding | None:
-    call = _lookup(function, params)
-    if not call:
+def _changes(function: t.Function, call: ast.Call, is_sql: bool) -> bool:
+    """Is the record that this call loads then edited or deleted? A view counter doesn't count."""
+    if is_sql:
+        return not t.text_of(call.args[0]).lstrip().lower().startswith("select")
+    rows = set()
+    for names, value in t.assignments(function):
+        if any(node is call for node in ast.walk(value)):
+            rows.update(names)
+    counted = {id(n.target) for n in t.walk(function) if isinstance(n, ast.AugAssign)}
+    for node in t.walk(function):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("delete", "update"):
+                if any(n is call or (isinstance(n, ast.Name) and n.id in rows)
+                       for n in ast.walk(node)):  # fmt: skip
+                    return True
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            if id(node) not in counted and t.dotted(node.value) in rows:
+                return True
+    return False
+
+
+def _object_owner(
+    path: str, function: t.Function, params: set[str], logged_in: bool, owned: set[str]
+) -> Finding | None:
+    found = _lookup(function, params)
+    if not found:
         return None
+    call, model, is_sql = found
     used = set()
     for node in [function.args, *function.body, *function.decorator_list]:
         used |= t.names(node)
     # A login alone is not enough: the user must be part of the lookup or of a comparison.
-    checks = [call, *(n for n in t.walk(function) if isinstance(n, ast.Compare | ast.If))]
+    checks = [] if is_sql else [call]
+    checks += [n for n in t.walk(function) if isinstance(n, ast.Compare | ast.If)]
     if any(_WHO.search(name) for node in checks for name in t.names(node)):
         return None
     if any(re.search(r"(?i)owner|perm|check_|verify|authorize|admin", name) for name in used):
         return None
+    if not _PRIVATE.search(model):
+        # Without a private-looking name: only behind a login, and only if it is changed or
+        # the record has an owner.
+        if not logged_in:
+            return None
+        if not _changes(function, call, is_sql):
+            public = any(_PUBLIC.search(n) for node in [call, *checks] for n in t.names(node))
+            if model not in owned or public:
+                return None
     message = (
         "This loads a record by the number or id in the address, and nothing shows that it "
         "belongs to the person asking. Changing the number may show other people's data."
@@ -215,10 +305,215 @@ def _object_owner(path: str, function: t.Function, params: set[str]) -> Finding 
     )  # fmt: skip
 
 
+def _dependencies(function: t.Function, route_calls: list[ast.Call]):
+    """(parameter, what it depends on) for Depends(x) and the type CurrentUser."""
+    for call in route_calls:
+        for node in ast.walk(t.keyword(call, "dependencies") or ast.Tuple(elts=[])):
+            if isinstance(node, ast.Call) and t.dotted(node).endswith("Depends") and node.args:
+                yield "", t.dotted(node.args[0]).split(".")[-1]
+    args = function.args
+    defaults = [None] * (len(args.args) - len(args.defaults)) + list(args.defaults)
+    pairs = [*zip(args.args, defaults, strict=True)]
+    pairs += zip(args.kwonlyargs, args.kw_defaults, strict=True)
+    for arg, default in pairs:
+        for part in (default, arg.annotation):
+            for node in ast.walk(part) if part else ():
+                if isinstance(node, ast.Name) and node.id == "CurrentUser":
+                    yield arg.arg, "current_user"
+                elif isinstance(node, ast.Call) and t.dotted(node).endswith("Depends"):
+                    if node.args:
+                        yield arg.arg, t.dotted(node.args[0]).split(".")[-1]
+
+
+def _only_login(function: t.Function, route_calls: list, defined: dict) -> bool:
+    """Is the one thing this route checks that somebody is logged in?"""
+    logins, callers = set(), set(_CALLER)
+    for d in function.decorator_list:
+        name = t.dotted(d).split(".")[-1]
+        if d in route_calls or name in _NO_CHECK:
+            continue
+        if name not in _LOGIN:
+            return False
+        logins.add(name)
+    for parameter, name in _dependencies(function, route_calls):
+        if _LOGIN_DEPENDS.match(name):
+            logins.add(name)
+            callers.add(parameter)
+        elif _AUTH.search(name):
+            return False
+    if not logins:
+        return False
+    for node in (n for statement in function.body for n in t.walk(statement)):
+        # A body that looks at the visitor at all may well check them, or only show their own.
+        if isinstance(node, ast.Name) and (node.id in callers or _ROLE.search(node.id)):
+            return False
+        if isinstance(node, ast.Attribute) and t.dotted(node) == "request.user":
+            return False
+        if isinstance(node, ast.Call) and _ROLE.search(t.dotted(node.func).split(".")[-1]):
+            return False
+        # u.role in a list of users is only shown; in an `if` or comparison it is checked.
+        if isinstance(node, ast.If | ast.IfExp | ast.Compare):
+            test = node if isinstance(node, ast.Compare) else node.test
+            if any(map(_ROLE.search, t.names(test))):
+                return False
+        if isinstance(node, ast.Constant) and node.value == 403:
+            return False
+        if isinstance(node, ast.Compare) and any(
+            _ROLE.search(t.text_of(n)) for n in ast.walk(node)
+        ):
+            return False
+    # The login check itself may be the repo's own function that also looks at the role.
+    for login in logins & set(defined):
+        inside = defined[login]
+        if any(_ROLE_INSIDE.search(n) for n in t.names(inside)):
+            return False
+        if any(isinstance(n, ast.Constant) and n.value == 403 for n in ast.walk(inside)):
+            return False
+    return True
+
+
+def _everyone(node: ast.Call) -> list[ast.Call] | None:
+    """The chain of calls if this asks for every row of a table of people."""
+    name = t.dotted(node.func)
+    django = re.fullmatch(
+        r"(\w+)\.objects(\.(all|values|values_list|filter|exclude|order_by|annotate"
+        r"|select_related|prefetch_related))+",
+        name,
+    )
+    flask = re.fullmatch(r"(\w+)\.query(\.\w+)*\.all", name)
+    session = re.fullmatch(r"(db\.|db\.session\.|session\.)query(\.\w+)*\.all", name)
+    chain = [node]
+    while isinstance(chain[-1].func, ast.Attribute) and isinstance(chain[-1].func.value, ast.Call):
+        chain.append(chain[-1].func.value)
+    if session:  # db.query(User).all(): the table is the argument
+        model = t.dotted(chain[-1].args[0]).split(".")[0] if chain[-1].args else ""
+    elif django or flask:
+        model = (django or flask)[1]
+    else:
+        return None
+    if not _PEOPLE.fullmatch(model):
+        return None
+    for call in chain:  # filter(is_staff=False) is still everyone; filter(id=x) is not
+        if t.dotted(call.func).split(".")[-1] in ("filter", "filter_by", "where"):
+            values = [*call.args, *(k.value for k in call.keywords)]
+            if not all(isinstance(v, ast.Constant) for v in values):
+                return None
+    return chain
+
+
+def _sends_out(function: t.Function, query: ast.Call) -> bool:
+    """Does what the query found end up in the answer? A count or a mail loop does not."""
+    found: set[str] = set()
+
+    def uses(value: ast.expr) -> bool:
+        todo = [value]
+        for node in todo:  # the list grows while we read it; len(rows) is only a number
+            if node is query or (isinstance(node, ast.Name) and node.id in found):
+                return True
+            if not (isinstance(node, ast.Call) and t.dotted(node) == "len"):
+                todo += ast.iter_child_nodes(node)
+        return False
+
+    for names, value in t.assignments(function):
+        if uses(value):
+            found.update(names)
+    for node in t.walk(function):
+        if isinstance(node, ast.Return) and node.value and uses(node.value):
+            return True
+        if isinstance(node, ast.Call) and t.dotted(node.func).endswith(("writerow", "writerows")):
+            if any(map(uses, node.args)):
+                return True
+    return False
+
+
+def _everyones_data(path: str, function: t.Function) -> Finding | None:
+    """A page without any check that hands out the details of all users."""
+    # In a.filter().count() only the whole chain counts, not the part inside it.
+    inner = {
+        id(n.func.value)
+        for n in t.walk(function)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+    }
+    queries = [
+        (node, chain)
+        for node in t.walk(function)
+        if isinstance(node, ast.Call) and id(node) not in inner and (chain := _everyone(node))
+    ]
+    for node, chain in queries[:5]:  # a limit, so that a hostile file stays quick
+        # .values("name") or {"name": u.name} picks fields: then one of them must be private.
+        picked = [
+            a
+            for c in chain
+            if t.dotted(c.func).endswith(("values", "values_list", "with_entities"))
+            for a in c.args
+        ]
+        built = any(
+            isinstance(n, ast.ListComp | ast.GeneratorExp)
+            and isinstance(n.elt, ast.Dict | ast.Tuple | ast.List | ast.Attribute | ast.JoinedStr)
+            for n in t.walk(function)
+        )
+        seen = [ast.unparse(a) for a in picked]
+        if not picked and built:
+            seen = [n.attr for n in t.walk(function) if isinstance(n, ast.Attribute)]
+        if (picked or built) and not any(map(_PII.search, seen)):
+            continue
+        if not _sends_out(function, node):
+            continue
+        message = (
+            "This hands out the details of every user and does not check who is asking, so "
+            "anyone who finds the address can download them."
+        )
+        found = _admin_finding(path, function.lineno, message)
+        return replace(found, rule_id="breaksec.t01.python-open-user-data")
+    return None
+
+
+def _no_sign_of_a_check(function: t.Function, route_calls: list) -> bool:
+    if any(
+        d not in route_calls and t.dotted(d).split(".")[-1] not in _NO_CHECK
+        for d in function.decorator_list
+    ):
+        return False
+    if any(_AUTH.search(name) for _, name in _dependencies(function, route_calls)):
+        return False
+    used = set()
+    for node in [function.args, *function.body]:
+        used |= t.names(node)
+    if any(a.arg == "session" for a in function.args.args):
+        used.discard("session")
+    # filter(is_staff=False) picks rows; it does not look at who is asking.
+    used -= {
+        k.arg
+        for n in t.walk(function)
+        if isinstance(n, ast.Call) and t.dotted(n.func).endswith(("filter", "exclude", "filter_by"))
+        for k in n.keywords
+    }
+    asks = any(
+        t.dotted(n) == "request.user" for n in t.walk(function) if isinstance(n, ast.Attribute)
+    )
+    return not asks and not any(_SIGNS.search(name) for name in used)
+
+
+def _served(trees: list) -> set[str]:
+    """The names of the views that a Django urls.py serves."""
+    found = set()
+    for _, _, tree in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and t.dotted(node.func) in ("path", "re_path"):
+                if len(node.args) > 1:
+                    found.add(t.dotted(node.args[1]).split(".")[-1])
+    return found
+
+
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
     guarded, prefixes = _guarded(trees)
     findings = _django_views(trees)
+    owned = _owned(repo, trees)
+    defined = {fn.name: fn for _, _, tree in trees for fn in t.functions(tree)}
+    served = _served(trees)
+    # Middleware that asks for a login on every page: Django views are not open then.
+    all_private = any("LoginRequiredMiddleware" in text for text in repo.files.values())
     for path, _, tree in trees:
         stem = path.rsplit("/", 1)[-1][:-3]
         for function in t.functions(tree):
@@ -230,8 +525,14 @@ def check(repo: Repo) -> list[Finding]:
                 others = {t.dotted(d).split(".")[-1] for d in function.decorator_list}
                 others -= _NO_CHECK | {"login_required"}
                 if first == ["request"] and params and not others:
-                    if found := _object_owner(path, function, params):
+                    logged_in = others != {t.dotted(d).split(".")[-1] for d in
+                                           function.decorator_list} - _NO_CHECK  # fmt: skip
+                    if found := _object_owner(path, function, params, logged_in, owned):
                         findings.append(found)
+                elif first == ["request"] and function.name in served and not all_private:
+                    if _no_sign_of_a_check(function, []) and "admin" not in function.name:
+                        if found := _everyones_data(path, function):
+                            findings.append(found)
                 continue
             urls = [
                 prefixes.get(f"{stem}.py", "")
@@ -243,15 +544,23 @@ def check(repo: Repo) -> list[Finding]:
             if "router" in owners:
                 owners = owners - {"router"} | {f"{stem}:router"}
             # before_request on the app covers every blueprint too.
-            protected = bool(owners & guarded or {"app"} & guarded) or _checks_caller(
-                function, [r.call for r in routes]
-            )
+            route_calls = [r.call for r in routes]
+            shared = bool(owners & guarded or {"app"} & guarded)
+            protected = shared or _checks_caller(function, route_calls)
             is_admin = any("admin" in u.lower() for u in urls)
             if is_admin:
-                if not protected and not re.search(r"(?i)log_?in|log_?out|sign_?in", urls[0]):
+                if re.search(r"(?i)log_?in|log_?out|sign_?in", urls[0]):
+                    continue
+                if not protected:
                     findings.append(_admin_finding(path, function.lineno, _NO_ADMIN_CHECK))
+                elif not shared and _only_login(function, route_calls, defined):
+                    findings.append(_admin_finding(path, function.lineno, _LOGIN_ONLY))
                 continue
             in_url = {p for r in routes for p in _PARAM.findall(r.url)}
-            if in_url & params and (found := _object_owner(path, function, in_url)):
-                findings.append(found)
+            if in_url & params:
+                if found := _object_owner(path, function, in_url, protected, owned):
+                    findings.append(found)
+            if not shared and _no_sign_of_a_check(function, route_calls):
+                if found := _everyones_data(path, function):
+                    findings.append(found)
     return findings
