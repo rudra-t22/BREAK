@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from breaksec.models import Finding, Label, Repo, ScanResult
-from breaksec.safety import CODE_SUFFIXES, run_program
+from breaksec.safety import CODE_SUFFIXES, PYTHON_SUFFIXES, run_program
 
 BLOCKED_BY_WINDOWS = 0xC0E90002  # what a program returns if Windows refuses to load it
 RULES_DIR = Path(__file__).parent / "rules"
@@ -133,7 +133,8 @@ def _parts(repo: Repo, code: list[str]) -> list[Part]:
 
 def run_semgrep(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanResult:
     """Run all code rules. `tell` gets a short progress text."""
-    code = [p for p in repo.files if PurePosixPath(p).suffix.lower() in CODE_SUFFIXES]
+    suffixes = CODE_SUFFIXES | PYTHON_SUFFIXES
+    code = [p for p in repo.files if PurePosixPath(p).suffix.lower() in suffixes]
     # Thousands of brackets inside each other would keep Semgrep busy until the time limit.
     unparsed = frozenset(p for p in code if _is_too_deep(repo.files[p]))
     code = [p for p in code if p not in unparsed]

@@ -2,7 +2,7 @@
 # without this rule we would not notice that a fix broke a file's syntax.
 rules:
   - id: breaksec.internal.parse-every-file
-    languages: [javascript, typescript]
+    languages: [javascript, typescript, python]
     severity: INFO
     message: never shown
     patterns:

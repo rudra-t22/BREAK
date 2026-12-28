@@ -11,7 +11,11 @@ import json
 from pathlib import PurePosixPath
 
 from breaksec.models import Repo
-from breaksec.safety import TEXT_SUFFIXES
+from breaksec.safety import CODE_SUFFIXES
+
+MAIN_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma", ".rules", ".html"}
+# Languages in which BREAK looks for some mistakes only: what it does there
+PARTLY_READ: dict[str, str] = {}
 
 # npm package -> what BREAK doesn't know about it
 _FIREBASE = "Firebase: who may read and change your data is decided by rules that BREAK can't judge"
@@ -38,13 +42,17 @@ SMALL_SHARE = 0.1
 
 def not_covered(repo: Repo) -> list[str]:
     """One warning for each part of the app that BREAK can't judge."""
-    readable = sum(PurePosixPath(path).suffix.lower() in TEXT_SUFFIXES for path in repo.files)
-    if not readable and not repo.unread:
+    main = sum(PurePosixPath(path).suffix.lower() in MAIN_SUFFIXES for path in repo.files)
+    if not main and not repo.languages:
         return ["NOT CHECKED: there is no code here that BREAK can read. Is this the right folder?"]
-    total = readable + sum(repo.unread.values())
+    total = main + sum(repo.languages.values())
     warnings = []
-    for language, count in sorted(repo.unread.items()):
-        if count / total >= SMALL_SHARE or language in repo.unread_apps:
+    for language, count in sorted(repo.languages.items()):
+        if count / total < SMALL_SHARE and language not in repo.language_apps:
+            continue
+        if language in PARTLY_READ:
+            warnings.append(f"ONLY PARTLY CHECKED: {language}: BREAK {PARTLY_READ[language]}")
+        else:
             warnings.append(
                 f"NOT CHECKED: {count} {language} file(s). BREAK can't read {language}, so it "
                 "knows nothing about that part of your app"

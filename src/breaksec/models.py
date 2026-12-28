@@ -22,8 +22,8 @@ class Repo:
     files: Mapping[str, str]  # path relative to root, with "/" separators -> file text
     tracked: frozenset[str] | None = None  # paths Git tracks; None if we could not ask Git
     warnings: tuple[str, ...] = ()  # anything we did not read, and why
-    unread: Mapping[str, int] = field(default_factory=dict)  # language BREAK can't read -> files
-    unread_apps: frozenset[str] = frozenset()  # those that have their own app, not just scripts
+    languages: Mapping[str, int] = field(default_factory=dict)  # other than JavaScript -> files
+    language_apps: frozenset[str] = frozenset()  # those that have their own app, not just scripts
 
     def with_file(self, path: str, text: str) -> Repo:
         """A copy of this repo with one file changed. The disk is not touched."""

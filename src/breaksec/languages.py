@@ -1,6 +1,6 @@
-"""Programming languages that BREAK can recognise, but not read."""
+"""Programming languages other than JavaScript and TypeScript that BREAK recognises."""
 
-# Languages that apps are written in and that BREAK can't read. load_repo counts these files.
+# load_repo counts these files. coverage.py says for each language how much BREAK knows about it.
 LANGUAGES = {
     ".py": "Python",
     ".rb": "Ruby",
