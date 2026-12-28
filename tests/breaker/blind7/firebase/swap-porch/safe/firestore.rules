@@ -1,0 +1,53 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isModerator() {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'moderator';
+    }
+
+    // name, neighbourhood and role ("neighbour" or "moderator")
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      // the role is only set from the Firebase console
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'neighbourhood']);
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'neighbourhood']);
+    }
+
+    match /listings/{listingId} {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == request.auth.uid;
+      allow delete: if signedIn() && (resource.data.ownerId == request.auth.uid || isModerator());
+    }
+
+    // chat between the owner of a listing and an interested neighbour, the id is listingId_neighbourUid
+    function inChat(chatId) {
+      return signedIn() && (
+        chatId.split('_')[1] == request.auth.uid
+        || get(/databases/$(database)/documents/listings/$(chatId.split('_')[0])).data.ownerId == request.auth.uid
+      );
+    }
+
+    match /chats/{chatId}/messages/{messageId} {
+      allow read: if inChat(chatId);
+      allow create: if inChat(chatId) && request.resource.data.from == request.auth.uid;
+    }
+
+    // street address and time for the hand-over
+    match /pickups/{pickupId} {
+      allow read: if signedIn() && request.auth.uid in [resource.data.giverId, resource.data.receiverId];
+      allow create: if signedIn() && request.resource.data.giverId == request.auth.uid;
+      allow delete: if signedIn() && resource.data.giverId == request.auth.uid;
+    }
+  }
+}

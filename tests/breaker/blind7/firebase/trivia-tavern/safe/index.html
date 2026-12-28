@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Trivia Tavern</title>
+  </head>
+  <body>
+    <h1>Trivia Tavern</h1>
+    <ul id="scores"></ul>
+    <form id="voucher">
+      <input name="code" placeholder="Voucher code" />
+      <button>Redeem chips</button>
+    </form>
+    <form id="round">
+      <input name="topic" placeholder="Topic for the next round" />
+      <button>Write questions</button>
+    </form>
+    <ol id="questions"></ol>
+    <button id="hint">Ask the barkeeper for a hint</button>
+    <p id="answer"></p>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
