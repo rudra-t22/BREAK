@@ -20,6 +20,7 @@ def screen(terminal: bool = True, plain: bool = False) -> Screen:
         force_terminal=terminal,
         color_system="truecolor" if terminal else None,
         width=100,
+        height=25,  # Rich otherwise forces 80 columns under TERM=dumb.
         markup=False,
         highlight=False,
         emoji=False,
@@ -170,3 +171,19 @@ def test_the_verdict_is_never_a_plain_yes(result, says):
 
 def test_every_threat_has_an_urgency():
     assert set(URGENCY) == set(TITLES)
+
+
+@pytest.mark.parametrize("mode", ["first", "all", "details"])
+def test_same_location_keeps_different_attacks_and_certainty(mode):
+    size = Finding(
+        "breaksec.t12.upload-no-size-limit", "file.ts", 7, "m", "g", Label.DETECT_ONLY, "", ""
+    )
+    kind = Finding(
+        "breaksec.t12.upload-no-type-check", "file.ts", 7, "m", "g", Label.MANUAL_CHECK, "", ""
+    )
+    s = screen()
+    s.result(ScanResult([size, kind]), "app", 1, 0.1, mode)
+    out = COLOUR.sub("", shown(s))
+    assert "Someone can fill your storage" in out
+    assert "Someone could upload a harmful web page" in out
+    assert out.count("file.ts:7") == 2

@@ -8,64 +8,60 @@ from __future__ import annotations
 
 from breaksec.models import Finding, Label, ScanResult
 
-# Most urgent first: threat -> (what it means for the app, what can happen)
+# Most urgent first. Each phrase completes "Someone can" or "Someone could".
 URGENCY = {
-    "t14": (
-        "Your database is open to strangers",
-        "Anyone with a browser can read or change the data of all your users.",
-    ),
-    "t03": (
-        "A secret key is public",
-        "Anyone can copy it and use your account, and you pay the bill.",
-    ),
-    "t13": (
-        "Your file with secret keys is in Git",
-        "Everyone who can see the code can use your keys.",
-    ),
-    "t01": (
-        "Strangers can use your admin tools",
-        "Nothing on the server or in the database asks whether the visitor is an admin.",
-    ),
+    "t14": ("Your database is open too widely", "read or change data meant for other users"),
+    "t03": ("A secret key is public", "copy the key and use the service under your account"),
+    "t13": ("Secret files and Git", "use keys exposed when a secret file is shared through Git"),
+    "t01": ("Admin access", "open an admin page or run an admin action without permission"),
     "t08": (
-        "Users can make themselves an admin",
-        "The app believes the role that a visitor sends.",
+        "Account permissions",
+        "give themselves extra privileges by changing their account details",
     ),
     "t02": (
-        "Users may see each other's data",
-        "Changing a number in the address could open somebody else's order or profile.",
+        "Access to another user's data",
+        "change /orders/41 to /orders/42 and read another customer's order",
     ),
-    "t06": (
-        "People can get your product without paying",
-        "The app marks an order as paid without asking the payment company.",
-    ),
+    "t06": ("Payment verification", "make an unpaid order look paid"),
     "t04": (
         "Customers can choose their own price",
-        "The app believes the price that the browser sends.",
+        "change the price to one cent before placing an order",
     ),
-    "t11": (
-        "A user can attack your other users",
-        "Text from one user can run as code in the browsers of others.",
-    ),
-    "t09": (
-        "Login codes can be guessed",
-        "Somebody could log in as another person.",
-    ),
-    "t12": (
-        "People can upload anything",
-        "Such as a harmful web page, or files that fill your storage.",
-    ),
-    "t07": (
-        "Coupons or rewards can be used twice",
-        "Two requests at the same moment can both work.",
-    ),
-    "t05": (
-        "People can order a negative amount",
-        "Ordering -5 items makes the total smaller.",
-    ),
+    "t11": ("Unsafe page content", "make a script run in another visitor's browser"),
+    "t09": ("Guessable security codes", "guess a code and use it to access someone else's account"),
+    "t12": ("File upload limits", "upload harmful files or fill your storage with huge files"),
+    "t07": ("Repeated rewards", "send two requests at once and claim the same reward twice"),
+    "t05": ("Negative quantities", "order a negative quantity to lower the total or gain credit"),
     "t10": (
-        "Users can trick your AI",
-        "Their text can change what the AI does.",
+        "AI instructions and replies",
+        "trick the AI into following their instructions instead of yours",
     ),
+}
+
+# A new rule inherits its threat's phrase unless the consequence is different.
+_RULE_ATTACKS = {
+    "breaksec.t01.admin-only-signed-in": "use admin tools with an ordinary account",
+    "breaksec.t01.admin-data-open": "access admin data directly without opening the admin page",
+    "breaksec.t01.admin-policies-not-seen": "access admin data if the database allows it",
+    "breaksec.t03.secret-in-response": "copy a key from a server response and use your account",
+    "breaksec.t04.price-saved-by-browser": "save a lower price for an item from their browser",
+    "breaksec.t06.webhook-not-verified": "send a fake payment message to get a free order",
+    "breaksec.t06.paid-set-by-browser": "mark an order as paid from their browser without paying",
+    "breaksec.t10.model-output-run-as-code": "trick the AI into returning code that your app runs",
+    "breaksec.t10.model-output-as-sql": "get the AI to run an unwanted database query",
+    "breaksec.t10.model-output-as-html": "make a script in an AI reply run in a visitor's browser",
+    "breaksec.t10.tool-acts-without-asking": "trick the AI into acting without your approval",
+    "breaksec.t11.python-template-injection": "make your server run code hidden in a page template",
+    "breaksec.t11.user-chosen-url": "make a link run a script when a visitor opens it",
+    "breaksec.t12.upload-no-size-limit": "fill your storage by uploading huge files",
+    "breaksec.t12.upload-no-type-check": "upload a harmful web page disguised as an image",
+    "breaksec.t13.env-file-tracked": "read keys if they have access to the Git repository",
+    "breaksec.t13.env-not-ignored": "copy keys if you accidentally commit and share the file",
+    "breaksec.t13.gitignore-too-big": "copy keys if a secret file gets committed and shared",
+    "breaksec.t14.firebase-any-signed-in-user": "access other users' data with a basic account",
+    "breaksec.t14.firebase-test-mode": "access data without permission while test mode is active",
+    "breaksec.t14.public-write-policy": "write to the table without permission from its owner",
+    "breaksec.t14.rls-only-outside-migrations": "access private data on a fresh installation",
 }
 _ORDER = list(URGENCY)
 # Shown if BREAK found nothing certain. A person can try these in a few minutes.
@@ -78,6 +74,18 @@ TRY_YOURSELF = (
 
 def threat(finding: Finding) -> str:
     return finding.rule_id.split(".")[1]
+
+
+def attack(finding: Finding) -> str:
+    """Explain the consequence without including any text from the scanned app."""
+    phrase = _RULE_ATTACKS.get(finding.rule_id)
+    if not phrase:
+        default = URGENCY.get(threat(finding))
+        if not default:
+            return "Check the details to see what someone could do."
+        phrase = default[1]
+    verb = "could" if finding.label is Label.MANUAL_CHECK else "can"
+    return f"Someone {verb} {phrase}."
 
 
 def most_urgent(findings: list[Finding], number: int = 3) -> list[list[Finding]]:
