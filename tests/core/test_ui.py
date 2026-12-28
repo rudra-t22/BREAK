@@ -187,3 +187,17 @@ def test_same_location_keeps_different_attacks_and_certainty(mode):
     assert "Someone can fill your storage" in out
     assert "Someone could upload a harmful web page" in out
     assert out.count("file.ts:7") == 2
+
+
+def test_first_screen_names_the_risk_and_marks_uncertainty():
+    admin = Finding(
+        "breaksec.t01.admin-without-check", "admin.ts", 1, "m", "g", Label.DETECT_ONLY, "", ""
+    )
+    order = Finding(
+        "breaksec.t02.object-by-request-id", "order.ts", 2, "m", "g", Label.MANUAL_CHECK, "", ""
+    )
+    s = screen()
+    s.result(ScanResult([admin, order]), "app", 2, 0.1)
+    out = COLOUR.sub("", shown(s))
+    assert "1. Strangers can use your admin tools" in out
+    assert "2. Please check: Users could see each other's private data" in out

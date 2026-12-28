@@ -13,13 +13,15 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
+from breaksec import local_state
 from breaksec.diff import unified_diff
+from breaksec.dismissals import fingerprints, read_state, short_ids, visible
 from breaksec.engine import propose, scan, verify
 from breaksec.models import Finding, Repo, ScanResult
 from breaksec.priority import most_urgent
 from breaksec.prompt import as_prompt
 from breaksec.report import as_json
-from breaksec.safety import UnsafePathError, load_repo, printable, printable_name, write_file
+from breaksec.safety import UnsafePathError, load_repo, printable_name, write_file
 from breaksec.ui import Screen, use_safe_encoding
 
 
@@ -31,22 +33,30 @@ def ask(question: str) -> bool:
 
 
 def fix_repo(
-    repo: Repo, approve: Callable[[str], bool], write: bool, screen: Screen | None = None
+    repo: Repo,
+    approve: Callable[[str], bool],
+    write: bool,
+    screen: Screen | None = None,
+    *,
+    respect_dismissals: bool = False,
 ) -> tuple[Repo, ScanResult]:
     """Offer each verified fix. Returns the repo with the approved fixes, and its scan."""
     screen = screen or Screen(plain=True)
     with screen.busy("Scanning...") as tell:
         result = scan(repo, tell)
+    state = read_state(repo) if respect_dismissals else None
     # Findings we are done with, per rule and file. We count them, because their line
     # numbers move when a fix is applied. Findings are always handled from top to bottom.
     done: Counter[tuple[str, str]] = Counter()
+    shown = visible(repo, result, state) if respect_dismissals else result
     while True:
-        finding = _next_finding(result, done)
+        finding = _next_finding(shown, done)
         if finding is None:
-            return repo, result
+            return repo, shown
         key = (finding.rule_id, finding.path)
         done[key] += 1
         screen.finding(finding)
+        # The engine must verify against the complete scan, including hidden findings.
         fix = propose(repo, finding)
         if fix is None:
             screen.note("No automatic fix. Follow the advice above.")
@@ -67,6 +77,7 @@ def fix_repo(
                 screen.note(f"Not written: {printable_name(str(error))}")
                 continue
         repo, result = repo.with_file(fix.path, fix.new_text), after
+        shown = visible(repo, result, state) if respect_dismissals else result
         done[key] -= 1  # it is gone from the results, so there is nothing to skip
 
 
@@ -97,7 +108,20 @@ def _arguments() -> argparse.ArgumentParser:
         )
     fix_cmd = commands.add_parser("fix", help="show each fix and ask before writing it")
     fix_cmd.add_argument("--patch-out", type=Path, help="save all fixes here; change nothing else")
-    for command in (scan_cmd, prompt_cmd, fix_cmd):
+    dismiss = commands.add_parser("dismiss", help="hide a false alarm by its scan ID")
+    dismiss.add_argument("id")
+    dismiss.add_argument(
+        "--reason", default="", help="saved locally as text; omit secrets and code"
+    )
+    restore = commands.add_parser("restore", help="undo a dismissal")
+    restore.add_argument("id")
+    saved = commands.add_parser("dismissed", help="list saved IDs and reasons")
+    move = commands.add_parser(
+        "move-project", help="move dismissals from an old folder to a new one"
+    )
+    move.add_argument("repo", type=Path, metavar="old")
+    move.add_argument("destination", type=Path, metavar="new")
+    for command in (scan_cmd, prompt_cmd, fix_cmd, dismiss, restore, saved):
         command.add_argument(
             "repo", type=Path, nargs="?", default=".", help="the folder; without it, this folder"
         )
@@ -108,18 +132,21 @@ def _arguments() -> argparse.ArgumentParser:
 def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) -> ScanResult:
     if args.format == "json":
         result = scan(repo)
-        print(as_json(result))
+        print(as_json(visible(repo, result, read_state(repo))))
         return result
     with screen.busy("Scanning...") as tell:
         result = scan(repo, tell)
+    shown = visible(repo, result, read_state(repo))
     show = "details" if args.details else "all" if args.all else "first"
-    screen.result(result, repo.root.name, len(repo.files), time.monotonic() - start, show)
+    screen.result(shown, repo.root.name, len(repo.files), time.monotonic() - start, show)
     return result
 
 
 def _prompt(repo: Repo, args: argparse.Namespace) -> ScanResult:
     """Only the prompt goes to the normal output, so that it can be copied or piped."""
     result = scan(repo)
+    result = visible(repo, result, read_state(repo))
+    print(f"{result.dismissed} dismissed.", file=sys.stderr)
     chosen = result.findings
     if not args.all:
         chosen = [finding for group in most_urgent(chosen) for finding in group]
@@ -132,7 +159,9 @@ def _prompt(repo: Repo, args: argparse.Namespace) -> ScanResult:
 
 
 def _save_patch(repo: Repo, args: argparse.Namespace, screen: Screen) -> ScanResult:
-    fixed, _ = fix_repo(repo, approve=lambda _: True, write=False, screen=screen)
+    fixed, _ = fix_repo(
+        repo, approve=lambda _: True, write=False, screen=screen, respect_dismissals=True
+    )
     changed = [p for p in fixed.files if fixed.files[p] != repo.files.get(p)]
     patch = "".join(unified_diff(repo, p, fixed.files[p]) for p in changed)
     with open(args.patch_out, "xb") as fh:  # "x" refuses to overwrite a file
@@ -141,33 +170,111 @@ def _save_patch(repo: Repo, args: argparse.Namespace, screen: Screen) -> ScanRes
     screen.say("The patch may show secrets that are near a fix, so check before sharing it.")
     with screen.busy("Scanning...") as tell:
         result = scan(repo, tell)
-    screen.footer(result)
+    screen.footer(visible(repo, result, read_state(repo)))
     return result
+
+
+def _manage(args: argparse.Namespace) -> int:
+    """Restore and move work even after the old project folder is gone."""
+    root = args.repo.resolve()
+    if args.command == "move-project":
+        target = args.destination.resolve(strict=True)
+        if not target.is_dir():
+            raise ValueError("Expected a folder")
+        state = local_state.load(root, target)
+        new = local_state.project_id(state.key, target)
+        if not state.records or state.projects.get(new):
+            print("No saved dismissals to move, or the destination already has some.")
+            return 2
+        state.projects[new] = state.projects.pop(state.project)
+        state.save(root, target)
+        print(f"Moved {len(state.projects[new])} dismissal(s).")
+        return 0
+
+    state = local_state.load(root)
+    records = state.records
+    ids = short_ids(list(records))
+    if args.command == "dismissed":
+        locations = {}
+        if records and root.is_dir():
+            repo = load_repo(root)
+            result = scan(repo)
+            for warning in result.warnings:
+                print(f"warning: {printable_name(warning)}", file=sys.stderr)
+            codes = fingerprints(repo, result.findings, state.key)
+            for f, code in zip(result.findings, codes, strict=True):
+                locations[code] = f"{printable_name(f.path)}:{f.line}  {f.rule_id}"
+        for code, reason in records.items():
+            place = locations.get(code, "(no current match)")
+            print(f"[{ids[code]}] {place}  {printable_name(reason) or '(no reason)'}")
+        print(f"{len(records)} dismissed (saved, including earlier findings).")
+        return 0
+    if args.command == "restore":
+        matches = [code for code, short in ids.items() if short == args.id]
+        if len(matches) != 1:
+            print("No unique saved ID. Run breaksec dismissed to see the list.")
+            return 2
+        del records[matches[0]]
+        state.save(root)
+        print(f"Restored {args.id}. {len(records)} dismissed.")
+        return 0
+
+    repo = load_repo(root)
+    result = scan(repo)
+    codes = fingerprints(repo, result.findings, state.key)
+    ids = short_ids([*codes, *records])
+    for warning in result.warnings:
+        print(f"warning: {printable_name(warning)}", file=sys.stderr)
+    matches = [code for code in codes if code and ids[code] == args.id and code not in records]
+    if len(matches) != 1:
+        print("No unique current finding with that ID. Run breaksec scan again.")
+        return 2
+    reason = printable_name(args.reason.strip())
+    if len(reason) > 240:
+        print("Use at most 240 characters for the reason.")
+        return 2
+    records[matches[0]] = reason
+    state.save(root)
+    print(f"Dismissed {args.id}. {len(records)} dismissed. Undo with breaksec restore {args.id}.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _arguments().parse_args(argv)
     use_safe_encoding()
-    screen = Screen(args.plain)
-    start = time.monotonic()
     try:
-        repo = load_repo(args.repo)
-        if args.command == "scan":
-            result = _scan(repo, args, screen, start)
-        elif args.command == "prompt":
-            result = _prompt(repo, args)
-        elif args.patch_out:
-            result = _save_patch(repo, args, screen)
-        else:
-            _, result = fix_repo(repo, approve=ask, write=True, screen=screen)
-            screen.footer(result)
-            screen.say("Now run your own tests.")
+        return _run(args)
     except OSError as error:
-        print(f"breaksec: {printable(str(error))}", file=sys.stderr)
+        print(f"breaksec: {printable_name(str(error))}", file=sys.stderr)
         return 2
-    except Exception as error:  # Python would exit with 1, which means "findings left"
+    except Exception as error:
         print(f"breaksec: internal error ({type(error).__name__})", file=sys.stderr)
         return 2
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.command in {"dismiss", "dismissed", "restore", "move-project"}:
+        try:
+            return _manage(args)
+        except (OSError, ValueError, RecursionError):
+            print(
+                "Could not read or save dismissals. Check the project and local data folder.",
+                file=sys.stderr,
+            )
+            return 2
+    screen = Screen(args.plain)
+    start = time.monotonic()
+    repo = load_repo(args.repo)
+    if args.command == "scan":
+        result = _scan(repo, args, screen, start)
+    elif args.command == "prompt":
+        result = _prompt(repo, args)
+    elif args.patch_out:
+        result = _save_patch(repo, args, screen)
+    else:
+        _, result = fix_repo(repo, approve=ask, write=True, screen=screen, respect_dismissals=True)
+        screen.footer(result)
+        screen.say("Now run your own tests.")
     if result.findings:
         return 1
     return 2 if result.warnings else 0

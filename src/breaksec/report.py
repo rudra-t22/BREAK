@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
+from breaksec.dismissals import badge, count
 from breaksec.models import Finding, ScanResult
 from breaksec.priority import attack
 from breaksec.safety import printable, printable_name
@@ -46,8 +47,8 @@ def title(f: Finding) -> str:
 
 def finding_text(f: Finding) -> str:
     return (
-        f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}\n"
-        f"    {title(f)}\n    {attack(f)}\n"
+        f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}{badge(f)}\n"
+        f"    {title(f)}{badge(f)}\n    {attack(f)}\n"
         f"    {printable(f.message)}\n"
         f"    What to do: {printable(f.guidance)}\n"
         f"    {f.cwe} | {f.owasp}\n"
@@ -59,7 +60,8 @@ def as_text(result: ScanResult, details: bool = False) -> str:
     if details:
         return "\n".join([*(finding_text(f) for f in result.findings), footer(result)])
     lines = [
-        f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}  {title(f)}\n    {attack(f)}"
+        f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}  {title(f)}{badge(f)}"
+        f"\n    {attack(f)}"
         for f in result.findings
     ]
     if lines:
@@ -70,6 +72,7 @@ def as_text(result: ScanResult, details: bool = False) -> str:
 def footer(result: ScanResult) -> str:
     """Warnings and the total. Every command prints this, so nothing is skipped silently."""
     lines = [f"warning: {printable_name(w)}" for w in result.warnings]
+    lines.append(f"{count(result)} dismissed.")
     if result.test_files:
         lines.append(about_tests(result))
     if result.warnings:
@@ -89,5 +92,6 @@ def as_json(result: ScanResult) -> str:
         "warnings": result.warnings,
         "test_files": result.test_files,
         "note": DISCLAIMER,
+        "dismissed": count(result),
     }
     return json.dumps(data, indent=2)

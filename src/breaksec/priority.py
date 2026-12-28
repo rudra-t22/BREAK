@@ -10,30 +10,54 @@ from breaksec.models import Finding, Label, ScanResult
 
 # Most urgent first. Each phrase completes "Someone can" or "Someone could".
 URGENCY = {
-    "t14": ("Your database is open too widely", "read or change data meant for other users"),
+    "t14": (
+        "Your database is open to people who should not have access",
+        "read or change data meant for other users",
+    ),
     "t03": ("A secret key is public", "copy the key and use the service under your account"),
-    "t13": ("Secret files and Git", "use keys exposed when a secret file is shared through Git"),
-    "t01": ("Admin access", "open an admin page or run an admin action without permission"),
+    "t13": (
+        "Git can expose your secret files",
+        "use keys exposed when a secret file is shared through Git",
+    ),
+    "t01": (
+        "Strangers can use your admin tools",
+        "open an admin page or run an admin action without permission",
+    ),
     "t08": (
-        "Account permissions",
+        "Users can give themselves extra permissions",
         "give themselves extra privileges by changing their account details",
     ),
     "t02": (
-        "Access to another user's data",
+        "Users can see each other's private data",
         "change /orders/41 to /orders/42 and read another customer's order",
     ),
-    "t06": ("Payment verification", "make an unpaid order look paid"),
+    "t06": ("Unpaid orders can look paid", "make an unpaid order look paid"),
     "t04": (
         "Customers can choose their own price",
         "change the price to one cent before placing an order",
     ),
-    "t11": ("Unsafe page content", "make a script run in another visitor's browser"),
-    "t09": ("Guessable security codes", "guess a code and use it to access someone else's account"),
-    "t12": ("File upload limits", "upload harmful files or fill your storage with huge files"),
-    "t07": ("Repeated rewards", "send two requests at once and claim the same reward twice"),
-    "t05": ("Negative quantities", "order a negative quantity to lower the total or gain credit"),
+    "t11": (
+        "User input can run as code on your site",
+        "make a script run in another visitor's browser",
+    ),
+    "t09": (
+        "People can guess your security codes",
+        "guess a code and use it to access someone else's account",
+    ),
+    "t12": (
+        "Your app can accept unsafe uploads",
+        "upload harmful files or fill your storage with huge files",
+    ),
+    "t07": (
+        "People can claim the same reward twice",
+        "send two requests at once and claim the same reward twice",
+    ),
+    "t05": (
+        "Customers can order a negative quantity",
+        "order a negative quantity to lower the total or gain credit",
+    ),
     "t10": (
-        "AI instructions and replies",
+        "Users can trick your AI into taking unsafe actions",
         "trick the AI into following their instructions instead of yours",
     ),
 }
@@ -86,6 +110,15 @@ def attack(finding: Finding) -> str:
         phrase = default[1]
     verb = "could" if finding.label is Label.MANUAL_CHECK else "can"
     return f"Someone {verb} {phrase}."
+
+
+def heading(finding: Finding) -> str:
+    """Keep uncertain findings conditional, even in the first line."""
+    default = URGENCY.get(threat(finding))
+    title = default[0] if default else "Check this finding"
+    if finding.label is Label.MANUAL_CHECK:
+        return "Please check: " + title.replace(" can ", " could ").replace(" is ", " may be ")
+    return title
 
 
 def most_urgent(findings: list[Finding], number: int = 3) -> list[list[Finding]]:

@@ -20,6 +20,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from breaksec import priority, report
+from breaksec.dismissals import badge, count
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.safety import printable, printable_name
 
@@ -84,14 +85,15 @@ class Screen:
         """The answer to "can I ship this?", and what to do first."""
         sure = any(f.label is not Label.MANUAL_CHECK for f in result.findings)
         colour = "red" if sure else "yellow" if result.findings or result.warnings else "green"
-        self.console.print(_safe(priority.verdict(result), f"bold {colour}"))
+        verdict = priority.verdict(result)
+        if count(result) and not result.findings and not result.warnings:
+            verdict = "All findings are dismissed. Run breaksec dismissed to review them."
+            colour = "yellow"
+        self.console.print(_safe(verdict, f"bold {colour}"))
         self.console.print()
         groups = priority.most_urgent(result.findings)
         for number, group in enumerate(groups, 1):
-            first = group[0]
-            what = priority.URGENCY.get(priority.threat(first), (report.title(first), ""))[0]
-            if first.label is Label.MANUAL_CHECK:
-                what = "Please check: " + report.TITLES.get(priority.threat(first), what)
+            what = priority.heading(group[0])
             self.console.print(_safe(f"{number}. {what}", "bold"))
             # A threat may include several consequences, even at the same location.
             places = {(priority.attack(f), f.path, f.line): f for f in group}
@@ -149,7 +151,8 @@ class Screen:
                 number = sum(f.label is label for f in result.findings)
                 if number:
                     line.append(f"{symbol} {number} {words.lower()}   ", style=f"bold {colour}")
-            self.console.print(line or _safe("Nothing found.", "bold"))
+            self.console.print(line or _safe("No findings left to review.", "bold"))
+        self.console.print(_safe(f"{count(result)} dismissed.", "dim"))
         for warning in result.warnings:
             self.console.print(_safe(f"! {printable_name(warning)}", "yellow"))
         if result.warnings:
@@ -191,13 +194,15 @@ class Screen:
 
     def _places(self, findings: list[Finding], indent: int = 2) -> None:
         for f in findings:
-            place = _safe(f"{printable_name(f.path)}:{f.line}", "cyan")
+            place = _safe(f"{printable_name(f.path)}:{f.line}{badge(f)}", "cyan")
             self.console.print(Padding(place, (0, 0, 0, indent)))
 
     def _next_steps(self, result: ScanResult, show: str) -> None:
         if not result.findings:
             return
         steps = [("breaksec prompt", "a text to paste into your AI tool, so that it fixes these")]
+        if any(badge(f) for f in result.findings):
+            steps.append(("breaksec dismiss ID", "hide a false alarm using its ID in brackets"))
         fixable = sum(f.label is Label.AUTO_FIX for f in result.findings)
         if fixable:
             steps.append(
