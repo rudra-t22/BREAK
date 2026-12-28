@@ -289,7 +289,7 @@ class Flow:
 
     def mentions(self, source: Source) -> Iterator[tuple[Value, int, int]]:
         """Each place that names an upload, or a part of one: (what it is, start, end)."""
-        for atom in list(_ATOM.finditer(source.bare))[:200]:
+        for atom in islice(_ATOM.finditer(source.bare), 200):
             if not atom["name"] and atom[0] not in self.sources:
                 known = limits.library_limits(self.source.code) if atom["library"] else ()
                 if atom["library"] and source.bare.startswith("(", atom.end()):  # Fastify
@@ -344,7 +344,7 @@ class Flow:
         for value, start, end in self.mentions(source):
             if flag := _checked(source, value.part, start, end):
                 found.append((value, flag))
-        for match in list(_CALL.finditer(source.bare))[:20]:
+        for match in islice(_CALL.finditer(source.bare), 20):
             found += [(value, flag) for value, flag, _ in self.call(source, match, position)]
         return found
 
