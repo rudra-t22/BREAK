@@ -75,7 +75,7 @@ class Screen:
                 self._short_group(group)
         else:
             self._first(result)
-        self.footer(result)
+        self.footer(result, counts=show != "first")
         self._next_steps(result, show)
 
     def _first(self, result: ScanResult) -> None:
@@ -93,12 +93,17 @@ class Screen:
             self.console.print(_safe(f"{number}. {'Maybe: ' if maybe else ''}{what}", "bold"))
             if danger:
                 self.console.print(Padding(_safe(danger), (0, 0, 0, 3)))
-            self._places(group[:MAX_FIRST_PLACES], indent=3)
-            self._more(len(group) - MAX_FIRST_PLACES, indent=3)
+            places = list({(f.path, f.line): f for f in group}.values())
+            self._places(places[:MAX_FIRST_PLACES], indent=3)
+            self._more(len(places) - MAX_FIRST_PLACES, indent=3)
             self.console.print()
         rest = len(result.findings) - sum(map(len, groups))
         if rest:
-            self.console.print(_safe(f"And {rest} more after these.", "dim"))
+            self.console.print(_safe(f"And {rest} more after these."))
+        if not any(f.label is not Label.MANUAL_CHECK for f in result.findings):
+            self.console.print(_safe("Before you ship, also try this yourself:", "bold"))
+            for tip in priority.TRY_YOURSELF:
+                self.console.print(Padding(_safe(f"- {tip}"), (0, 0, 0, 2)))
 
     def finding(self, finding: Finding) -> None:
         if self.fancy:
@@ -127,17 +132,18 @@ class Screen:
         else:
             print(printable(text))
 
-    def footer(self, result: ScanResult) -> None:
+    def footer(self, result: ScanResult, counts: bool = True) -> None:
         if not self.fancy:
             print(report.footer(result))
             return
         self.console.print(Rule(style="dim"))
-        counts = Text()
-        for label, (symbol, words, colour) in LOOK.items():
-            number = sum(f.label is label for f in result.findings)
-            if number:
-                counts.append(f"{symbol} {number} {words.lower()}   ", style=f"bold {colour}")
-        self.console.print(counts or _safe("Nothing found.", "bold"))
+        if counts:
+            line = Text()
+            for label, (symbol, words, colour) in LOOK.items():
+                number = sum(f.label is label for f in result.findings)
+                if number:
+                    line.append(f"{symbol} {number} {words.lower()}   ", style=f"bold {colour}")
+            self.console.print(line or _safe("Nothing found.", "bold"))
         for warning in result.warnings:
             self.console.print(_safe(f"! {printable_name(warning)}", "yellow"))
         if result.warnings:
@@ -182,7 +188,7 @@ class Screen:
     def _next_steps(self, result: ScanResult, show: str) -> None:
         if not result.findings:
             return
-        steps = [("breaksec prompt", "a text for your AI tool, so that it fixes these for you")]
+        steps = [("breaksec prompt", "a text to paste into your AI tool, so that it fixes these")]
         fixable = sum(f.label is Label.AUTO_FIX for f in result.findings)
         if fixable:
             steps.append(
@@ -192,6 +198,7 @@ class Screen:
             steps.append(("breaksec scan --all", "the complete list"))
         if show != "details":
             steps.append(("breaksec scan --details", "what each problem means and how to fix it"))
+        self.console.print()
         self.console.print(_safe("What now?", "bold"))
         for command, meaning in steps:
             self.console.print(Text.assemble(("  " + command.ljust(25), "cyan"), meaning))

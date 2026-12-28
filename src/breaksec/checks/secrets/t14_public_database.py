@@ -175,9 +175,11 @@ def _report(db: Database) -> Iterator[Finding]:
                     yield _finding(
                         MAYBE_NOT_RUN,
                         table.created,
-                        "The migrations create this table without row-level security. Only "
-                        f"{table.rls_file} switches it on, and Supabase doesn't run that file "
-                        "by itself. If nobody ran it, anyone can read and change this table.",
+                        # Without the file's name: messages must not hold text from the repo.
+                        "The migrations create this table without row-level security. Only a "
+                        "SQL file outside the migrations switches it on, and Supabase doesn't "
+                        "run that file by itself. If nobody ran it, anyone can read and change "
+                        "this table.",
                         "Move that SQL into a new migration, so that it always runs. "
                         + _FILES_ONLY,
                         Label.MANUAL_CHECK,

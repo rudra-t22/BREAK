@@ -1,4 +1,4 @@
-"""The command line: `breaksec scan <repo>` and `breaksec fix <repo>`.
+"""The command line: `breaksec scan`, `breaksec prompt` and `breaksec fix`.
 
 Exit codes: 0 = everything was checked and nothing found, 1 = findings left,
 2 = BREAK failed, or found nothing but could not check everything (see the warnings).
@@ -16,6 +16,8 @@ from pathlib import Path
 from breaksec.diff import unified_diff
 from breaksec.engine import propose, scan, verify
 from breaksec.models import Finding, Repo, ScanResult
+from breaksec.priority import most_urgent
+from breaksec.prompt import as_prompt
 from breaksec.report import as_json
 from breaksec.safety import UnsafePathError, load_repo, printable, printable_name, write_file
 from breaksec.ui import Screen, use_safe_encoding
@@ -78,7 +80,7 @@ def _next_finding(result: ScanResult, done: Counter[tuple[str, str]]) -> Finding
     return None
 
 
-def main(argv: list[str] | None = None) -> int:
+def _arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="breaksec", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     scan_cmd = commands.add_parser("scan", help="report problems; changes nothing")
@@ -86,47 +88,78 @@ def main(argv: list[str] | None = None) -> int:
     scan_cmd.add_argument(
         "--details", action="store_true", help="also explain each problem and how to fix it"
     )
-    scan_cmd.add_argument(
-        "--all", action="store_true", help="list every problem, not only the most urgent ones"
+    prompt_cmd = commands.add_parser(
+        "prompt", help="write a text for your AI coding tool, so that it can fix the problems"
     )
+    for command, what in ((scan_cmd, "list"), (prompt_cmd, "include")):
+        command.add_argument(
+            "--all", action="store_true", help=f"{what} every problem, not only the most urgent"
+        )
     fix_cmd = commands.add_parser("fix", help="show each fix and ask before writing it")
     fix_cmd.add_argument("--patch-out", type=Path, help="save all fixes here; change nothing else")
-    for command in (scan_cmd, fix_cmd):
+    for command in (scan_cmd, prompt_cmd, fix_cmd):
         command.add_argument(
             "repo", type=Path, nargs="?", default=".", help="the folder; without it, this folder"
         )
         command.add_argument("--plain", action="store_true", help="simple text without colours")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) -> ScanResult:
+    if args.format == "json":
+        result = scan(repo)
+        print(as_json(result))
+        return result
+    with screen.busy("Scanning...") as tell:
+        result = scan(repo, tell)
+    show = "details" if args.details else "all" if args.all else "first"
+    screen.result(result, repo.root.name, len(repo.files), time.monotonic() - start, show)
+    return result
+
+
+def _prompt(repo: Repo, args: argparse.Namespace) -> ScanResult:
+    """Only the prompt goes to the normal output, so that it can be copied or piped."""
+    result = scan(repo)
+    chosen = result.findings
+    if not args.all:
+        chosen = [finding for group in most_urgent(chosen) for finding in group]
+    print(as_prompt(chosen))
+    for warning in result.warnings:
+        print(f"warning: {printable_name(warning)}", file=sys.stderr)
+    if left := len(result.findings) - len(chosen):
+        print(f"({left} less urgent problems are left out. Add --all for them.)", file=sys.stderr)
+    return result
+
+
+def _save_patch(repo: Repo, args: argparse.Namespace, screen: Screen) -> ScanResult:
+    fixed, _ = fix_repo(repo, approve=lambda _: True, write=False, screen=screen)
+    changed = [p for p in fixed.files if fixed.files[p] != repo.files.get(p)]
+    patch = "".join(unified_diff(repo, p, fixed.files[p]) for p in changed)
+    with open(args.patch_out, "xb") as fh:  # "x" refuses to overwrite a file
+        fh.write(patch.encode())
+    screen.say(f"Wrote fixes for {len(changed)} file(s) to {args.patch_out}.")
+    screen.say("The patch may show secrets that are near a fix, so check before sharing it.")
+    with screen.busy("Scanning...") as tell:
+        result = scan(repo, tell)
+    screen.footer(result)
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _arguments().parse_args(argv)
     use_safe_encoding()
     screen = Screen(args.plain)
     start = time.monotonic()
     try:
-        original = load_repo(args.repo)
+        repo = load_repo(args.repo)
         if args.command == "scan":
-            if args.format == "json":
-                result = scan(original)
-                print(as_json(result))
-            else:
-                with screen.busy("Scanning...") as tell:
-                    result = scan(original, tell)
-                seconds = time.monotonic() - start
-                show = "details" if args.details else "all" if args.all else "first"
-                screen.result(result, original.root.name, len(original.files), seconds, show)
+            result = _scan(repo, args, screen, start)
+        elif args.command == "prompt":
+            result = _prompt(repo, args)
         elif args.patch_out:
-            fixed, _ = fix_repo(original, approve=lambda _: True, write=False, screen=screen)
-            changed = [p for p in fixed.files if fixed.files[p] != original.files.get(p)]
-            patch = "".join(unified_diff(original, p, fixed.files[p]) for p in changed)
-            with open(args.patch_out, "xb") as fh:  # "x" refuses to overwrite a file
-                fh.write(patch.encode())
-            screen.say(f"Wrote fixes for {len(changed)} file(s) to {args.patch_out}.")
-            screen.say(
-                "The patch may show secrets that are near a fix, so check before sharing it."
-            )
-            with screen.busy("Scanning...") as tell:
-                result = scan(original, tell)
-            screen.footer(result)
+            result = _save_patch(repo, args, screen)
         else:
-            _, result = fix_repo(original, approve=ask, write=True, screen=screen)
+            _, result = fix_repo(repo, approve=ask, write=True, screen=screen)
             screen.footer(result)
             screen.say("Now run your own tests.")
     except OSError as error:

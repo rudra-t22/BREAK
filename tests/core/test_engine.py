@@ -75,6 +75,16 @@ def test_fix_writes_only_what_was_approved(fixer, app, monkeypatch, capsys):
     assert "-bad();\n+good();" in capsys.readouterr().out
 
 
+def test_prompt_prints_only_the_prompt(fixer, app, capsys):
+    for name in "abc":
+        (app / f"{name}.js").write_text("bad();\n")
+    assert cli.main(["prompt", str(app)]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("A security scanner (BREAK) found 3 possible problem(s)")
+    assert "a.js" in out and "bad()" not in out  # never the code itself
+    assert (app / "a.js").read_text() == "bad();\n"
+
+
 def test_no_answer_means_no(fixer, app, monkeypatch):
     def closed(_):
         raise EOFError

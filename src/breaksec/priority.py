@@ -68,6 +68,12 @@ URGENCY = {
     ),
 }
 _ORDER = list(URGENCY)
+# Shown if BREAK found nothing certain. A person can try these in a few minutes.
+TRY_YOURSELF = (
+    "Log in as a second user. Can you open the first user's pages by copying the address?",
+    "Log out and open your admin page.",
+    'Go to the "thank you" page of your shop without paying. Is there an order now?',
+)
 
 
 def threat(finding: Finding) -> str:

@@ -164,7 +164,8 @@ def test_the_first_screen_answers_what_to_do_first():
 def test_the_verdict_is_never_a_plain_yes(result, says):
     s = screen()
     s.result(result, "app", 5, 0.1)
-    assert says in COLOUR.sub("", shown(s))
+    out = COLOUR.sub("", shown(s))
+    assert says in out and "Log in as a second user" in out
 
 
 def test_every_threat_has_an_urgency():
