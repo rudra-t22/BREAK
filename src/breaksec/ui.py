@@ -68,10 +68,12 @@ class Screen:
             return
         self._header(f"scanned {printable_name(name)} · {files} files · {seconds:.1f}s")
         if show == "details":
-            for group in _groups(result.findings, lambda f: (f.rule_id, f.message)):
+            for group in _groups(result.findings, lambda f: (f.rule_id, f.message, f.label)):
                 self._group(group)
         elif show == "all":
-            for group in _groups(result.findings, lambda f: (report.title(f), f.label)):
+            for group in _groups(
+                result.findings, lambda f: (report.title(f), f.label, priority.attack(f))
+            ):
                 self._short_group(group)
         else:
             self._first(result)
@@ -86,15 +88,19 @@ class Screen:
         self.console.print()
         groups = priority.most_urgent(result.findings)
         for number, group in enumerate(groups, 1):
-            what, danger = priority.URGENCY.get(
-                priority.threat(group[0]), (report.title(group[0]), "")
-            )
-            maybe = group[0].label is Label.MANUAL_CHECK
-            self.console.print(_safe(f"{number}. {'Maybe: ' if maybe else ''}{what}", "bold"))
-            if danger:
-                self.console.print(Padding(_safe(danger), (0, 0, 0, 3)))
-            places = list({(f.path, f.line): f for f in group}.values())
-            self._places(places[:MAX_FIRST_PLACES], indent=3)
+            first = group[0]
+            what = priority.URGENCY.get(priority.threat(first), (report.title(first), ""))[0]
+            if first.label is Label.MANUAL_CHECK:
+                what = "Please check: " + report.TITLES.get(priority.threat(first), what)
+            self.console.print(_safe(f"{number}. {what}", "bold"))
+            # A threat may include several consequences, even at the same location.
+            places = {(priority.attack(f), f.path, f.line): f for f in group}
+            previous = None
+            for (danger, _, _), finding in list(places.items())[:MAX_FIRST_PLACES]:
+                if danger != previous:
+                    self.console.print(Padding(_safe(danger), (0, 0, 0, 3)))
+                    previous = danger
+                self._places([finding], indent=3)
             self._more(len(places) - MAX_FIRST_PLACES, indent=3)
             self.console.print()
         rest = len(result.findings) - sum(map(len, groups))
@@ -181,6 +187,7 @@ class Screen:
         symbol, words, colour = LOOK[finding.label]
         label = (f"{symbol} {words}".ljust(16), f"bold {colour}")
         self.console.print(Text.assemble(label, (report.title(finding), "bold")))
+        self.console.print(Padding(_safe(priority.attack(finding)), (0, 0, 0, 2)))
 
     def _places(self, findings: list[Finding], indent: int = 2) -> None:
         for f in findings:
@@ -207,10 +214,10 @@ class Screen:
 
 
 def _groups(
-    findings: Iterable[Finding], same: Callable[[Finding], tuple[str, str]]
+    findings: Iterable[Finding], same: Callable[[Finding], tuple[str, ...]]
 ) -> list[list[Finding]]:
     """Put findings of the same kind together, the certain ones first."""
-    groups: dict[tuple[str, str], list[Finding]] = {}
+    groups: dict[tuple[str, ...], list[Finding]] = {}
     for f in findings:
         groups.setdefault(same(f), []).append(f)
     order = list(LOOK)
