@@ -22,7 +22,8 @@ def _webhook(path: str, text: str, function: t.Function) -> Finding | None:
     is_webhook = any("webhook" in u.lower() for u in urls) or (
         "webhook" in function.name.lower() and (urls or args[:1] == ["request"])
     )
-    if not is_webhook or "stripe" not in (text + " ".join(urls)).lower() or _SIGNED.search(text):
+    code = re.sub(r"#[^\n]*", "", text)  # a comment that mentions the check is no check
+    if not is_webhook or "stripe" not in (text + " ".join(urls)).lower() or _SIGNED.search(code):
         return None
     # A helper from another file may check the signature.
     if any(

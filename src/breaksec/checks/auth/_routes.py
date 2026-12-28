@@ -73,7 +73,7 @@ _ADMIN_GUARD = re.compile(
 _LOGIN_GUARD = re.compile(r"(?i)auth|log_?in|logged|signed|session|jwt|token|protect|user")
 
 # These only tell the visitor whether they are an admin, or let them become one.
-_ABOUT_ME = re.compile(r"/(?:check|me|session|status|verify|whoami)/?$")
+_ABOUT_ME = re.compile(r"(?i)admin/(?:check|me|session|status|verify|whoami)/?$")
 
 MAX_ROUTES = 3_000  # these two only matter in hostile files
 MAX_CALLS = 200  # middleware of one router, or helpers called by one handler
@@ -262,7 +262,7 @@ class Routes:
         places = definitions(self.repo, path, name[1])
         levels = [self.access.level(file, p.start, p.end, 1) for file, p in places]
         level = max(levels, default=Level.NONE)
-        if level or _NO_GUARD.search(name[1]):
+        if level or places or _NO_GUARD.search(name[1]):
             return level
         if _ADMIN_GUARD.search(name[1]):
             return Level.ADMIN

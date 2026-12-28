@@ -48,12 +48,24 @@ def _visitors(request: Request) -> set[str]:
     return names
 
 
+_PROPERTY = re.compile(r"(?:^|[{,])\s{0,99}\w{1,60}\s?:\s[^?:]{0,200}$")
+
+
 def _names_visitor(source: Source, start: int, end: int, visitors: set[str]) -> bool:
     if _VISITOR.search(source.code, start, end):
         return True
     return any(
         m[0].split(".")[0].strip("?!") in visitors for m in _PATH.finditer(source.bare, start, end)
     )
+
+
+def _is_used(source: Source, start: int) -> bool:
+    """Does the code do something with the answer? `await logView(id, user.id);` checks nothing."""
+    name = _PATH.match(source.bare, start)
+    if name and _CHECKS_OWNER.search(name[0]):
+        return True  # assertOwner(id, user.id) throws by itself
+    before = source.bare[max(0, start - 100) : start].rstrip().removesuffix("await").rstrip()
+    return before[-1:] not in ("", ";", "{", "}", ")")
 
 
 def _compares_visitor(source: Source, piece: Piece, visitors: set[str]) -> bool:
@@ -64,7 +76,9 @@ def _compares_visitor(source: Source, piece: Piece, visitors: set[str]) -> bool:
         last = source.statement_end(match.end(), 120)
         for path in _PATH.finditer(source.bare, first, last):
             is_visitor = _VISITOR.match(path[0]) or path[0].split(".")[0].strip("?!") in visitors
-            if is_visitor and _ABOUT_WHO.match(source.bare, path.start()):
+            # { isMine: order.userId === user.id } only tells, it refuses nobody
+            tells = _PROPERTY.search(source.bare, first, match.start())
+            if is_visitor and not tells and _ABOUT_WHO.match(source.bare, path.start()):
                 return True
     return False
 
@@ -96,7 +110,8 @@ def risky_calls(
     for call in helper_calls(repo, path, piece.start, piece.end):
         query = _risky_helper(repo, call, request, is_risky, is_tied)
         asked = any(request.has(start) for start, _ in call.arguments.values())
-        if asked and any(_names_visitor(source, *a, visitors) for a in call.arguments.values()):
+        told = any(_names_visitor(source, *a, visitors) for a in call.arguments.values())
+        if asked and told and _is_used(source, call.start):
             return []  # storage.getNote(id, userId)
         if query:
             risky.append(query._replace(start=call.start))

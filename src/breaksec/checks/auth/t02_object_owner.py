@@ -14,6 +14,7 @@ import re
 from collections.abc import Iterator
 
 from breaksec.checks.auth._app_kind import Kind, app_of, is_admin_file, runs_in_browser
+from breaksec.checks.auth._browser_pages import _shown
 from breaksec.checks.auth._policies import Who, rules_for
 from breaksec.checks.auth._routes import Routes
 from breaksec.checks.auth._t01_access import Access, Level
@@ -77,7 +78,7 @@ _ROUTE_MESSAGE = (
     "object it is. If ids can be guessed or leak, one user could reach another's data."
 )
 _BROWSER_MESSAGE = (
-    'This browser code {} a row of "{}" by an id from the address. Only the database can refuse '
+    "This browser code {} a row of {} by an id from the address. Only the database can refuse "
     "other people's ids, and {}."
 )
 _URL_HOOK = re.compile(r"(?:\w{1,40}\.)?useParams\b")  # React Router's, or Route.useParams()
@@ -206,7 +207,7 @@ def _check_browser(repo: Repo, app: tuple[str, Kind], paths: list[str]) -> Itera
                 why = "this repo's SQL files let everyone in"
                 if unknown:
                     why = "BREAK found no SQL file with the rules for this table"
-                message = _BROWSER_MESSAGE.format(verb, query.table, why)
+                message = _BROWSER_MESSAGE.format(verb, _shown(query.table), why)
                 yield _finding(path, source.line(query.start), message)
 
 

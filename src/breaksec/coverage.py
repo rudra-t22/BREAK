@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import PurePosixPath
 
+from breaksec.checks.python._tree import parse
 from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES
 
@@ -29,11 +30,19 @@ _FIREBASE = (
     "file in this folder. Look at them in the Firebase console"
 )
 _SERVER = "{}: BREAK finds only some mistakes in its routes, because it was made for Next.js"
-_DATABASE = "{}: BREAK doesn't check who may read and change this database"
+_DATABASE = (
+    "{}: BREAK can't read code that uses it, so it doesn't check who may read and change your data"
+)
 PACKAGES = {
     "firebase": _FIREBASE,
     "firebase-admin": _FIREBASE,
     "koa": _SERVER.format("Koa"),
+    "@trpc/server": _SERVER.format("tRPC"),
+    "@apollo/server": _SERVER.format("Apollo (GraphQL)"),
+    "@hapi/hapi": _SERVER.format("hapi"),
+    "elysia": _SERVER.format("Elysia"),
+    "sequelize": _DATABASE.format("Sequelize"),
+    "typeorm": _DATABASE.format("TypeORM"),
     "@nestjs/core": _SERVER.format("NestJS"),
     "@remix-run/react": _SERVER.format("Remix"),
     "mongoose": _DATABASE.format("MongoDB"),
@@ -63,6 +72,9 @@ def not_covered(repo: Repo) -> list[str]:
                 f"NOT CHECKED: {count} {language} file(s). BREAK can't read {language}, so it "
                 "knows nothing about that part of your app"
             )
+    for path, text in repo.files.items():
+        if path.lower().endswith(".py") and parse(text) is None:
+            warnings.append(f"not fully analysed (this Python can't read it): {path}")
     reasons = {PACKAGES[name] for name in _packages(repo) if name in PACKAGES}
     if any(path.endswith((".rules", "database.rules.json")) for path in repo.files):
         reasons.discard(_FIREBASE)  # threat 14 judges that file

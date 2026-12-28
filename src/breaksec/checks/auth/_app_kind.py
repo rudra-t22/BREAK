@@ -83,7 +83,11 @@ def app_of(repo: Repo, path: str) -> tuple[str, Kind]:
         folders = path[len(folder) :].split("/")[:-1]
         if packages & {"@tanstack/react-start", "@tanstack/start"}:
             return folder, Kind.START
-        if any(name.startswith(_SERVER_FRAMEWORKS) for name in packages):
+        if any(
+            n == f or (f[-1] == "/" and n.startswith(f))
+            for n in packages
+            for f in _SERVER_FRAMEWORKS
+        ):
             return folder, Kind.OTHER
         if folders[:1] and folders[0] in _SERVER_FOLDERS or "server" in folders:
             return folder, Kind.OTHER  # for example an edge function next to a Vite app

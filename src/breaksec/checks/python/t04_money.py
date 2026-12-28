@@ -111,7 +111,12 @@ def _compared(function: t.Function, client: _Client) -> set[str]:
             for op in node.ops
         )
         if ordered or (isinstance(node, ast.Call) and t.dotted(node.func) in ("max", "abs")):
-            checked |= client.read(node)
+            fields = client.read(node)
+            # `amount > 0` still lets the visitor pay 1 cent. Only our own price settles that.
+            settles = isinstance(node, ast.Compare) and any(
+                isinstance(op, ast.NotEq | ast.NotIn) for op in node.ops
+            )
+            checked |= fields if settles else {f for f in fields if _QUANTITY.match(f)}
     return checked
 
 

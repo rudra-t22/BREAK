@@ -35,8 +35,8 @@ MAX_PATH_CHARS = 4_096
 SKIP_DIRS = {".git", "node_modules", ".next", ".venv"}
 # app/test/page.tsx is a real page, so a folder called "test" counts only outside app/ and pages/.
 _TEST_CODE = re.compile(
-    r"\.(?:test|spec|stories|cy)\.\w+$|(?:^|/)(?:__tests__|__mocks__|e2e|playwright|cypress)/"
-    r"|^(?!(?:.*/)?(?:app|pages|routes)/)(?:.*/)?(?:tests?|fixtures|seeds?)/"
+    r"\.(?:test|spec|stories|cy)\.\w+$|(?:^|/)(?:__tests__|__mocks__)/"
+    r"|^(?!(?:.*/)?(?:app|pages|routes|api|functions|modules|features)/)(?:.*/)?(?:tests?|fixtures|seeds?|e2e|playwright|cypress)/"
 )
 # Usually generated, but app/build/page.tsx is a real Next.js page. So these are
 # skipped only if Git tracks other files but nothing in them.
@@ -128,10 +128,11 @@ def _is_skipped_code(path: str) -> bool:
     return parts.suffix.lower() in CODE_SUFFIXES and not SKIP_DIRS.isdisjoint(parts.parts)
 
 
+_SERVER_FOLDER = re.compile(r"(?:^|/)(?:api|server|backend|functions)/")
 _SCRIPT = re.compile(r"(?i)<script\b[^>]{0,500}>")
 _SCRIPT_END = re.compile(r"(?i)</script\s*+>")
 _FRONT_MATTER = re.compile(
-    r"\s{0,99}---\n(.*?)\n---", re.DOTALL
+    r"\ufeff?\s{0,99}---[ \t]{0,99}\r?\n(.*?)\n---", re.DOTALL
 )  # Astro's code that runs on the server
 
 
@@ -184,6 +185,8 @@ def load_repo(path: Path) -> Repo:
     for rel, entry in _walk(root, tracked, warnings):
         if language := LANGUAGES.get(Path(entry.name).suffix.lower()):
             languages[language] += 1
+            if _SERVER_FOLDER.search(rel):  # api/pay.php can be the whole backend
+                language_apps.add(language)
         if language := MANIFESTS.get(entry.name.lower()):
             language_apps.add(language)
         if not _wanted(entry.name):

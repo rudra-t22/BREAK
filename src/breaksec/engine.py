@@ -19,6 +19,7 @@ from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 PAID = "breaksec.t06.paid-without-proof"
 OWNER = "breaksec.t02.object-by-request-id"
 KEY_IN_CODE = "breaksec.t03.secret-key-in-code"
+KEYS = {KEY_IN_CODE, "breaksec.t03.python-secret-key-in-code", "breaksec.t13.env-file-tracked"}
 MAX_FINDINGS = 1_000  # more than anyone reads; a hostile file can hold many thousands
 
 
@@ -64,7 +65,7 @@ def _without_tests(findings: list[Finding]) -> list[Finding]:
     for finding in findings:
         if not is_test_code(finding.path):
             kept.append(finding)
-        elif finding.rule_id == KEY_IN_CODE:
+        elif finding.rule_id in KEYS:
             kept.append(replace(finding, label=Label.MANUAL_CHECK))
     return kept
 

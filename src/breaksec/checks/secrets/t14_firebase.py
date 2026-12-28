@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 
 from breaksec.checks.secrets import _t14_firebase_rules as rules
 from breaksec.models import Finding, Label, Repo
-from breaksec.safety import CODE_SUFFIXES
+from breaksec.safety import CODE_SUFFIXES, is_test_code
 
 PUBLIC = "breaksec.t14.firebase-open-to-everyone"
 TEST_MODE = "breaksec.t14.firebase-test-mode"
@@ -106,6 +106,13 @@ def _what(read: bool, write: bool) -> str:
     return "read and change" if read and write else "read" if read else "change"
 
 
+# request.auth.uid == request.resource.data.userId, with nothing about the document as it is now
+_OWN_NEW_DATA = re.compile(
+    r"request\.auth\.uid==request\.resource\.data\.\w+|request\.resource\.data\.\w+==request\.auth\.uid"
+)
+_OLD_DATA = re.compile(r"(?<!request\.)\bresource\.data|get\(|exists\(|auth\.token\.(?!email)")
+
+
 def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict):
     """What is wrong with who gets through: (rule id, message, label), or None."""
     read = bool(allow.operations & {"read", "get", "list"})
@@ -116,6 +123,16 @@ def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict):
     level = verdict.level
     if level >= rules.SIGNED_IN and not write and not everything and name in _PUBLIC_NAMES:
         return None  # meant to be seen
+    changes = allow.operations & {"update", "write"}
+    if level == rules.RULE and changes and not verdict.owner:
+        if _OWN_NEW_DATA.search(verdict.words) and not _OLD_DATA.search(verdict.words):
+            return (
+                SIGNED_IN,
+                "This looks at the owner in the data that the visitor sends, not at the owner of "
+                "the document as it is now. So every signed-in user can take over a document of "
+                "somebody else, by sending their own id. For update, compare with resource.data.",
+                Label.DETECT_ONLY,
+            )
     if level == rules.EVERYONE:
         if allow.operations == {"create"} and name in _FORMS:
             return (
@@ -224,12 +241,16 @@ _DATABASE_IMPORT = re.compile(
 _START = re.compile(r"\binitializeApp\s{0,5}\(")
 
 
-def _missing_rules(repo: Repo) -> Iterator[Finding]:
+def _missing_rules(repo: Repo, seen: set[str]) -> Iterator[Finding]:
     uses = {}
     for path, text in repo.files.items():
         if PurePosixPath(path).suffix.lower() in CODE_SUFFIXES | {".html"}:
-            if "firebase" in text and (match := _DATABASE_IMPORT.search(text)):
-                uses[path] = match
+            for match in _DATABASE_IMPORT.finditer(text) if "firebase" in text else ():
+                product = re.search(
+                    r"(firestore|database|storage)\W*(?:lite|compat)?\W*(?:js)?\W*$", match[0]
+                )
+                if product and product[1] not in seen:
+                    uses.setdefault(path, match)
     if not uses:
         return
     # Report the file that starts Firebase; if there is none, one that uses the database.
@@ -256,13 +277,15 @@ def _missing_rules(repo: Repo) -> Iterator[Finding]:
 
 def check(repo: Repo) -> list[Finding]:
     findings: list[Finding] = []
-    found_rules = False
+    seen: set[str] = set()
     has_roles = None
     for path, text in sorted(repo.files.items()):
         kind = _kind(path, text)
         if not kind:
             continue
-        found_rules = True
+        if is_test_code(path):
+            continue
+        seen.add(kind)
         if has_roles is None:
             has_roles = _has_roles(repo)
         try:
@@ -280,4 +303,4 @@ def check(repo: Repo) -> list[Finding]:
                     Label.MANUAL_CHECK,
                 )
             )
-    return findings if found_rules else list(_missing_rules(repo))
+    return findings + list(_missing_rules(repo, seen))

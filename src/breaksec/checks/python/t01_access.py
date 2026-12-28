@@ -14,9 +14,9 @@ from breaksec.models import Finding, Label, Repo
 
 # Names that show that the code looks at who is asking.
 _AUTH = re.compile(
-    r"(?i)auth|log(?:ged)?_?in|current_?user|is_?admin|is_?staff|superuser|perm|role|token"
+    r"(?i)auth(?!or(?!iz))|log(?:ged)?_?in|current_?user|is_?admin|is_?staff|superuser|perm|require_?role|token"
     r"|api_?key|password|passwd|verify|require|protect|guard|credential|admin_?user|admin_?only"
-    r"|check_?admin|staff|(?-i:Admin|^current)|^(?-i:session)$|^abort$|^cookies$|^headers$|^HTTP_40[13]"
+    r"|check_?admin|staff|(?-i:Admin|^current)|^(?-i:session)$|^cookies$|^HTTP_40[13]"
 )
 _WHO = re.compile(r"(?i)user|owner|author|session|member|account_id|customer|tenant|perm|^g$")
 # Decorators that change how a page is served, but don't check who is asking.
@@ -73,7 +73,10 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
                     if _AUTH.search(t.dotted(node.args[0])):
                         guarded.add(name.split(".")[0])
         if "router" in guarded:
+            guarded.remove("router")
             guarded.add(f"{stem}:router")
+        if "router" in prefixes:
+            prefixes[f"{stem}:router"] = prefixes.pop("router")
     return guarded, prefixes
 
 
@@ -87,6 +90,8 @@ def _checks_caller(function: t.Function, route_calls: list[ast.Call]) -> bool:
     used = set()
     for node in [function.args, *function.body]:
         used |= t.names(node)
+    if any(a.arg == "session" for a in function.args.args):
+        used.discard("session")  # FastAPI: the database session, not the visitor's
     return any(_AUTH.search(name) for name in used)
 
 
@@ -228,7 +233,12 @@ def check(repo: Repo) -> list[Finding]:
                     if found := _object_owner(path, function, params):
                         findings.append(found)
                 continue
-            urls = [prefixes.get(r.owner, prefixes.get(f"{stem}.py", "")) + r.url for r in routes]
+            urls = [
+                prefixes.get(f"{stem}.py", "")
+                + prefixes.get(f"{stem}:router" if r.owner == "router" else r.owner, "")
+                + r.url
+                for r in routes
+            ]
             owners = {r.owner for r in routes} | {f"{stem}.py"}
             if "router" in owners:
                 owners = owners - {"router"} | {f"{stem}:router"}

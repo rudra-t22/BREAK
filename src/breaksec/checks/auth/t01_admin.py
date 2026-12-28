@@ -61,7 +61,9 @@ _NO_CHECK_IN_ROUTE = (
     "middleware or its router. Hiding the page or the button in the browser doesn't stop anyone."
 )
 # A route that only sends the page itself: res.sendFile("admin.html")
-_ONLY_SENDS_PAGE = re.compile(r"\.(?:sendFile|redirect)\((?![\s\S]*\bawait\b)")
+_ONLY_SENDS_PAGE = re.compile(
+    r"(?:async\s?)?\(?[\w\s,:.]{0,100}\)?\s?=>\s?\{?\s*(?:return\s)?\w{1,20}\.(?:sendFile|redirect)\([^;{}]*\)?;?\s*\}?\s*"
+)
 _GUIDANCE = (
     "On the server, get the signed-in user from a verified session, look up their role in your "
     "database (or Supabase's app_metadata), and stop with redirect, notFound() or status 403 if "
@@ -145,7 +147,7 @@ def _check_route(routes: Routes, route: Route) -> Finding | None:
     """A route of Express, Hono or Fastify."""
     files = routes.repo.files
     for path, handler in route.handlers:
-        if _ONLY_SENDS_PAGE.search(parse(files[path]).bare[handler.start : handler.end]):
+        if _ONLY_SENDS_PAGE.fullmatch(parse(files[path]).bare[handler.start : handler.end]):
             return None
     inside = [routes.access.level(path, p.start, p.end) for path, p in route.handlers]
     level = max(inside + [routes.guard_level(route)])

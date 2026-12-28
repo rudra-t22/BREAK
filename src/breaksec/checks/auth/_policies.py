@@ -169,7 +169,7 @@ class Rules:
             return Who.UNKNOWN
         # Without `security definer` it has only the rights of the person who calls it.
         harmless = function in self.closed or "security definer" not in text
-        return Who.RULE if harmless or _ASKS_WHO.search(text) else Who.OPEN
+        return Who.RULE if harmless or _ASKS_WHO.search(text.replace(function, " ")) else Who.OPEN
 
     def protects_role(self, table: str) -> bool:
         """Does a trigger, a column grant or a `with check` stop people changing their role?"""
