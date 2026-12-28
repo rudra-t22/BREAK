@@ -123,6 +123,26 @@ def test_a_semgrep_failure_is_an_error_not_a_clean_result(fixer, app, tmp_path, 
     assert "INCOMPLETE" in out
 
 
+def test_one_slow_part_does_not_lose_the_others(fixer, app, monkeypatch, capsys):
+    monkeypatch.setattr(semgrep_runner, "SMALL_REPO_BYTES", 0)
+    monkeypatch.setattr(semgrep_runner, "PART_BYTES", 0)  # every file is its own part
+    for name in "abc":
+        (app / f"{name}.js").write_text("bad();\n")
+    run = semgrep_runner._run
+
+    def slow_for_b(work, part, deadline):
+        if part.paths == ["b.js"]:
+            raise semgrep_runner.SemgrepError("stopped after 300 seconds")
+        return run(work, part, deadline)
+
+    monkeypatch.setattr(semgrep_runner, "_run", slow_for_b)
+    assert cli.main(["scan", str(app)]) == 1
+    out = capsys.readouterr().out
+    assert "a.js:1" in out and "c.js:1" in out
+    assert "NOT CHECKED: the code rules did not finish for 1 file(s), such as b.js" in out
+    assert "INCOMPLETE" in out
+
+
 def test_a_block_by_windows_is_explained(fixer, app, monkeypatch, capsys):
     (app / "a.js").write_text("bad();\n")
     monkeypatch.setattr(semgrep_runner, "run_program", lambda *_: (0xC0E90002, b"", b""))

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pkgutil
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from importlib import import_module
 from types import ModuleType
@@ -30,12 +30,13 @@ def _modules(package: ModuleType) -> Iterator[ModuleType]:
             yield import_module(info.name)
 
 
-def scan(repo: Repo) -> ScanResult:
+def scan(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanResult:
     """Run the Semgrep rules and the repo checks."""
     try:
-        code = run_semgrep(repo)
+        code = run_semgrep(repo, tell)
     except SemgrepError as error:  # still run the checks that don't need Semgrep
         code = ScanResult([], [f"NOT CHECKED: the code rules did not finish: {error}"])
+    tell("Looking at how the files work together...")
     return _add_checks(repo, code)
 
 

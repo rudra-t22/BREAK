@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from cases import describe, load_cases, scan_cases, threats_of
 
+from breaksec import semgrep_runner
 from breaksec.cli import fix_repo
 from breaksec.engine import propose
 from breaksec.models import Repo
@@ -33,6 +34,17 @@ def test_finds_exactly_the_expected_lines(case, found):
 def test_quiet_on_safe_code(case, found):
     lines = [describe(f) for f in found[case.folder, "safe"]]
     assert [line for line in lines if line.split()[1] in threats_of(case)] == []
+
+
+def test_a_large_repo_gives_the_same_findings(monkeypatch):
+    """Large repos are scanned in parts, and the slow rules see only some of the files."""
+    results = []
+    for limit in (10**9, 0):  # everything at once, then in parts
+        monkeypatch.setattr(semgrep_runner, "SMALL_REPO_BYTES", limit)
+        monkeypatch.setattr(semgrep_runner, "PART_BYTES", 200_000)
+        found = scan_cases(CASES)
+        results.append({key: sorted(map(describe, value)) for key, value in found.items()})
+    assert results[0] == results[1]
 
 
 def test_every_finding_is_complete(found):

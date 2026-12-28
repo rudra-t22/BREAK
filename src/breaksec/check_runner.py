@@ -15,7 +15,8 @@ from multiprocessing.connection import Connection
 
 from breaksec.models import Finding, Repo
 
-CHECKS_TIMEOUT_SECONDS = 120  # for all checks together
+CHECKS_TIMEOUT_SECONDS = 120  # for all checks together...
+SECONDS_PER_MEGABYTE = 10  # ...and more for a large repo
 
 # "spawn" starts a fresh Python on every system.
 _PROCESSES = multiprocessing.get_context("spawn")
@@ -34,7 +35,9 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
     os.environ["PYTHONSAFEPATH"] = "1"
     worker.start()
     sender.close()  # the worker has its own copy; now we notice when it dies
-    deadline = time.monotonic() + CHECKS_TIMEOUT_SECONDS
+    megabytes = sum(map(len, repo.files.values())) // 1_000_000
+    limit = CHECKS_TIMEOUT_SECONDS + megabytes * SECONDS_PER_MEGABYTE
+    deadline = time.monotonic() + limit
     problem = ""
     try:
         for name in names:
@@ -47,7 +50,7 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
                         if error:
                             warnings.append(f"NOT CHECKED: {short} crashed ({error})")
                         continue
-                    problem = f"stopped after {CHECKS_TIMEOUT_SECONDS} seconds"
+                    problem = f"stopped after {limit} seconds"
                 except (EOFError, OSError):
                     problem = "the checks ended too early"
             warnings.append(f"NOT CHECKED: {short}: {problem}")

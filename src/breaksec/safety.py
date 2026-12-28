@@ -20,10 +20,14 @@ from pathlib import Path, PurePosixPath
 
 from breaksec.models import Repo
 
-MAX_FILE_BYTES = 200_000  # a larger minified file can keep Semgrep busy for minutes
+MAX_FILE_BYTES = 1_000_000
+# Above this size, a file with very long lines is a library or a build result that a program
+# wrote. It can keep Semgrep busy for minutes, and nobody would fix it by hand.
+MAX_COMPRESSED_BYTES = 200_000
+COMPRESSED_LINE = 200  # characters per line, on average
 MAX_INDEX_BYTES = 50_000_000
-MAX_TOTAL_BYTES = 20_000_000
-MAX_FILES = 20_000
+MAX_TOTAL_BYTES = 100_000_000
+MAX_FILES = 50_000
 MAX_PATH_CHARS = 4_096
 SKIP_DIRS = {".git", "node_modules", ".next", ".venv"}
 # Usually generated, but app/build/page.tsx is a real Next.js page. So these are
@@ -114,6 +118,11 @@ def _is_skipped_code(path: str) -> bool:
     return parts.suffix.lower() in CODE_SUFFIXES and not SKIP_DIRS.isdisjoint(parts.parts)
 
 
+def _is_compressed(data: bytes) -> bool:
+    lines = data.count(b"\n") + 1
+    return len(data) > MAX_COMPRESSED_BYTES and len(data) / lines > COMPRESSED_LINE
+
+
 def load_repo(path: Path) -> Repo:
     """Read the repo into memory, within fixed limits and without following links."""
     root = path.resolve(strict=True)
@@ -128,6 +137,7 @@ def load_repo(path: Path) -> Repo:
         names = ", ".join(sorted(SKIP_DIRS - {".git"}))
         warnings.append(f"Git tracks code in a folder that BREAK skips ({names})")
     total = 0
+    too_large = []
     for rel, entry in _walk(root, tracked, warnings):
         if not _wanted(entry.name):
             continue
@@ -137,8 +147,8 @@ def load_repo(path: Path) -> Repo:
         try:
             with open(entry.path, "rb") as fh:
                 data = fh.read(MAX_FILE_BYTES + 1)
-            if len(data) > MAX_FILE_BYTES:
-                warnings.append(f"skipped, larger than {MAX_FILE_BYTES} bytes: {rel}")
+            if len(data) > MAX_FILE_BYTES or _is_compressed(data):
+                too_large.append(rel)
                 continue
             files[rel] = data.decode("utf-8")
             total += len(data)
@@ -147,6 +157,9 @@ def load_repo(path: Path) -> Repo:
                 warnings.append(f"not fully checked, unusual line breaks: {rel}")
         except (OSError, UnicodeDecodeError):
             warnings.append(f"skipped, not readable as UTF-8 text: {rel}")
+    if too_large:
+        names = ", ".join(too_large[:3]) + (", ..." if len(too_large) > 3 else "")
+        warnings.append(f"skipped {len(too_large)} very large or compressed file(s): {names}")
     return Repo(root, files, tracked, tuple(warnings))
 
 

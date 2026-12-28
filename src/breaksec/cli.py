@@ -33,8 +33,8 @@ def fix_repo(
 ) -> tuple[Repo, ScanResult]:
     """Offer each verified fix. Returns the repo with the approved fixes, and its scan."""
     screen = screen or Screen(plain=True)
-    with screen.busy("Scanning..."):
-        result = scan(repo)
+    with screen.busy("Scanning...") as tell:
+        result = scan(repo, tell)
     # Findings we are done with, per rule and file. We count them, because their line
     # numbers move when a fix is applied. Findings are always handled from top to bottom.
     done: Counter[tuple[str, str]] = Counter()
@@ -104,8 +104,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = scan(original)
                 print(as_json(result))
             else:
-                with screen.busy("Scanning..."):
-                    result = scan(original)
+                with screen.busy("Scanning...") as tell:
+                    result = scan(original, tell)
                 seconds = time.monotonic() - start
                 screen.result(
                     result, original.root.name, len(original.files), seconds, args.details
@@ -120,8 +120,8 @@ def main(argv: list[str] | None = None) -> int:
             screen.say(
                 "The patch may show secrets that are near a fix, so check before sharing it."
             )
-            with screen.busy("Scanning..."):
-                result = scan(original)
+            with screen.busy("Scanning...") as tell:
+                result = scan(original, tell)
             screen.footer(result)
         else:
             _, result = fix_repo(original, approve=ask, write=True, screen=screen)

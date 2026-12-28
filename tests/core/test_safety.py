@@ -92,6 +92,14 @@ def test_large_and_binary_files_are_skipped_with_a_warning(repo_dir, monkeypatch
     assert any("binary.ts" in w for w in repo.warnings)
 
 
+def test_compressed_libraries_are_skipped_but_long_files_are_not(repo_dir):
+    (repo_dir / "library.min.js").write_text("a();" * 60_000)
+    (repo_dir / "written.ts").write_text("const a = 1;\n" * 40_000)  # 520 KB of ordinary lines
+    repo = load_repo(repo_dir)
+    assert list(repo.files) == ["written.ts"]
+    assert any("1 very large or compressed file(s): library.min.js" in w for w in repo.warnings)
+
+
 def test_file_count_is_capped(repo_dir, monkeypatch):
     monkeypatch.setattr(safety, "MAX_FILES", 2)
     for i in range(4):

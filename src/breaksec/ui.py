@@ -11,8 +11,8 @@ makes control characters visible, and Rich's own [bold]-style markup is switched
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterable
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 
 from rich.console import Console
 from rich.padding import Padding
@@ -50,8 +50,14 @@ class Screen:
         self.console = console or Console(markup=False, highlight=False, emoji=False)
         self.fancy = self.console.is_terminal and not plain
 
-    def busy(self, text: str) -> AbstractContextManager[object]:
-        return self.console.status(text) if self.fancy else nullcontext()
+    @contextmanager
+    def busy(self, text: str) -> Iterator[Callable[[str], None]]:
+        """Show that BREAK is working. Gives a function that changes the text."""
+        if self.fancy:
+            with self.console.status(text) as status:
+                yield status.update
+        else:
+            yield lambda text: None
 
     def result(
         self, result: ScanResult, name: str, files: int, seconds: float, details: bool = False

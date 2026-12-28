@@ -13,7 +13,9 @@ import re
 import subprocess
 import sys
 import tempfile
-from dataclasses import replace
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -22,7 +24,13 @@ from breaksec.safety import CODE_SUFFIXES, run_program
 
 BLOCKED_BY_WINDOWS = 0xC0E90002  # what a program returns if Windows refuses to load it
 RULES_DIR = Path(__file__).parent / "rules"
-SCAN_TIMEOUT_SECONDS = 300
+SCAN_TIMEOUT_SECONDS = 300  # for one part of the repo
+TOTAL_TIMEOUT_SECONDS = 1_800  # for all parts together
+PART_BYTES = 4_000_000
+SMALL_REPO_BYTES = 500_000  # not worth splitting: every start of Semgrep takes seconds
+# Semgrep gives up on a file if one rule needs longer than this. Large files need more time.
+RULE_SECONDS, LARGE_FILE_RULE_SECONDS = 10, 60
+LARGE_FILE_BYTES = 100_000
 MAX_NESTING = 1_000
 
 
@@ -30,22 +38,135 @@ class SemgrepError(RuntimeError):
     """Semgrep did not finish, so its results cannot be trusted."""
 
 
+class SemgrepUnusable(SemgrepError):
+    """Semgrep can't run at all here, so trying the other parts makes no sense."""
+
+
 def _semgrep_path() -> str:
     """Use the Semgrep installed next to this Python: the version we pinned."""
     exe = "semgrep.exe" if sys.platform == "win32" else "semgrep"
     path = Path(sys.executable).parent / exe
     if not path.is_file():
-        raise SemgrepError(f"Semgrep not found at {path}. Install requirements.txt.")
+        raise SemgrepUnusable(f"Semgrep not found at {path}. Install requirements.txt.")
     return str(path)
 
 
-def run_semgrep(repo: Repo) -> ScanResult:
+# Two rule files take most of the time, so in a large repo they see only the files in which they
+# can find something. The words below cover everything that those rules look for; a test
+# checks that the findings stay the same. Change the words if you change the rules.
+#
+# Prices and quantities: a request (or a browser that saves data), and also some amount.
+_REQUEST = re.compile(
+    r"(?i)\bjson\s*\(|formData|\bbody\b|\bquery\b|searchParams|use server|\bpayload\b"
+)
+_SAVES = re.compile(r"\.\s*(?:insert|update|upsert|create|createMany|set|values)\s*\(")
+_AMOUNT = re.compile(
+    r"(?i)price|cost|amount|cents|fee|total|discount|currency|(?:hour|dai|night|week|month)ly_?rate"
+    r"|rate_?per|per_?(?:night|day|hour|seat|ticket|unit|item|person)|stock|inventory|balance"
+    r"|credits|points|seats|spots|available|remaining|quantity|qty|tickets|guests|nights|units"
+    r"|attendees|count|days|people"
+)
+
+
+def may_have_amounts(text: str) -> bool:
+    asks = _REQUEST.search(text) or ("use client" in text and _SAVES.search(text))
+    return bool(asks and _AMOUNT.search(text))
+
+
+# AI: a prompt, a model's answer or a tool.
+_AI = re.compile(
+    r"(?i:system|developer|instructions|\bmodel\b|choices|output_text|generateContent"
+    r"|(?:generate|stream)(?:Text|Object)|use(?:Chat|Completion|Object)|\btool\s*\(|openai"
+    r"|anthropic|openrouter|groq|googleapis|mistral)"
+    r"|(?:ask|call|query|run|prompt|get|fetch|generate)\w*?"
+    r"(?:AI|Ai|LLM|Llm|GPT|Gpt|Claude|Gemini|Anthropic|Model)"
+)
+
+
+def may_have_ai(text: str) -> bool:
+    return bool(_AI.search(text))
+
+
+SLOW_RULES = {
+    "t04-t05-request-values.yaml": may_have_amounts,
+    "t10-prompt-injection.yaml": may_have_ai,
+}
+
+
+@dataclass(frozen=True)
+class Part:
+    """What one run of Semgrep does."""
+
+    rules: list[Path]
+    paths: list[str]
+    rule_seconds: int = RULE_SECONDS
+
+
+def _parts(repo: Repo, code: list[str]) -> list[Part]:
+    """Split the work, so that one slow file can't cost us the results of all others."""
+    size = {path: len(repo.files[path]) for path in code}
+    large = [path for path in code if size[path] > LARGE_FILE_BYTES]
+    rules = sorted(RULES_DIR.rglob("*.yaml"))
+    if sum(size.values()) <= SMALL_REPO_BYTES:
+        return [Part(rules, code, LARGE_FILE_RULE_SECONDS if large else RULE_SECONDS)]
+    work = [([rule for rule in rules if rule.name not in SLOW_RULES], code)]
+    for rule in rules:
+        if may_find_something := SLOW_RULES.get(rule.name):
+            work.append(([rule], [p for p in code if may_find_something(repo.files[p])]))
+    parts = []
+    for some_rules, paths in work:
+        batch: list[str] = []
+        total = 0
+        for path in paths:
+            if size[path] > LARGE_FILE_BYTES:
+                parts.append(Part(some_rules, [path], LARGE_FILE_RULE_SECONDS))
+                continue
+            batch.append(path)
+            total += size[path]
+            if total > PART_BYTES:
+                parts.append(Part(some_rules, batch))
+                batch, total = [], 0
+        if batch:
+            parts.append(Part(some_rules, batch))
+    return parts
+
+
+def run_semgrep(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanResult:
+    """Run all code rules. `tell` gets a short progress text."""
     code = [p for p in repo.files if PurePosixPath(p).suffix.lower() in CODE_SUFFIXES]
     # Thousands of brackets inside each other would keep Semgrep busy until the time limit.
-    too_deep = frozenset(p for p in code if _is_too_deep(repo.files[p]))
-    code = [p for p in code if p not in too_deep]
+    unparsed = frozenset(p for p in code if _is_too_deep(repo.files[p]))
+    code = [p for p in code if p not in unparsed]
     if not code:
-        return ScanResult([], parse_warnings(too_deep), too_deep)
+        return ScanResult([], parse_warnings(unparsed), unparsed)
+    findings: list[Finding] = []
+    problems: list[str] = []
+    parts = _parts(repo, code)
+    failed = 0
+    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    for number, part in enumerate(parts, 1):
+        if len(parts) > 1:
+            tell(f"Scanning... part {number} of {len(parts)}")
+        try:
+            result = _run_part(repo, part, deadline)
+        except SemgrepError as error:
+            failed += 1
+            if failed == len(parts) or isinstance(error, SemgrepUnusable):
+                raise
+            problems.append(
+                f"NOT CHECKED: the code rules did not finish for {len(part.paths)} file(s), "
+                f"such as {part.paths[0]}: {error}"
+            )
+            continue
+        findings += result.findings
+        unparsed |= result.unparsed
+        extra = set(result.warnings) - set(parse_warnings(result.unparsed)) - set(problems)
+        problems += sorted(extra)
+    warnings = [*parse_warnings(unparsed), *problems]
+    return ScanResult(findings, warnings, unparsed, tuple(findings))
+
+
+def _run_part(repo: Repo, part: Part, deadline: float) -> ScanResult:
     with tempfile.TemporaryDirectory(prefix="breaksec-") as tmp:
         work = Path(tmp)
         src = work / "src"
@@ -53,15 +174,11 @@ def run_semgrep(repo: Repo) -> ScanResult:
         # An empty ignore file replaces Semgrep's defaults, which skip tests/ and more.
         (src / ".semgrepignore").touch()
         real_path = {}
-        for i, path in enumerate(code):
+        for i, path in enumerate(part.paths):
             name = f"f{i:06}{PurePosixPath(path).suffix.lower()}"
             (src / name).write_bytes(repo.files[path].encode())
             real_path[name] = path
-        data = _run(work)
-    result = parse_output(data, repo, real_path)
-    unparsed = result.unparsed | too_deep
-    extra = [w for w in result.warnings if w not in parse_warnings(result.unparsed)]
-    return replace(result, unparsed=unparsed, warnings=[*parse_warnings(unparsed), *extra])
+        return parse_output(_run(work, part, deadline), repo, real_path)
 
 
 def _is_too_deep(text: str) -> bool:
@@ -73,20 +190,25 @@ def _is_too_deep(text: str) -> bool:
     return False
 
 
-def _run(work: Path) -> dict[str, Any]:
-    cmd = [_semgrep_path(), "scan", "--config", str(RULES_DIR), "--json", "--quiet"]
+def _run(work: Path, part: Part, deadline: float) -> dict[str, Any]:
+    cmd = [_semgrep_path(), "scan", "--json", "--quiet", f"--timeout={part.rule_seconds}"]
+    for rules in part.rules:
+        cmd += ["--config", str(rules)]
     cmd += ["--metrics=off", "--disable-version-check"]  # no network use
     cmd += ["--disable-nosem"]  # a comment in the repo must not hide a finding
     cmd += ["--no-git-ignore", "--no-rewrite-rule-ids", "--max-target-bytes=0"]
     cmd += ["--max-memory=2000", "src"]  # megabytes
     env = {k: v for k, v in os.environ.items() if not k.startswith("SEMGREP_")}
     env |= {"SEMGREP_SETTINGS_FILE": str(work / "settings.yml"), "PYTHONUTF8": "1"}
+    seconds = min(SCAN_TIMEOUT_SECONDS, max(deadline - time.monotonic(), 0))
+    if not seconds:
+        raise SemgrepError(f"no time left after {TOTAL_TIMEOUT_SECONDS} seconds in total")
     try:
-        status, out, err = run_program(cmd, work, SCAN_TIMEOUT_SECONDS, env)
+        status, out, err = run_program(cmd, work, seconds, env)
     except subprocess.TimeoutExpired:
-        raise SemgrepError(f"stopped after {SCAN_TIMEOUT_SECONDS} seconds") from None
+        raise SemgrepError(f"stopped after {seconds:.0f} seconds") from None
     if status & 0xFFFFFFFF == BLOCKED_BY_WINDOWS:
-        raise SemgrepError(
+        raise SemgrepUnusable(
             "Windows Smart App Control blocked a part of Semgrep, because it isn't signed and "
             "Windows doesn't know it. Nothing is wrong with your project"
         )
