@@ -9,11 +9,12 @@ import json
 from dataclasses import asdict
 
 from breaksec.models import Finding, ScanResult
+from breaksec.priority import attack
 from breaksec.safety import printable, printable_name
 
 # Threat number -> a short name for people
 TITLES = {
-    "t01": "Admin page or action without a check",
+    "t01": "Admin access checks",
     "t02": "Data opened by an id from the request",
     "t03": "Secret key where others can see it",
     "t04": "Price decided by the customer",
@@ -22,14 +23,17 @@ TITLES = {
     "t07": "Code that can be used twice",
     "t08": "User can make themselves an admin",
     "t09": "Guessable login code",
-    "t10": "Prompt injection",
-    "t11": "Unsafe HTML (XSS)",
+    "t10": "AI instructions or output",
+    "t11": "Unsafe page content",
     "t12": "Unsafe file upload",
     "t13": "Secret file and Git",
-    "t14": "Database open to everyone",
+    "t14": "Database access rules",
 }
 # Rules that need a clearer name than their threat has
 RULE_TITLES = {
+    "breaksec.t11.python-template-injection": "Unsafe server template",
+    "breaksec.t12.upload-no-size-limit": "Missing upload size limit",
+    "breaksec.t12.upload-no-type-check": "Missing file type check",
     "breaksec.t13.env-file-tracked": "Secret file is saved in Git",
     "breaksec.t13.env-not-ignored": "Secret file is not in .gitignore",
 }
@@ -43,6 +47,7 @@ def title(f: Finding) -> str:
 def finding_text(f: Finding) -> str:
     return (
         f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}\n"
+        f"    {title(f)}\n    {attack(f)}\n"
         f"    {printable(f.message)}\n"
         f"    What to do: {printable(f.guidance)}\n"
         f"    {f.cwe} | {f.owasp}\n"
@@ -50,11 +55,11 @@ def finding_text(f: Finding) -> str:
 
 
 def as_text(result: ScanResult, details: bool = False) -> str:
-    """One line per finding, or with `details` also what is wrong and what to do."""
+    """A summary per finding, or with `details` also what is wrong and what to do."""
     if details:
         return "\n".join([*(finding_text(f) for f in result.findings), footer(result)])
     lines = [
-        f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}  {title(f)}"
+        f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}  {title(f)}\n    {attack(f)}"
         for f in result.findings
     ]
     if lines:
@@ -80,7 +85,7 @@ def about_tests(result: ScanResult) -> str:
 
 def as_json(result: ScanResult) -> str:
     data = {
-        "findings": [asdict(f) for f in result.findings],
+        "findings": [{**asdict(f), "attack": attack(f)} for f in result.findings],
         "warnings": result.warnings,
         "test_files": result.test_files,
         "note": DISCLAIMER,
