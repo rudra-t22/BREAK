@@ -88,10 +88,7 @@ class Screen:
         self.console.print()
         groups = priority.most_urgent(result.findings)
         for number, group in enumerate(groups, 1):
-            first = group[0]
-            what = priority.URGENCY.get(priority.threat(first), (report.title(first), ""))[0]
-            if first.label is Label.MANUAL_CHECK:
-                what = "Please check: " + report.TITLES.get(priority.threat(first), what)
+            what = priority.heading(group[0])
             self.console.print(_safe(f"{number}. {what}", "bold"))
             # A threat may include several consequences, even at the same location.
             places = {(priority.attack(f), f.path, f.line): f for f in group}
