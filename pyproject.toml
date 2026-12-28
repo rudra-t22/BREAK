@@ -9,8 +9,9 @@ description = "Finds security mistakes common in AI-generated web apps, and fixe
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.14" # the only version we test
-dependencies = ["semgrep==1.189.0", "rich==15.0.0"] # the same as requirements.in
+requires-python = ">=3.12" # tested on 3.12, 3.13 and 3.14
+# The same as requirements.in, without what Semgrep asks for by itself on Windows.
+dependencies = ["semgrep==1.189.0", "rich==15.0.0"]
 
 [project.scripts]
 breaksec = "breaksec.cli:main"

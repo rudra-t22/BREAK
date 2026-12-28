@@ -1,23 +1,30 @@
-"""The installer: it must keep the user's PATH, and never touch a folder that isn't ours."""
+"""The installer, the lock files and the GitHub workflows.
+
+The installer must keep the user's PATH, and never touch a file or folder that isn't ours.
+"""
 
 import importlib.util
+import os
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
+from importlib import metadata
 from pathlib import Path
 
 import pytest
-
-if sys.platform != "win32":
-    pytest.skip("the installer is for Windows", allow_module_level=True)
-
-import winreg
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from ruamel.yaml import YAML
 
 ROOT = Path(__file__).parents[2]
 spec = importlib.util.spec_from_file_location("install", ROOT / "installer" / "install.py")
 install = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(install)
 
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows' registry")
+unix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs a Unix shell")
 OURS = Path(r"C:\Users\me\AppData\Local\breaksec\bin")
 
 
@@ -30,7 +37,10 @@ def test_path_keeps_everything_else(old):
     assert install.new_path(new, OURS, add=False) == ";".join(others)
 
 
+@windows_only
 def test_the_registry_value_keeps_its_type(monkeypatch):
+    import winreg
+
     key_name = r"Software\breaksec-test"  # our own key, not the real PATH
     monkeypatch.setattr(install, "ENVIRONMENT", key_name)
     old = r"%USERPROFILE%\bin;C:\tools"
@@ -63,12 +73,15 @@ def test_uninstall_asks_first(tmp_path, monkeypatch):
 def test_the_command_does_not_load_files_from_the_scanned_folder():
     assert " -P -m breaksec " in install.COMMAND
     assert " -P -m breaksec " in install.HERE_COMMAND
+    assert " -P -m breaksec " in install.unix_command(Path("python"))
 
 
 @pytest.mark.parametrize(("line", "works"), [("breaksec.t09.x", True), ("NOT CHECKED", False)])
 def test_the_installer_notices_if_break_does_not_work(tmp_path, line, works):
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "breaksec.cmd").write_text(f"@echo {line}\n")
+    command = tmp_path / "bin" / install.LAUNCHER
+    command.write_text(f"@echo {line}\n" if install.WINDOWS else f"#!/bin/sh\necho '{line}'\n")
+    command.chmod(0o755)
     if works:
         install.try_it(tmp_path)
     else:
@@ -78,7 +91,248 @@ def test_the_installer_notices_if_break_does_not_work(tmp_path, line, works):
 
 def test_the_package_asks_for_the_versions_that_we_tested():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))
-    tested = re.findall(r"^[a-z].*==.*$", (ROOT / "requirements.in").read_text("utf-8"), re.M)
+    # Without the lines for one system only: Semgrep asks for those packages by itself.
+    tested = re.findall(r"^[a-z][^;\n]*==[^;\n]*$", _read("requirements.in"), re.M)
     assert sorted(project["project"]["dependencies"]) == sorted(tested)
-    build = (ROOT / "requirements-build.in").read_text("utf-8")
-    assert project["build-system"]["requires"][0] in build.splitlines()
+    assert project["build-system"]["requires"][0] in _read("requirements-build.in").splitlines()
+
+
+GLIBC = ("glibc", "2.39")
+
+
+@pytest.mark.parametrize(
+    ("version", "system", "machine", "libc", "reason"),
+    [
+        ((3, 12), "win32", "win-amd64", ("", ""), ""),
+        ((3, 14), "win32", "win32", ("", ""), "64-bit"),
+        ((3, 14), "win32", "win-arm64", ("", ""), "64-bit"),
+        ((3, 13), "darwin", "arm64", ("", ""), ""),
+        ((3, 13), "darwin", "x86_64", ("", ""), "Intel"),
+        ((3, 14), "linux", "x86_64", GLIBC, ""),
+        ((3, 14), "linux", "aarch64", ("", ""), ""),  # musl, as in Alpine
+        ((3, 14), "linux", "x86_64", ("glibc", "2.31"), "too old"),
+        ((3, 14), "linux", "armv7l", GLIBC, "processor"),
+        ((3, 11), "linux", "x86_64", GLIBC, "3.12"),
+        ((3, 15), "linux", "x86_64", GLIBC, "3.14"),
+        ((3, 14), "freebsd14", "amd64", ("", ""), "freebsd"),
+    ],
+)
+def test_it_says_why_a_computer_is_not_supported(version, system, machine, libc, reason):
+    answer = install.why_not(version, system, machine, libc)
+    assert reason in answer
+    assert bool(answer) == bool(reason)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """An empty home folder, with a BREAK installed in it as on macOS and Linux."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    folder = tmp_path / ".local" / "share" / "breaksec"
+    (folder / "bin").mkdir(parents=True)
+    (folder / install.MARKER).touch()
+    text = install.unix_command(folder / "venv" / "bin" / "python")
+    install.write_unix_command(folder / "bin" / install.LAUNCHER, text)
+    return folder
+
+
+def test_the_unix_command_is_added_and_removed(home, monkeypatch, capsys):
+    monkeypatch.setattr(install, "WINDOWS", False)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    install.offer_unix_command(home)
+    assert install.is_ours(install.user_command())
+    assert 'export PATH="$HOME/.local/bin:$PATH"' in capsys.readouterr().out
+    install.offer_unix_command(home)  # an update replaces our own command
+    install.uninstall(home)
+    assert not install.user_command().exists()
+    assert not home.exists()
+
+
+def test_the_unix_command_needs_a_yes(home, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    install.offer_unix_command(home)
+    assert not install.user_command().exists()
+
+
+def test_somebody_elses_unix_command_is_left_alone(home, monkeypatch, capsys):
+    monkeypatch.setattr(install, "WINDOWS", False)
+    file = install.user_command()
+    file.parent.mkdir(parents=True)
+    file.write_text("#!/bin/sh\necho mine\n")
+    install.offer_unix_command(home)
+    assert "left alone" in capsys.readouterr().out
+    install.uninstall(home)
+    assert file.read_text() == "#!/bin/sh\necho mine\n"
+
+
+@unix_only
+def test_the_unix_command_works_with_odd_folder_names(tmp_path):
+    python = tmp_path / 'it\'s $HOME `x` "y"' / "python"
+    python.parent.mkdir()
+    python.write_text('#!/bin/sh\nprintf "%s\\n" "$PYTHONPATH" "$@"\n')
+    python.chmod(0o755)
+    command = tmp_path / "breaksec"
+    install.write_unix_command(command, install.unix_command(python, tmp_path / "a b"))
+    result = subprocess.run([str(command), "scan", "x y"], capture_output=True, text=True)
+    expected = [str(tmp_path / "a b"), "-P", "-m", "breaksec", "scan", "x y"]
+    assert result.stdout.splitlines() == expected
+
+
+@unix_only
+@pytest.mark.parametrize(
+    ("installed", "chosen"),
+    [(["3.12", "3.14"], "3.14"), (["3.12", "3.13"], "3.13"), ([], None)],
+)
+def test_install_sh_takes_the_newest_python(tmp_path, installed, chosen):
+    for version in installed:
+        fake = tmp_path / f"python{version}"
+        # Says yes to the check (-c), and otherwise prints who it is.
+        fake.write_text(f'#!/bin/sh\n[ "$2" = -c ] || echo "{version} $3"\n')
+        fake.chmod(0o755)
+    (tmp_path / "dirname").symlink_to(shutil.which("dirname"))
+    result = subprocess.run(
+        ["/bin/sh", str(ROOT / "install.sh"), "--here"],
+        capture_output=True,
+        text=True,
+        env={"PATH": str(tmp_path)},
+    )
+    assert result.stdout == (f"{chosen} --here\n" if chosen else "")
+    assert result.returncode == (0 if chosen else 1)
+
+
+def _read(name):
+    return (ROOT / name).read_text("utf-8")
+
+
+SYSTEMS = [
+    {"sys_platform": "win32", "os_name": "nt", "platform_system": "Windows"},
+    {"sys_platform": "darwin", "os_name": "posix", "platform_system": "Darwin"},
+    {"sys_platform": "linux", "os_name": "posix", "platform_system": "Linux"},
+]
+COMPUTERS = [
+    {**system, "python_version": f"3.{minor}", "python_full_version": f"3.{minor}.0"}
+    for system in SYSTEMS
+    for minor in (12, 13, 14)
+]
+
+
+def _needed(roots, pins, computer):
+    """The names of all packages that these packages need on this computer."""
+    todo = [(root, frozenset({""})) for root in roots]
+    done = set()
+    while todo:
+        wanted, extras = todo.pop()
+        if wanted.marker and not any(
+            wanted.marker.evaluate({**computer, "extra": extra}) for extra in extras
+        ):
+            continue
+        name = canonicalize_name(wanted.name)
+        assert name in pins, f"{name} is missing in the lock file for {computer}"
+        version = str(pins[name].specifier).removeprefix("==")
+        assert wanted.specifier.contains(version, prereleases=True)
+        key = (name, frozenset({"", *wanted.extras}))
+        if key in done:
+            continue
+        done.add(key)
+        try:
+            requires = metadata.requires(name) or []
+        except metadata.PackageNotFoundError:
+            assert pins[name].marker  # only a package for another system may be absent here
+            continue
+        todo += [(Requirement(text), key[1]) for text in requires]
+    return {name for name, _ in done}
+
+
+@pytest.mark.parametrize("name", ["requirements", "requirements-build", "requirements-dev"])
+def test_the_lock_files_fit_every_system_and_python(name):
+    """pip-compile only looks at the computer it runs on. This checks all of them."""
+    if name == "requirements-build" and importlib.util.find_spec("hatchling") is None:
+        pytest.skip("install requirements-build.txt first")
+    lines = re.findall(r"^(\w\S*==[^\\\n]+) \\$", _read(f"{name}.txt"), re.M)
+    pins = {canonicalize_name(pin.name): pin for pin in map(Requirement, lines)}
+    roots = [Requirement(x) for x in re.findall(r"^\w.*$", _read(f"{name}.in"), re.M)]
+    for computer in COMPUTERS:
+        here = {n for n, pin in pins.items() if not pin.marker or pin.marker.evaluate(computer)}
+        assert here == _needed(roots, pins, computer), computer
+
+
+WORKFLOWS = [ROOT / "action.yml", *sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))]
+
+
+@pytest.mark.parametrize("file", WORKFLOWS, ids=lambda file: file.name)
+def test_workflows_are_hardened(file):
+    text = file.read_text("utf-8")
+    content = YAML(typ="safe").load(text)
+    assert "secrets" not in re.sub(r"#.*", "", text)
+    assert "pull_request_target" not in text
+    jobs = content["jobs"].values() if "jobs" in content else [content["runs"]]
+    if "jobs" in content:
+        assert content["permissions"] == {}
+        assert all("timeout-minutes" in job for job in jobs)
+    for step in (step for job in jobs for step in job["steps"]):
+        # Text from outside, put into a script, could add commands to it.
+        assert "${{" not in step.get("run", "")
+        action = step.get("uses", "./")
+        assert action == "./" or re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", action)
+        if action.startswith("actions/checkout@"):
+            assert step["with"]["persist-credentials"] is False
+
+
+def test_only_the_publish_job_can_prove_who_it_is():
+    release = YAML(typ="safe").load(_read(".github/workflows/release.yml"))
+    assert list(release["on"]) == ["workflow_dispatch"]
+    allowed = [name for name, job in release["jobs"].items() if "id-token" in job["permissions"]]
+    assert allowed == ["publish"]
+    assert release["jobs"]["publish"]["environment"] == "pypi"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("code", "fail_on", "path", "exit_code", "result"),
+    [
+        (0, "findings", ".", 0, "clean"),
+        (1, "findings", "app", 1, "findings"),
+        (2, "findings", ".", 2, "incomplete"),
+        (1, "never", ".", 0, "findings"),
+        (2, "never", ".", 0, "incomplete"),
+        (3, "never", ".", 2, ""),
+        (0, "Never", ".", 2, ""),
+        (0, "findings", "..", 2, ""),
+        (0, "findings", "$(touch hacked)", 2, ""),
+    ],
+)
+def test_the_action(tmp_path, code, fail_on, path, exit_code, result):
+    """Run its real script with a fake BREAK, which prints a hostile file name."""
+    bash = shutil.which("bash")
+    if sys.platform == "win32":  # there, bash can also be the one of WSL, a different computer
+        folders = Path(shutil.which("git") or "").parents
+        bash = next((f / "bin/bash.exe" for f in folders if (f / "bin/bash.exe").is_file()), None)
+        if bash is None:
+            pytest.skip("needs Git Bash")
+    script = YAML(typ="safe").load(_read("action.yml"))["runs"]["steps"][-1]["run"]
+    (tmp_path / "work" / "app").mkdir(parents=True)
+    fake = tmp_path / "breaksec" / "bin" / "breaksec"
+    fake.parent.mkdir(parents=True)
+    fake.write_text(f"#!/bin/sh\necho '::add-mask::x'\nexit {code}\n", newline="\n")
+    fake.chmod(0o755)
+    output = tmp_path / "output"
+    env = {
+        **os.environ,
+        "GITHUB_ACTION_PATH": str(ROOT),
+        "GITHUB_WORKSPACE": str(tmp_path / "work"),
+        "GITHUB_OUTPUT": str(output),
+        "RUNNER_TEMP": str(tmp_path),
+        "RUNNER_OS": "Linux",
+        "SCAN_PATH": path,
+        "FAIL_ON": fail_on,
+    }
+    command = [str(bash), "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script]
+    done = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert done.returncode == exit_code, done.stdout + done.stderr
+    assert (output.read_text() if output.exists() else "") == (result and f"result={result}\n")
+    assert not list(ROOT.glob("hacked"))
+    if "::add-mask::" in done.stdout:
+        # GitHub ignores everything between these two lines.
+        token = re.search(r"^::stop-commands::([0-9a-f]{32})\n", done.stdout, re.M)[1]
+        ignored = done.stdout.split(token)[1]
+        assert "::add-mask::x" in ignored

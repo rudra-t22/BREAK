@@ -1,6 +1,10 @@
-# What BREAK needs to run. Locked with hashes in requirements.txt.
+# What BREAK needs to run. Locked with hashes in requirements.txt, for Windows, macOS and Linux
+# and Python 3.12 to 3.14. Run pip-compile on Windows only: it leaves out what the computer it
+# runs on doesn't need. tests/core/test_install.py checks the result for all systems.
 # Before changing it: do a new install on a PC with Smart App Control. Windows blocks files that
 # are too new to be known (1.190.0 had one).
 semgrep==1.189.0
 # The terminal look. Semgrep needs it too, so it adds nothing new.
 rich==15.0.0
+# Semgrep needs this on Windows only. It is named here so that the lock file says so too.
+pywin32==312 ; sys_platform == "win32"

@@ -1,40 +1,100 @@
-"""Install BREAK for the current Windows user, so that `breaksec` works in every folder.
+"""Install BREAK for the current user, so that `breaksec` works in every folder.
 
     install.cmd                 install, or update to the version in this folder
     install.cmd --here          don't install packages again: use the .venv in this folder
     install.cmd --uninstall     remove it again
 
+On macOS and Linux, use ./install.sh instead of install.cmd.
+
 What it does:
-1. Makes a Python environment of its own in %LOCALAPPDATA%\\breaksec. Other programs and
-   projects are not touched, and no administrator rights are needed.
+1. Makes a Python environment of its own, in %LOCALAPPDATA%\\breaksec on Windows and in
+   ~/.local/share/breaksec on macOS and Linux. Other programs and projects are not touched,
+   and no administrator rights are needed.
 2. Installs the exact packages that BREAK was tested with. pip compares each one with the hash
    in requirements.txt and refuses anything else.
 3. Tries it on a small example. Windows' Smart App Control blocks unsigned programs that it
    doesn't know, and can block a part of Semgrep. Then this installer says so and stops.
-4. Asks before it adds the `breaksec` command to your PATH.
+4. Asks before it adds the `breaksec` command: to your PATH on Windows, and as a small file in
+   ~/.local/bin on macOS and Linux. It never changes the settings files of your shell.
 """
 
 from __future__ import annotations
 
 import argparse
-import ctypes
 import os
+import platform
+import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import venv
-import winreg
 from pathlib import Path
 
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import ctypes
+    import winreg
+
 SOURCE = Path(__file__).resolve().parents[1]
-FOLDER = Path(os.environ["LOCALAPPDATA"]) / "breaksec"
 ENVIRONMENT = "Environment"  # where Windows keeps this user's PATH, in the registry
 MARKER = "installed-by-breaksec.txt"
+OLDEST, NEWEST = (3, 12), (3, 14)
+OLDEST_GLIBC = (2, 34)  # what Semgrep's files for Linux need
+PYTHON = Path("Scripts", "python.exe") if WINDOWS else Path("bin", "python")
+LAUNCHER = "breaksec.cmd" if WINDOWS else "breaksec"
 # -P stops Python from loading files out of the folder that is being scanned.
-HERE = SOURCE / ".venv" / "Scripts" / "python.exe"
+HERE = SOURCE / ".venv" / PYTHON
 HERE_COMMAND = f'@setlocal\r\n@set "PYTHONPATH={SOURCE / "src"}"\r\n@"{HERE}" -P -m breaksec %*\r\n'
 COMMAND = '@"%~dp0..\\venv\\Scripts\\python.exe" -P -m breaksec %*\r\n'
+OURS = "# Made by the installer of BREAK."  # so that we never replace somebody else's command
+
+
+def default_folder() -> Path:
+    if WINDOWS:
+        return Path(os.environ["LOCALAPPDATA"]) / "breaksec"
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    # The XDG standard says to ignore a path that isn't absolute.
+    return (data if data.is_absolute() else Path.home() / ".local" / "share") / "breaksec"
+
+
+def why_not(version: tuple[int, int], system: str, machine: str, libc: tuple[str, str]) -> str:
+    """Why BREAK can't run on this computer, or "" if it can. Semgrep decides most of this."""
+    if not OLDEST <= version <= NEWEST:
+        return f"This is Python {version[0]}.{version[1]}. BREAK needs Python 3.12, 3.13 or 3.14."
+    if system == "win32":
+        if machine != "win-amd64":
+            return "BREAK needs the 64-bit Python for Intel and AMD (x86-64), also on ARM PCs."
+    elif system == "darwin":
+        if machine != "arm64":
+            return (
+                "BREAK needs a Mac with an Apple chip (M1 or newer), and a Python made for it. "
+                "Semgrep, which BREAK uses, has no version for Intel Macs."
+            )
+    elif system == "linux":
+        if machine not in {"x86_64", "aarch64"}:
+            return f"Semgrep, which BREAK uses, has no version for this processor ({machine})."
+        name, number = libc
+        if name == "glibc" and tuple(map(int, number.split(".")[:2])) < OLDEST_GLIBC:
+            return (
+                f"This Linux is too old: it has glibc {number}, and Semgrep needs 2.34 or newer "
+                "(for example Ubuntu 22.04 or Debian 12)."
+            )
+    else:
+        return f"BREAK works on Windows, macOS and Linux, not on {system}."
+    return ""
+
+
+def unix_command(python: Path, source: Path | None = None) -> str:
+    """The small shell script that starts BREAK on macOS and Linux."""
+    path = f"export PYTHONPATH={shlex.quote(str(source))}\n" if source else ""
+    return f'#!/bin/sh\n{OURS}\n{path}exec {shlex.quote(str(python))} -P -m breaksec "$@"\n'
+
+
+def write_unix_command(file: Path, text: str) -> None:
+    file.write_bytes(os.fsencode(text))
+    file.chmod(0o755)
 
 
 def yes(question: str) -> bool:
@@ -55,21 +115,28 @@ def prepare(folder: Path) -> None:
 def install(folder: Path) -> None:
     prepare(folder)
     print("1/3 Making a Python environment...")
-    venv.create(folder / "venv", clear=True, with_pip=True)
+    # Links to Python on macOS and Linux, as `python -m venv` does. A copy may not start there.
+    venv.create(folder / "venv", clear=True, with_pip=True, symlinks=not WINDOWS)
     print("2/3 Installing the tested packages. This can take a few minutes...")
     for lock in ("requirements.txt", "requirements-build.txt"):
         _pip(folder, "--require-hashes", "-r", str(SOURCE / lock))
     print("3/3 Installing BREAK...")
     # --no-index: everything it needs is installed now, so nothing else may be downloaded.
     _pip(folder, "--no-index", "--no-deps", "--no-build-isolation", str(SOURCE))
-    (folder / "bin" / "breaksec.cmd").write_bytes(COMMAND.encode())
+    if WINDOWS:
+        (folder / "bin" / LAUNCHER).write_bytes(COMMAND.encode())
+    else:
+        write_unix_command(folder / "bin" / LAUNCHER, unix_command(folder / "venv" / PYTHON))
 
 
 def install_here(folder: Path) -> None:
     if not HERE.exists():
-        sys.exit("There is no .venv in this folder. See the README, or run install.cmd alone.")
+        sys.exit("There is no .venv in this folder. See the README, or leave out --here.")
     prepare(folder)
-    (folder / "bin" / "breaksec.cmd").write_bytes(HERE_COMMAND.encode("ascii"))
+    if WINDOWS:
+        (folder / "bin" / LAUNCHER).write_bytes(HERE_COMMAND.encode("ascii"))
+    else:
+        write_unix_command(folder / "bin" / LAUNCHER, unix_command(HERE, SOURCE / "src"))
 
 
 def try_it(folder: Path) -> None:
@@ -77,15 +144,15 @@ def try_it(folder: Path) -> None:
     print("Trying it on a small example...")
     with tempfile.TemporaryDirectory() as example:
         Path(example, "login.js").write_text("const loginCode = Math.random();\n")
-        command = [str(folder / "bin" / "breaksec.cmd"), "scan", example, "--plain"]
+        command = [str(folder / "bin" / LAUNCHER), "scan", example, "--plain"]
         result = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
     if "breaksec.t09." not in result.stdout:
         print(result.stdout + result.stderr)
-        sys.exit("BREAK is copied, but it doesn't work on this PC yet. The reason is above.")
+        sys.exit("BREAK is copied, but it doesn't work on this computer yet. The reason is above.")
 
 
 def _pip(folder: Path, *arguments: str) -> None:
-    python = folder / "venv" / "Scripts" / "python.exe"
+    python = folder / "venv" / PYTHON
     command = [str(python), "-I", "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
     if subprocess.run([*command, *arguments]).returncode:
         sys.exit("pip failed, see the message above.")
@@ -95,9 +162,63 @@ def uninstall(folder: Path) -> None:
     if not (folder / MARKER).exists():
         sys.exit(f"BREAK is not installed in {folder}.")
     if yes(f"Delete {folder}?"):
+        if WINDOWS:
+            change_path(folder / "bin", add=False)
+        else:
+            remove_unix_command(folder)
         shutil.rmtree(folder)
-        change_path(folder / "bin", add=False)
         print("BREAK is removed.")
+
+
+def user_command() -> Path:
+    return Path.home() / ".local" / "bin" / LAUNCHER
+
+
+def is_ours(file: Path) -> bool:
+    if file.is_symlink() or not file.is_file():  # pipx, for example, makes a link
+        return False
+    return OURS.encode() in file.read_bytes()[:200]
+
+
+def add_unix_command(folder: Path) -> bool:
+    """Put the command in ~/.local/bin, unless somebody else's file has that name."""
+    file = user_command()
+    if os.path.lexists(file) and not is_ours(file):
+        print(f"{file} exists and was not made by this installer, so it is left alone.")
+        return False
+    file.parent.mkdir(parents=True, exist_ok=True)
+    write_unix_command(file, os.fsdecode((folder / "bin" / LAUNCHER).read_bytes()))
+    return True
+
+
+def remove_unix_command(folder: Path) -> None:
+    """Remove the command, but only if it starts the BREAK in this folder."""
+    file, installed = user_command(), folder / "bin" / LAUNCHER
+    if is_ours(file) and installed.is_file() and file.read_bytes() == installed.read_bytes():
+        file.unlink()
+
+
+def offer_unix_command(folder: Path) -> None:
+    file = user_command()
+    if not yes(f"Add {file}, so that `breaksec` works in every folder?") or not (
+        add_unix_command(folder)
+    ):
+        print(f"Start it with:  {shlex.quote(str(folder / 'bin' / LAUNCHER))} scan")
+        return
+    if str(file.parent) not in os.environ.get("PATH", "").split(os.pathsep):
+        settings = "~/.zshrc" if sys.platform == "darwin" else "~/.bashrc"
+        print(f"{file.parent} is not on your PATH yet. Add this line to {settings}")
+        print("(or to the settings file of your shell, if you use another one):\n")
+        print('    export PATH="$HOME/.local/bin:$PATH"\n')
+    print("Done. Open a new terminal window, go to a project and type:  breaksec scan")
+
+
+def offer_windows_command(folder: Path) -> None:
+    if yes(f"Add {folder / 'bin'} to your PATH, so that `breaksec` works in every folder?"):
+        change_path(folder / "bin", add=True)
+        print("Done. Open a new terminal window, go to a project and type:  breaksec scan")
+    else:
+        print(f"Start it with:  {folder / 'bin' / LAUNCHER} scan")
 
 
 def new_path(old: str, folder: Path, add: bool) -> str:
@@ -123,13 +244,16 @@ def change_path(folder: Path, add: bool) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="install.cmd", description="Install BREAK.")
+    standard = default_folder()
+    program = "install.cmd" if WINDOWS else "install.sh"
+    parser = argparse.ArgumentParser(prog=program, description="Install BREAK.")
     parser.add_argument("--uninstall", action="store_true")
     parser.add_argument("--here", action="store_true", help="use the .venv in this folder")
-    parser.add_argument("--folder", type=Path, default=FOLDER, help=f"instead of {FOLDER}")
+    parser.add_argument("--folder", type=Path, default=standard, help=f"instead of {standard}")
     args = parser.parse_args()
-    if sys.version_info[:2] != (3, 14):
-        sys.exit(f"This is Python {sys.version.split()[0]}. BREAK is tested with Python 3.14 only.")
+    machine = sysconfig.get_platform() if WINDOWS else platform.machine()
+    if reason := why_not(sys.version_info[:2], sys.platform, machine, platform.libc_ver()):
+        sys.exit(reason)
     folder = args.folder.resolve()
     if args.uninstall:
         uninstall(folder)
@@ -140,11 +264,10 @@ def main() -> None:
         install(folder)
     try_it(folder)
     print("\nBREAK is installed.")
-    if yes(f"Add {folder / 'bin'} to your PATH, so that `breaksec` works in every folder?"):
-        change_path(folder / "bin", add=True)
-        print("Done. Open a new terminal window, go to a project and type:  breaksec scan")
+    if WINDOWS:
+        offer_windows_command(folder)
     else:
-        print(f"Start it with:  {folder / 'bin' / 'breaksec.cmd'} scan")
+        offer_unix_command(folder)
 
 
 if __name__ == "__main__":
