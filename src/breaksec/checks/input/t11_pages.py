@@ -9,8 +9,8 @@ from __future__ import annotations
 import re
 from pathlib import PurePosixPath
 
+from breaksec.app_code import test_files
 from breaksec.models import Finding, Label, Repo
-from breaksec.safety import is_test_code
 
 # File ending -> how a page of that kind puts a value into the page as HTML
 _AS_HTML = {
@@ -27,10 +27,10 @@ _FINE = re.compile(
 
 
 def check(repo: Repo) -> list[Finding]:
-    findings = []
+    findings, tests = [], test_files(repo)
     for path, text in repo.files.items():
         pattern = _AS_HTML.get(PurePosixPath(path).suffix.lower())
-        if not pattern or is_test_code(path):
+        if not pattern or path in tests:
             continue
         for number, line in enumerate(text.split("\n"), 1):
             if any(not _FINE.search(match[1]) for match in pattern.finditer(line)):

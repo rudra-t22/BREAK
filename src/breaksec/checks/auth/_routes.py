@@ -38,7 +38,7 @@ _CREATED = re.compile(
 # registerRoutes(app: Express), and without types: (app) => or function (router)
 _GIVEN = re.compile(
     r"\b(\w{1,60})\s?:\s?(?:\w{1,20}\.)?(?:Express|Application|I?Router|FastifyInstance|Hono)\b"
-    r"|(?:\bfunction\s?\w{0,60}\s?|[=(]\s?(?:async\s?)?)\(\s?(app|router|fastify|server)\s?"
+    r"|(?:\bfunction\s?\w{0,60}\s?|(?:[=(]|\bdefault)\s?(?:async\s?)?)\(\s?(app|router|fastify|server)\s?"
     r"(?:,[^()]{0,100})?\)\s?(?:=>|\{)"
     r"|\.register\(\s{0,99}(?:async\s?)?\(?(\w{1,60})[^()]{0,60}\)?\s?=>"
 )

@@ -15,6 +15,7 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import PurePosixPath
 
+from breaksec.app_code import test_files
 from breaksec.checks.auth import _firestore
 from breaksec.checks.auth._routes import (
     HelperCall,
@@ -322,9 +323,7 @@ _PAGE = re.compile(r"(?:^|/)(?:app/(?:.*/)?(?:page|layout)\.\w+$|pages/)")
 _BROWSER_ONLY = re.compile(r"\b(?:useState|useEffect|useRouter)\s{0,9}[(<]|\bonClick=")
 _CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})\s{0,9}\(")
 _PASSED = re.compile(r"[(,]\s{0,9}([A-Za-z_$][\w$]{0,60})\s{0,9}(?=[,)])")
-_NOT_APP_CODE = re.compile(
-    r"(?:^|/)(?:tests?|__tests__|scripts|seeds?)/|\.(?:test|spec)\.|seed\.\w+$"
-)
+_NOT_APP_CODE = re.compile(r"(?:^|/)scripts/|seed\.\w+$")  # and test code
 
 
 @dataclass(frozen=True)
@@ -347,13 +346,13 @@ class Function:
 
 
 def functions(repo: Repo) -> Iterator[Function]:
-    routes = Routes(Access(repo))
+    routes, tests = Routes(Access(repo)), test_files(repo)
 
     def for_admins(route: Route) -> bool:
         return route.is_admin or routes.guard_level(route) is Level.ADMIN
 
     for path, text in repo.files.items():
-        if is_code(path) and not _NOT_APP_CODE.search(path):
+        if is_code(path) and path not in tests and not _NOT_APP_CODE.search(path):
             source = parse(text)
             for piece, handles in routes.pieces(path):
                 # Only an admin can start these, or threat 1 says that there is no check.
