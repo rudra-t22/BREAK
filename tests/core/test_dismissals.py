@@ -1,0 +1,157 @@
+"""Local dismissals must fail open and must never touch the scanned repo."""
+
+import json
+import os
+from dataclasses import replace
+
+import pytest
+
+from breaksec import cli, local_state
+from breaksec.dismissals import fingerprints, read_state, short_ids, visible
+from breaksec.models import Finding, Label, Repo, ScanResult
+
+RULE = "breaksec.t09.math-random-code"
+
+
+def finding(line=1, **changes):
+    f = Finding(RULE, "a.js", line, "Issue", "Advice", Label.DETECT_ONLY, "CWE-1", "A1")
+    return replace(f, **changes)
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    root = tmp_path / "app"
+    root.mkdir()
+    monkeypatch.setattr(local_state, "folder", lambda: tmp_path / "private")
+    repo = Repo(root, {"a.js": "hiddenSecret123\n"})
+    monkeypatch.setattr(cli, "load_repo", lambda _: repo)
+    monkeypatch.setattr(cli, "scan", lambda *args: ScanResult([finding()]))
+    return repo
+
+
+def test_dismiss_list_prompt_restore_and_move(app, capsys, monkeypatch):
+    root = str(app.root)
+    assert cli.main(["scan", root, "--format", "json"]) == 1
+    first = json.loads(capsys.readouterr().out)
+    assert first["dismissed"] == 0
+    code = first["findings"][0]["id"]
+    assert len(code) == 8
+    assert cli.main(["scan", root, "--plain"]) == 1
+    assert f"[{code}]" in capsys.readouterr().out
+    assert cli.main(["dismiss", code, root, "--reason", "Checked\n\x1b[2J"]) == 0
+    assert cli.main(["dismissed", root]) == 0
+    listing = capsys.readouterr().out
+    assert code in listing and "Checked" in listing and "\x1b" not in listing
+    assert cli.main(["scan", root, "--format", "json"]) == 1  # plain scan exit unchanged
+    after = json.loads(capsys.readouterr().out)
+    assert after["findings"] == [] and after["dismissed"] == 1
+    assert cli.main(["prompt", root]) == 0
+    prompt = capsys.readouterr()
+    assert "1 dismissed" in prompt.err
+    assert "a.js" not in prompt.out and "Checked" not in prompt.out
+    monkeypatch.setattr(cli, "propose", lambda *_: pytest.fail("dismissed fix offered"))
+    assert cli.main(["fix", root, "--plain"]) == 0
+    assert "1 dismissed" in capsys.readouterr().out
+    assert not list(app.root.iterdir())
+    saved = (local_state.folder() / "dismissals.dat").read_bytes()
+    assert b"hiddenSecret123" not in saved and b"a.js" not in saved
+    target = app.root.with_name("new")
+    target.mkdir()
+    assert not local_state.load(target).records
+    assert cli.main(["move-project", root, str(target)]) == 0
+    assert not local_state.load(app.root).records
+    assert cli.main(["restore", code, str(target)]) == 0
+    assert not local_state.load(target).records
+
+
+def test_line_and_span_edits(app):
+    state = local_state.load(app.root)
+    for f in (finding(), finding(start=0, end=15)):
+        identity = fingerprints(app, [f], state.key)[0]
+        assert identity
+        state.records[identity] = ""
+        moved = app.with_file("a.js", "// hi\n" + app.files["a.js"])
+        later = replace(f, line=2, start=6, end=21) if f.end else replace(f, line=2)
+        assert visible(moved, ScanResult([later]), state).dismissed == 1
+        changed = app.with_file("a.js", "hiddenSecret124\n")
+        assert visible(changed, ScanResult([f]), state).dismissed == 0
+
+
+def test_whole_file_and_unreadable(app):
+    f = finding(rule_id="breaksec.t13.env-file-tracked")
+    state = local_state.load(app.root)
+    state.records[fingerprints(app, [f], state.key)[0]] = ""
+    assert visible(app, ScanResult([f]), state).dismissed == 1
+    changed = app.with_file("a.js", app.files["a.js"] + "new\n")
+    assert visible(changed, ScanResult([f]), state).dismissed == 0
+    assert visible(replace(app, files={}), ScanResult([f]), state).dismissed == 0
+
+
+def test_duplicates_do_not_inherit_each_others_dismissals(app):
+    state = local_state.load(app.root)
+    repo = app.with_file("a.js", "first\nbad()\nsecond\nbad()\n")
+    result = ScanResult([finding(2), finding(4)])
+    ids = fingerprints(repo, result.findings, state.key)
+    assert ids[0] != ids[1]
+    state.records[ids[0]] = ""
+    assert [f.line for f in visible(repo, result, state).findings] == [4]
+    assert visible(repo, ScanResult([finding(4)]), state).dismissed == 0
+    changed = repo.with_file("a.js", "second\nbad()\nfirst\nbad()\n")
+    assert visible(changed, result, state).dismissed == 0
+
+
+def test_ambiguous_prefix_and_stale_id(app):
+    codes = ["12345678a", "12345678b"]
+    assert list(sorted(short_ids(codes).values())) == codes
+    assert cli.main(["dismiss", "stale", str(app.root)]) == 2
+    assert not local_state.load(app.root).records
+
+
+@pytest.mark.parametrize("damage", ["key", "dismissals.dat", "missing", "large"])
+def test_corruption_warns_and_shows_all(app, damage):
+    state = local_state.load(app.root)
+    state.records[fingerprints(app, [finding()], state.key)[0]] = ""
+    state.save(app.root)
+    home = local_state.folder()
+    if damage == "missing":
+        (home / "key").unlink()
+    elif damage == "large":
+        (home / "dismissals.dat").write_bytes(b"x" * (local_state.LIMIT + 1))
+    else:
+        (home / damage).write_bytes(b"x" * 32)
+    shown = visible(app, ScanResult([finding()]), read_state(app))
+    assert shown.findings == [finding()] and shown.warnings and not shown.dismissed
+
+
+def test_no_links_or_state_inside_project(app, monkeypatch):
+    home = local_state.folder()
+    state = local_state.load(app.root)
+    victim = home.parent / "victim"
+    victim.write_bytes(b"unchanged")
+    os.link(victim, home / "dismissals.dat")
+    assert read_state(app) is None
+    with pytest.raises(ValueError):
+        state.save(app.root)
+    assert victim.read_bytes() == b"unchanged"
+    monkeypatch.setattr(local_state, "folder", lambda: app.root / "private")
+    assert read_state(app) is None
+    assert not list(app.root.iterdir())
+
+
+def test_directory_link(app):
+    try:
+        local_state.folder().symlink_to(app.root, target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot create directory symlinks here")
+    assert read_state(app) is None
+    assert not list(app.root.iterdir())
+
+
+def test_stale_update_cannot_erase_other_changes(app):
+    first = local_state.load(app.root)
+    second = local_state.load(app.root)
+    first.records["a" * 64] = "saved"
+    first.save(app.root)
+    with pytest.raises(ValueError):
+        second.save(app.root)
+    assert local_state.load(app.root).records == first.records
