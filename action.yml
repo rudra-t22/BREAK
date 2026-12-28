@@ -1,0 +1,87 @@
+name: BREAK
+description: Finds security mistakes that are common in AI-generated web apps
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  path:
+    description: The folder to scan, inside the workspace
+    default: "."
+  fail-on:
+    description: >-
+      "findings" fails if BREAK finds a problem or could not check everything.
+      "never" only reports.
+    default: findings
+
+outputs:
+  result:
+    description: '"clean", "findings" or "incomplete"'
+    value: ${{ steps.scan.outputs.result }}
+
+# Inputs reach the scripts as environment variables. Written into the script text itself, an
+# input could add commands of its own.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.14"
+        update-environment: false
+      id: python
+
+    # Everything comes from the action's own files, and pip checks the hash of each package.
+    - name: Install BREAK
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+      run: |
+        cd "$GITHUB_ACTION_PATH" # out of the scanned repo
+        "$PYTHON" -I installer/install.py --folder "$RUNNER_TEMP/breaksec" </dev/null
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        case "$FAIL_ON" in
+          findings | never) ;;
+          *) echo "::error::fail-on must be 'findings' or 'never'"; exit 2 ;;
+        esac
+
+        # A link in the scanned repo must not lead the scan to other files of this computer.
+        root=$(cd -P -- "$GITHUB_WORKSPACE" && pwd -P)
+        folder=$(cd -P -- "$root/$SCAN_PATH" 2>/dev/null && pwd -P) || folder=
+        case "$folder/" in
+          "$root"/*) ;;
+          *) echo "::error::path must be a folder inside the workspace"; exit 2 ;;
+        esac
+
+        breaksec="$RUNNER_TEMP/breaksec/bin/breaksec"
+        if [ "$RUNNER_OS" = Windows ]; then breaksec="$breaksec.cmd"; fi
+
+        # GitHub obeys lines that start with "::", and "##[" anywhere in a line. A file name in
+        # the scanned repo could contain those. So GitHub stops listening until it sees a random
+        # word that the repo can't know.
+        token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        test "${#token}" -eq 32
+        code=0
+        echo "::stop-commands::$token"
+        "$breaksec" scan "$folder" --plain --details 2>&1 || code=$?
+        echo
+        echo "::$token::"
+
+        case "$code" in
+          0) result=clean ;;
+          1) result=findings; text="BREAK found problems. See the list in this step's log." ;;
+          2) result=incomplete; text="BREAK could not check everything. See this step's log." ;;
+          *) echo "::error::BREAK stopped with an error ($code)"; exit 2 ;;
+        esac
+        echo "result=$result" >> "$GITHUB_OUTPUT"
+        if [ "$code" -eq 0 ]; then exit 0; fi
+        if [ "$FAIL_ON" = never ]; then echo "::warning::$text"; exit 0; fi
+        echo "::error::$text"
+        exit "$code"

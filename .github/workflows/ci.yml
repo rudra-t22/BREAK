@@ -1,0 +1,147 @@
+name: CI
+
+# Every action is pinned to a full commit, because a tag can be moved to other code.
+# The jobs get no secrets and may only read this repo.
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: "3.12", bin: Scripts }
+          - { os: windows-latest, python: "3.14", bin: Scripts }
+          - { os: macos-latest, python: "3.12", bin: bin }
+          - { os: macos-latest, python: "3.14", bin: bin }
+          - { os: ubuntu-latest, python: "3.12", bin: bin }
+          - { os: ubuntu-latest, python: "3.13", bin: bin }
+          - { os: ubuntu-latest, python: "3.14", bin: bin }
+    env:
+      PY: .venv/${{ matrix.bin }}/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the locked packages, with their hashes
+        run: |
+          python -m venv .venv
+          "$PY" -m pip install --disable-pip-version-check --require-hashes \
+            -r requirements.txt -r requirements-build.txt -r requirements-dev.txt
+
+      - name: Lint
+        run: |
+          "$PY" -m ruff check .
+          "$PY" -m ruff format --check .
+
+      # tests/core/test_demo.py skips itself here: it needs Node, see the job below.
+      - name: Test
+        run: '"$PY" -m pytest -q'
+
+      - name: Install BREAK as a user does (macOS and Linux)
+        if: runner.os != 'Windows'
+        run: |
+          export HOME="$RUNNER_TEMP/home" XDG_DATA_HOME=""
+          mkdir "$HOME"
+          echo y | ./install.sh
+          code=0
+          "$HOME/.local/bin/breaksec" scan demo --plain || code=$?
+          test "$code" -eq 1 # 1 means: problems found, as they should be in the demo
+          echo y | ./install.sh --uninstall
+          test ! -e "$HOME/.local/bin/breaksec"
+          test ! -e "$HOME/.local/share/breaksec"
+
+      # Nobody answers its question about the PATH here, so it leaves the PATH alone.
+      - name: Install BREAK as a user does (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'breaksec'
+          '' | .\install.cmd --folder $folder
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "$folder\bin\breaksec.cmd" scan demo --plain
+          if ($LASTEXITCODE -ne 1) { exit 1 } # 1 means: problems found, as they should be
+          exit 0
+
+  demo:
+    name: Demo app, before and after the fixes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install the locked packages, with their hashes
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check --require-hashes \
+            -r requirements.txt -r requirements-dev.txt
+      - name: Install the demo's packages, without running their install scripts
+        working-directory: demo
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # The test skips itself if something is missing. Here that must be an error.
+      - name: Test the demo
+        run: |
+          test -f demo/node_modules/vitest/vitest.mjs
+          .venv/bin/python -m pytest -q tests/core/test_demo.py
+
+  action:
+    name: The GitHub Action, on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The demo has problems, so this must fail
+        id: strict
+        continue-on-error: true
+        uses: ./
+        with:
+          path: demo
+      - name: Check that it failed because of the findings
+        env:
+          OUTCOME: ${{ steps.strict.outcome }}
+          RESULT: ${{ steps.strict.outputs.result }}
+        run: test "$OUTCOME" = failure && test "$RESULT" = findings
+      - name: With "never", the same problems don't fail
+        uses: ./
+        with:
+          path: demo
+          fail-on: never

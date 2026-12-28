@@ -3,3 +3,5 @@
 pytest==9.2.0
 ruff==0.17.8
 pip-tools==7.7.0
+# These tools need it on Windows only. It is named here so that the lock file says so too.
+colorama==0.4.6 ; sys_platform == "win32"
