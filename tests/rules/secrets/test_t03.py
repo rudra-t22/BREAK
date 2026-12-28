@@ -105,6 +105,25 @@ def test_code(code, expected):
     assert lines(f"const a = {code}") == expected
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    ["NEXT_PUBLIC_", "VITE_", "REACT_APP_", "EXPO_PUBLIC_", "PUBLIC_"]
+    + ["NUXT_PUBLIC_", "GATSBY_"],
+)
+def test_every_public_prefix(prefix):
+    env = Repo(Path(), {".env": f"{prefix}OPENAI_API_KEY=fake-value"})
+    code = Repo(Path(), {"a.ts": f"const a = import.meta.env.{prefix}OPENAI_API_KEY"})
+    for found in (check(env), check(code)):
+        assert [f.line for f in found] == [1]
+        assert prefix in found[0].message and prefix in found[0].guidance
+    assert lines(f"const a = process.env.MY_{prefix}OPENAI_API_KEY") == []
+
+
+def test_sveltekit_import():
+    text = 'import {\n  PUBLIC_OPENAI_API_KEY,\n} from "$env/static/public";'
+    assert lines(text) == [2]
+
+
 def encoded(data):
     return urlsafe_b64encode(data).decode().rstrip("=")
 
@@ -155,6 +174,8 @@ HOSTILE += [
     "Response.json({",
     "={process.env.OPENAI_KEY}",
 ]
+HOSTILE += ["{", "{ VITE_OPENAI_API_KEY, ", "import.meta.env.VITE_", '"process.env.A": ']
+HOSTILE += ["const {VITE_OPENAI_KEY} = import.meta.env\n", "{" + "a," * 999]
 HOSTILE += ["postgres://", "postgres://a:aaaa@", "<A b={process.env.OPENAI_API_KEY}/>\n"]
 # Here A is a real client component, so every tag is looked at closely.
 HOSTILE += ["import {A} from './c';" + "<A b={process.env.OPENAI_API_KEY}/>" * 5000]
@@ -172,6 +193,7 @@ def test_hostile_files_are_not_slow(piece):
             {
                 "a.ts": text,
                 "next.config.js": text,
+                "vite.config.ts": text,
                 "c.ts": "'use client'",
                 ".env": text,
                 "b/.env": "NEXT_PUBLIC_A=" + text,
