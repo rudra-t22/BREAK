@@ -1,0 +1,69 @@
+# Threat 9: guessable login codes. Python's random module and the clock can be predicted.
+# Random numbers have many harmless uses (games, shuffles), so the value must also have a name
+# that shows a security purpose. SystemRandom and the secrets module are safe and not matched.
+rules:
+  - id: breaksec.t09.python-guessable-code
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This login code, token or password comes from Python's random module or the clock. Both
+      can be guessed, so an attacker may work out the code and log in as someone else.
+    metadata:
+      label: detect-only
+      cwe: "CWE-338: Use of Cryptographically Weak Pseudo-Random Number Generator (PRNG)"
+      owasp: "A07:2025 Authentication Failures"
+      guidance: >-
+        Use the secrets module: secrets.randbelow(900000) + 100000 for a 6-digit code, or
+        secrets.token_urlsafe(32) for a token or password. Also check two things that BREAK
+        can't: codes must expire within minutes, and wrong guesses must be limited (for
+        example 5 tries per code).
+    patterns:
+      - pattern-either:
+          - pattern: random.randint(...)
+          - pattern: random.randrange(...)
+          - pattern: random.random()
+          - pattern: random.choice(...)
+          - pattern: random.choices(...)
+          - pattern: random.sample(...)
+          - pattern: random.getrandbits(...)
+          - pattern: time.time()
+          - pattern: time.time_ns()
+      # A yes/no choice is not a code.
+      - pattern-not-inside: random.random() < $LIMIT
+      - pattern-not-inside: random.random() > $LIMIT
+      # The time added to something is an expiry date: token_expires = time.time() + 600
+      - pattern-not-inside: time.time() + $N
+      - pattern-not-inside: time.time() - $N
+      - pattern-either:
+          - patterns: # stored under a security name
+              - pattern-either:
+                  - pattern-inside: $NAME = $VALUE
+                  - pattern-inside: $NAME += $VALUE
+                  - pattern-inside: $OBJECT.$NAME = $VALUE
+                  - pattern-inside: '$OBJECT["$NAME"] = $VALUE'
+                  - pattern-inside: '{..., "$NAME": $VALUE, ...}'
+                  - pattern-inside: $CALL(..., $NAME=$VALUE, ...)
+              - metavariable-regex: &security-name
+                  metavariable: $NAME
+                  # (?x) allows spaces and comments; (?i) ignores upper and lower case.
+                  regex: |
+                    (?xi) ^
+                    (?! .* (colou?r|design|theme|prompt|next|page|csrf_mask) _?token )
+                    (
+                      .* (password|passcode|passwd|otp|token|api_?key|secret_?key|client_secret)
+                    | .* session_?id
+                    | .* (login|sign_?(in|up)|auth|access|verif(y|ication)|confirm(ation)?|reset
+                         |recovery|backup|invite|security|magic|sms|email|2fa|mfa|one_?time) _?codes?
+                    | (new_|user_|temp_|random_)? (code|pin)
+                    | (.*_)? pin_?code
+                    )
+                    (_?(value|str|string|hash|digits?|\d+))? $
+          - patterns: # returned by a function that makes a code
+              - pattern-inside: |
+                  def $NAME(...):
+                    ...
+              - pattern-inside: return $RESULT
+              - metavariable-regex: *security-name
+              - metavariable-regex:
+                  metavariable: $NAME
+                  regex: (?i)^_*(gen|create|make|new|build|issue|(get_?)?random)

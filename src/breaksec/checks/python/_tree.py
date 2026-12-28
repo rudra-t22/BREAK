@@ -1,0 +1,166 @@
+"""Helpers for the Python checks. The scanned code is only parsed, never imported or run."""
+
+from __future__ import annotations
+
+import ast
+import re
+import warnings
+from collections.abc import Iterator
+from dataclasses import dataclass
+from functools import lru_cache
+
+from breaksec.models import Finding, Label, Repo
+
+Function = ast.FunctionDef | ast.AsyncFunctionDef
+_HTTP = {"route", "get", "post", "put", "patch", "delete", "api_route"}
+
+
+@lru_cache(maxsize=4096)
+def parse(text: str) -> ast.Module | None:
+    """None if Python can't read it. Semgrep reports such files as not fully analysed."""
+    try:
+        with warnings.catch_warnings():  # odd escapes in scanned code must not print
+            warnings.simplefilter("ignore")
+            return ast.parse(text.removeprefix("\ufeff"))
+    except (SyntaxError, RecursionError, MemoryError, ValueError):
+        return None
+
+
+def trees(repo: Repo) -> Iterator[tuple[str, str, ast.Module]]:
+    for path, text in repo.files.items():
+        if path.lower().endswith(".py") and (tree := parse(text)):
+            yield path, text, tree
+
+
+def functions(tree: ast.Module) -> list[Function]:
+    return [node for node in ast.walk(tree) if isinstance(node, Function)]
+
+
+def walk(root: ast.AST) -> tuple[ast.AST, ...]:
+    """Like ast.walk, but not into functions defined inside: each of those is looked at by itself.
+    So every line is read once, and a hostile file with 90 nested functions stays quick."""
+    if isinstance(root, Function):
+        return _walk_function(root)
+    return _walk(root)
+
+
+def _walk(root: ast.AST) -> tuple[ast.AST, ...]:
+    nodes = [root]
+    for node in nodes:  # the list grows while we read it
+        for name in node._fields:
+            value = getattr(node, name, None)
+            for child in value if isinstance(value, list) else (value,):
+                if isinstance(child, ast.AST) and not isinstance(child, Function):
+                    nodes.append(child)
+    return tuple(nodes)
+
+
+_walk_function = lru_cache(maxsize=512)(_walk)  # several checks read the same function
+
+
+def dotted(node: ast.AST) -> str:
+    """`app.route("/x")` -> "app.route", `User.query.get` -> "User.query.get"."""
+    parts = []
+    while isinstance(node, ast.Attribute | ast.Call | ast.Subscript):
+        if isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+        node = node.func if isinstance(node, ast.Call) else node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def names(node: ast.AST) -> set[str]:
+    """Every variable, attribute and keyword name in this piece of code."""
+    found = set()
+    for child in walk(node):
+        if isinstance(child, ast.Name):
+            found.add(child.id)
+        elif isinstance(child, ast.Attribute) and dotted(child) != "db.session":
+            found.add(child.attr)
+        elif isinstance(child, ast.keyword) and child.arg:
+            found.add(child.arg)
+        elif isinstance(child, ast.arg):
+            found.add(child.arg)
+    return found
+
+
+def text_of(node: ast.AST | None) -> str:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+
+
+def keyword(call: ast.Call, name: str) -> ast.expr | None:
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+@dataclass(frozen=True)
+class Route:
+    url: str
+    owner: str  # the app, blueprint or router: "app" in @app.route
+    call: ast.Call
+
+
+def routes(function: Function) -> list[Route]:
+    """The @app.route("/x") and @router.get("/x") decorators of a function."""
+    found = []
+    for d in function.decorator_list:
+        if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in _HTTP:
+            url = text_of(d.args[0] if d.args else keyword(d, "path"))
+            if url.startswith("/") or url == "":
+                found.append(Route(url, dotted(d.func.value), d))
+    return found
+
+
+@lru_cache(maxsize=512)
+def assignments(function: Function) -> list[tuple[list[str], ast.expr]]:
+    """(names, value) for each `a = value`, `for a in value` and `with value as a`, in order."""
+    found = []
+    for node in walk(function):
+        if isinstance(node, ast.Assign):
+            found.append((node.lineno, node.targets, node.value))
+        elif isinstance(node, ast.AnnAssign | ast.NamedExpr | ast.AugAssign) and node.value:
+            found.append((node.lineno, [node.target], node.value))
+        elif isinstance(node, ast.For | ast.AsyncFor | ast.comprehension):
+            found.append((node.iter.lineno, [node.target], node.iter))
+        elif isinstance(node, ast.withitem) and node.optional_vars:
+            found.append((node.context_expr.lineno, [node.optional_vars], node.context_expr))
+    found.sort(key=lambda item: item[0])
+    result = []
+    for _, targets, value in found:
+        plain = [n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)]
+        result.append((plain, value))
+    return result
+
+
+_REQUEST_DATA = re.compile(
+    r"(?:^|\.)request\.(?:json|form|args|values|data|POST|GET|body|query_params|get_json)(?:\.|$)"
+)
+
+
+def reads_request(node: ast.AST, tainted: set[str]) -> bool:
+    """Does this code use what the browser sent, directly or through a variable?"""
+    for child in ast.walk(node):
+        if isinstance(child, ast.Name) and child.id in tainted:
+            return True
+        if isinstance(child, ast.Attribute) and _REQUEST_DATA.search(dotted(child)):
+            return True
+    return False
+
+
+def passes_on(value: ast.expr, tainted: set[str]) -> bool:
+    """Is the result still what the sender typed? data["items"] and name.strip() are.
+    db.get(Product, item.id), Form(request.POST) and clean(name) are not."""
+    if isinstance(value, ast.Await):
+        value = value.value
+    if not isinstance(value, ast.Call):
+        return True
+    if dotted(value).split(".")[-1] in ("str", "int", "float", "dict", "loads", "json", "get_json"):
+        return True
+    return isinstance(value.func, ast.Attribute) and reads_request(value.func.value, tainted)
+
+
+def finding(
+    rule: str, path: str, line: int, message: str, guidance: str, cwe: str, owasp: str,
+    label: Label = Label.DETECT_ONLY,
+) -> Finding:  # fmt: skip
+    return Finding(f"breaksec.{rule}", path, line, message, guidance, label, cwe, owasp)
