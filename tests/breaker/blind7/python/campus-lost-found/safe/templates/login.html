@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<form method="post">
+  <input name="email" type="email" required>
+  <input name="password" type="password" required>
+  <button>Log in</button>
+</form>
+<form method="post" action="{{ url_for('auth.join') }}">
+  <input name="name" required placeholder="Name">
+  <input name="email" type="email" required>
+  <input name="password" type="password" minlength="10" required>
+  <button>Join</button>
+</form>
+{% endblock %}

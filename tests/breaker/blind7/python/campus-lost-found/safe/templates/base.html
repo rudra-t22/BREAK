@@ -1,0 +1,13 @@
+<!doctype html>
+<title>Campus Lost &amp; Found</title>
+<nav>
+  <a href="{{ url_for('index') }}">Found items</a>
+  {% if g.student %}
+    <a href="{{ url_for('new_item') }}">I found something</a>
+    {% if g.student.is_desk_staff %}<a href="{{ url_for('desk') }}">Desk</a>{% endif %}
+  {% else %}
+    <a href="{{ url_for('auth.login') }}">Log in</a>
+  {% endif %}
+</nav>
+{% for message in get_flashed_messages() %}<p class="flash">{{ message }}</p>{% endfor %}
+{% block content %}{% endblock %}

@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Bean Box</title>
+<h1>Fresh this week</h1>
+{% for coffee in coffees %}
+<form method="post" action="{{ url_for('shop.add_to_cart') }}">
+  <b>{{ coffee.name }}</b> ({{ coffee.origin }}) ${{ "%.2f"|format(coffee.price_cents / 100) }}
+  <input type="hidden" name="coffee_id" value="{{ coffee.id }}">
+  <button>Add a bag</button>
+</form>
+{% endfor %}

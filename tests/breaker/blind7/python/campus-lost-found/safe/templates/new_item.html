@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<form method="post" enctype="multipart/form-data">
+  <input name="title" placeholder="Blue umbrella" required>
+  <input name="place" placeholder="Library, 2nd floor">
+  <textarea name="description"></textarea>
+  <input type="file" name="photo" accept="image/*">
+  <button>Add</button>
+</form>
+{% endblock %}

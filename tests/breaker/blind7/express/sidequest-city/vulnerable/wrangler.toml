@@ -1,0 +1,9 @@
+name = "sidequest-city"
+main = "src/index.ts"
+compatibility_date = "2024-11-20"
+compatibility_flags = ["nodejs_compat"]
+
+# The publishable key only gives the access that the database policies allow
+[vars]
+SUPABASE_URL = "https://qzvhkrtmwplxbnce.supabase.example"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_7hT2kVq9XcLr4MwZ1sNd8A"

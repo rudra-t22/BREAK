@@ -1,0 +1,9 @@
+<!doctype html>
+<title>Log in</title>
+{% for m in get_flashed_messages() %}<p>{{ m }}</p>{% endfor %}
+<form method="post">
+  <input name="email" type="email" required>
+  <input name="password" type="password" minlength="10" required>
+  <label><input type="checkbox" name="new"> I'm new here</label>
+  <button>Continue</button>
+</form>

@@ -1,0 +1,21 @@
+{% load choir_text %}
+<!doctype html>
+<title>{{ evening.title }}</title>
+{% for message in messages %}<p>{{ message }}</p>{% endfor %}
+<h1>{{ evening.title }}</h1>
+<p>{{ evening.programme|linebreaks }}</p>
+<p>&euro;{{ evening.price }} per seat</p>
+<form method="post" action="{% url 'reserve' evening.pk %}">
+  {% csrf_token %}
+  {{ form }}
+  <button>Reserve and pay</button>
+</form>
+<h2>Guestbook</h2>
+{% for entry in entries %}
+  <blockquote>{{ entry.message|with_emphasis }} <cite>{{ entry.author.get_username }}</cite></blockquote>
+{% endfor %}
+<form method="post" action="{% url 'sign_guestbook' evening.pk %}">
+  {% csrf_token %}
+  {{ guestbook_form }}
+  <button>Sign</button>
+</form>

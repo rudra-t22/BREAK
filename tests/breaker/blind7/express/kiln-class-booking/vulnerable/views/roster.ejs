@@ -1,0 +1,7 @@
+<%- include('partials/head') %>
+<h1>Roster</h1>
+<table>
+  <% rows.forEach((r) => { %>
+    <tr><td><%= r.title %></td><td><%= r.starts_at %></td><td><%= r.name %></td><td><%= r.email %></td><td><%= r.seats %></td><td><%= r.status %></td></tr>
+  <% }) %>
+</table>

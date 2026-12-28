@@ -1,0 +1,17 @@
+{% load choir_text %}
+<!doctype html>
+<title>Choir evenings</title>
+{% for message in messages %}<p>{{ message }}</p>{% endfor %}
+<h1>{% note_icon %} Our evenings</h1>
+<ul>
+  {% for evening in evenings %}
+    <li><a href="{% url 'evening' evening.pk %}">{{ evening.title }}</a>, {{ evening.date }}</li>
+  {% endfor %}
+</ul>
+{% if user.is_authenticated %}
+<form method="post" action="{% url 'join_singers' %}">
+  {% csrf_token %}
+  <input name="code" placeholder="Singer code">
+  <button>Join the choir</button>
+</form>
+{% endif %}

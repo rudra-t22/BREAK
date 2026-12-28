@@ -1,0 +1,7 @@
+<%- include('partials/head') %>
+<h1>Upcoming classes</h1>
+<ul>
+  <% classes.forEach((c) => { %>
+    <li><a href="/classes/<%= c.id %>"><%= c.title %></a> on <%= c.starts_at %>, $<%= (c.price_cents / 100).toFixed(2) %></li>
+  <% }) %>
+</ul>

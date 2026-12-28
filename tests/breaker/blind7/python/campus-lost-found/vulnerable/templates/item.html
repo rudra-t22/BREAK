@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ item.title }}</h1>
+<p>Found at {{ item.place }} by {{ item.finder }}</p>
+{% if item.photo %}<img src="{{ url_for('static', filename='photos/' ~ item.photo) }}" alt="">{% endif %}
+<div class="description">{{ item.description | safe }}</div>
+{% if g.student and g.student.id == item.finder_id %}
+<form method="post" action="{{ url_for('mark_returned', item_id=item.id) }}"><button>It's back with its owner</button></form>
+{% endif %}
+{% endblock %}
