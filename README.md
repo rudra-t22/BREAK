@@ -76,6 +76,9 @@ breaksec fix               # the changes that BREAK can make itself; it asks bef
 - Every problem comes with the file, the line, and one sentence on what someone can do with it. "Could"
   means that BREAK isn't sure and you should check.
 - `breaksec scan --all` lists every problem, and `--details` also explains each one.
+- **A false alarm?** Each problem has an ID in brackets. `breaksec dismiss 69c07f48 --reason "..."` hides it,
+  `breaksec dismissed` lists what you hid, and `breaksec restore 69c07f48` brings it back. It also comes back
+  by itself when that code changes. This is saved on your computer, not in your project.
 - `breaksec scan C:\path\to\your\app` scans another folder.
 - `breaksec fix --patch-out fixes.patch` saves all fixes in a patch file and changes nothing else.
 - `breaksec scan --format json` gives output that other programs can read. Each finding has an `attack`

@@ -10,6 +10,7 @@ import re
 import secrets
 import stat
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -111,6 +112,8 @@ class State:
         if len(data) > LIMIT:
             raise ValueError("Too many dismissals")
         lock = home / "editing"
+        if lock.exists() and time.time() - lock.lstat().st_mtime > 60:
+            lock.unlink()  # left behind by a save that was interrupted
         with lock.open("xb"):
             pass
         try:

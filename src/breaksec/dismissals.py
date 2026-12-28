@@ -12,6 +12,19 @@ from breaksec.models import Finding, Repo, ScanResult
 WHOLE_FILE = {"breaksec.t14.firebase-rules-not-checked", "breaksec.t14.sql-not-checked"}
 
 
+def _block(lines: list[str], number: int) -> str:
+    """The line plus everything indented under it: a function's first line and its body."""
+    first = lines[number - 1]
+    indent = len(first) - len(first.lstrip())
+    end = number
+    while end < len(lines):
+        line = lines[end]
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        end += 1
+    return "\n".join([first.strip(), *lines[number:end]]).rstrip()
+
+
 def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
     """Return one private ID per finding. Empty means we cannot identify it safely."""
     result = [""] * len(findings)
@@ -34,7 +47,7 @@ def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
                 code = text[f.start : f.end]
             elif f.start == f.end == 0 and 1 <= f.line <= len(lines):
                 if f.line not in line_ids:
-                    code = lines[f.line - 1].strip()
+                    code = _block(lines, f.line)
                     line_ids[f.line] = digest(key, "line", code) if code else ""
                 code = line_ids[f.line]
                 if not code:
@@ -87,6 +100,8 @@ class View(ScanResult):
 
 def visible(repo: Repo, result: ScanResult, state: State | None) -> View:
     warnings = result.warnings
+    if not result.findings:  # nothing to hide, so damaged data doesn't matter either
+        return View([], warnings, result.unparsed, result.code_findings, result.test_files)
     if state is None:
         warnings = [*warnings, local_state.WARNING]
         kept = result.findings

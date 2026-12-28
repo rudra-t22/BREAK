@@ -48,7 +48,7 @@ def title(f: Finding) -> str:
 def finding_text(f: Finding) -> str:
     return (
         f"{printable_name(f.path)}:{f.line}  [{f.label}] {f.rule_id}{badge(f)}\n"
-        f"    {title(f)}{badge(f)}\n    {attack(f)}\n"
+        f"    {title(f)}\n    {attack(f)}\n"
         f"    {printable(f.message)}\n"
         f"    What to do: {printable(f.guidance)}\n"
         f"    {f.cwe} | {f.owasp}\n"

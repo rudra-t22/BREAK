@@ -206,3 +206,34 @@ def test_refuse_junction_even_if_link_creation_is_unavailable(app, monkeypatch):
     monkeypatch.setattr(Path, "is_junction", lambda path: path == home)
     assert read_state(app) is None
     assert not list(home.iterdir())
+
+
+def test_a_changed_body_brings_the_finding_back(app):
+    """Many checks report only the first line of a function."""
+    code = "import x\n\ndef admin():\n    show()\n\n    done()\n\ndef other():\n    a()\n"
+    repo = app.with_file("a.js", code)
+    f = finding(3)
+    state = local_state.load(app.root)
+    state.records[fingerprints(repo, [f], state.key)[0]] = ""
+
+    def dismissed(old, new):
+        return visible(repo.with_file("a.js", code.replace(old, new)), ScanResult([f]), state)
+
+    assert dismissed("    a()", "    b()").dismissed == 1  # another function
+    assert dismissed("done()", "delete_everyone()").dismissed == 0
+
+
+def test_an_interrupted_save_does_not_block_forever(app):
+    state = local_state.load(app.root)
+    state.records["a" * 64] = ""
+    lock = local_state.folder() / "editing"
+    lock.touch()
+    with pytest.raises(OSError):  # somebody else may be saving right now
+        state.save(app.root)
+    os.utime(lock, (1, 1))
+    state.save(app.root)
+    assert not lock.exists() and local_state.load(app.root).records
+
+
+def test_damaged_data_does_not_spoil_a_clean_scan(app):
+    assert not visible(app, ScanResult([]), None).warnings

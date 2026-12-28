@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:
         print(f"breaksec: {printable_name(str(error))}", file=sys.stderr)
         return 2
-    except Exception as error:
+    except Exception as error:  # Python would exit with 1, which means "findings left"
         print(f"breaksec: internal error ({type(error).__name__})", file=sys.stderr)
         return 2
 
