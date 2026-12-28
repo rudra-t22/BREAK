@@ -6,6 +6,7 @@ import re
 import pytest
 from rich.console import Console
 
+from breaksec.dismissals import View
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.priority import URGENCY
 from breaksec.report import TITLES
@@ -201,3 +202,21 @@ def test_first_screen_names_the_risk_and_marks_uncertainty():
     out = COLOUR.sub("", shown(s))
     assert "1. Strangers can use your admin tools" in out
     assert "2. Please check: Users could see each other's private data" in out
+
+
+def test_no_new_problems_never_looks_like_no_problems():
+    s = screen()
+    s.result(View([], changed=True, since=1_800_000_000, older=4), "app", 1, 0.1)
+    text = COLOUR.sub("", shown(s))
+    assert "Nothing new, but 4 older problem(s) are still there." in text
+    assert "found none of the mistakes" not in text
+
+    s = screen()
+    s.result(View([finding()], changed=True, since=1_800_000_000, older=4), "app", 1, 0.1)
+    text = COLOUR.sub("", shown(s))
+    assert "1 new since your last scan. Don't ship this yet" in text and "4 older" in text
+
+    s = screen()
+    s.result(View([], ["b.js was not read"], changed=True, since=1, older=4), "app", 1, 0.1)
+    text = COLOUR.sub("", shown(s))
+    assert "BREAK can't tell" in text and "4 older" in text

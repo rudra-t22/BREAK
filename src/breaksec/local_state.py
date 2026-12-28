@@ -74,13 +74,34 @@ def digest(key: bytes, *parts: str) -> str:
     return hmac.digest(key, json.dumps(parts).encode("ascii"), "sha256").hex()
 
 
-def _parse(key: bytes, data: bytes) -> dict[str, dict[str, str]]:
+def _sign(key: bytes, content: object) -> bytes:
+    """The content as JSON, after a signature that only this user's key can make."""
+    payload = json.dumps(content, sort_keys=True).encode("ascii")
+    data = hmac.new(key, payload, hashlib.sha256).hexdigest().encode() + b"\n" + payload
+    if len(data) > LIMIT:
+        raise ValueError("Too much to save")
+    return data
+
+
+def _verify(key: bytes, data: bytes) -> object:
     signature, _, payload = data.partition(b"\n")
     if not hmac.compare_digest(
         signature, hmac.new(key, payload, hashlib.sha256).hexdigest().encode()
     ):
         raise ValueError("Damaged data")
-    projects = json.loads(payload)
+    return json.loads(payload)
+
+
+def _write(home: Path, target: Path, data: bytes) -> None:
+    """Write a new file first and then swap it in, so that the old one is never half gone."""
+    with tempfile.NamedTemporaryFile(dir=home, delete_on_close=False) as stream:
+        stream.write(data)
+        stream.close()
+        Path(stream.name).replace(target)
+
+
+def _parse(key: bytes, data: bytes) -> dict[str, dict[str, str]]:
+    projects = _verify(key, data)
     if not isinstance(projects, dict):
         raise ValueError("Invalid data")
     for project, records in projects.items():
@@ -106,11 +127,7 @@ class State:
     def save(self, *roots: Path) -> None:
         home = _directory(*roots)
         target = home / "dismissals.dat"
-        payload = json.dumps(self.projects, sort_keys=True).encode("ascii")
-        signature = hmac.new(self.key, payload, hashlib.sha256).hexdigest().encode()
-        data = signature + b"\n" + payload
-        if len(data) > LIMIT:
-            raise ValueError("Too many dismissals")
+        data = _sign(self.key, self.projects)
         lock = home / "editing"
         if lock.exists() and time.time() - lock.lstat().st_mtime > 60:
             lock.unlink()  # left behind by a save that was interrupted
@@ -119,10 +136,7 @@ class State:
         try:
             if _read(target, LIMIT) != self.original or _read(home / "key", 32) != self.key:
                 raise ValueError("State changed while scanning")
-            with tempfile.NamedTemporaryFile(dir=home, delete_on_close=False) as stream:
-                stream.write(data)
-                stream.close()
-                Path(stream.name).replace(target)
+            _write(home, target, data)
             self.original = data
         finally:
             lock.unlink(missing_ok=True)
@@ -145,3 +159,45 @@ def load(root: Path, *others: Path) -> State:
         raise ValueError("Missing or damaged key")
     projects = _parse(key, data) if data is not None else {}
     return State(key, project_id(key, root), projects, data)
+
+
+@dataclass(frozen=True)
+class SavedScan:
+    """The last complete scan of a project, for `scan --changed`."""
+
+    when: int  # seconds since 1970
+    codes: frozenset[str]  # the ID of every finding, also of the dismissed ones
+
+
+def _scan_file(home: Path, project: str) -> Path:
+    return home / f"scan-{project[:32]}.dat"
+
+
+def load_scan(state: State, root: Path) -> SavedScan | None:
+    home = _directory(root)
+    data = _read(_scan_file(home, state.project), LIMIT)
+    if data is None:
+        return None
+    saved = _verify(state.key, data)
+    # The project is part of the signed content, so a file can't be passed off as another's.
+    if not isinstance(saved, dict) or saved.get("project") != state.project:
+        raise ValueError("Invalid saved scan")
+    return SavedScan(int(saved["when"]), frozenset(saved["codes"]))
+
+
+def save_scan(state: State, root: Path, scan: SavedScan) -> None:
+    home = _directory(root)
+    target = _scan_file(home, state.project)
+    _check(target)
+    content = {"project": state.project, "when": scan.when, "codes": sorted(scan.codes)}
+    _write(home, target, _sign(state.key, content))
+
+
+def move_scan(state: State, old: Path, new: Path) -> bool:
+    """Take the saved scan along when a project moves. Was there one?"""
+    scan = load_scan(state, old)
+    if scan is None:
+        return False
+    save_scan(State(state.key, project_id(state.key, new), {}, None), new, scan)
+    _scan_file(_directory(old, new), state.project).unlink()
+    return True

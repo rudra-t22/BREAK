@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
+from datetime import UTC, datetime
 
-from breaksec.dismissals import badge, count
+from breaksec.dismissals import View, badge, comparison, count
 from breaksec.models import Finding, ScanResult
 from breaksec.priority import attack
 from breaksec.safety import printable, printable_name
@@ -72,12 +73,14 @@ def as_text(result: ScanResult, details: bool = False) -> str:
 def footer(result: ScanResult) -> str:
     """Warnings and the total. Every command prints this, so nothing is skipped silently."""
     lines = [f"warning: {printable_name(w)}" for w in result.warnings]
+    lines += comparison(result)
     lines.append(f"{count(result)} dismissed.")
     if result.test_files:
         lines.append(about_tests(result))
     if result.warnings:
         lines.append("INCOMPLETE: some things were not checked. See the warnings above.")
-    lines.append(f"{len(result.findings)} finding(s). {DISCLAIMER}")
+    new = "new " if isinstance(result, View) and result.since else ""
+    lines.append(f"{len(result.findings)} {new}finding(s). {DISCLAIMER}")
     return "\n".join(lines)
 
 
@@ -94,4 +97,8 @@ def as_json(result: ScanResult) -> str:
         "note": DISCLAIMER,
         "dismissed": count(result),
     }
+    if isinstance(result, View) and result.changed:
+        made = result.since
+        data["compared_with"] = datetime.fromtimestamp(made, UTC).isoformat() if made else None
+        data["older"] = result.older
     return json.dumps(data, indent=2)

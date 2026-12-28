@@ -76,6 +76,8 @@ breaksec fix               # the changes that BREAK can make itself; it asks bef
 - Every problem comes with the file, the line, and one sentence on what someone can do with it. "Could"
   means that BREAK isn't sure and you should check.
 - `breaksec scan --all` lists every problem, and `--details` also explains each one.
+- **Did your AI just change something?** `breaksec scan --changed` shows only what is new since your last
+  complete scan, and says how many older problems are still there.
 - **A false alarm?** Each problem has an ID in brackets. `breaksec dismiss 69c07f48 --reason "..."` hides it,
   `breaksec dismissed` lists what you hid, and `breaksec restore 69c07f48` brings it back. It also comes back
   by itself when that code changes. This is saved on your computer, not in your project.

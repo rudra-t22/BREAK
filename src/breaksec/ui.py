@@ -20,7 +20,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from breaksec import priority, report
-from breaksec.dismissals import badge, count
+from breaksec.dismissals import View, badge, comparison, count
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.safety import printable, printable_name
 
@@ -89,6 +89,12 @@ class Screen:
         if count(result) and not result.findings and not result.warnings:
             verdict = "All findings are dismissed. Run breaksec dismissed to review them."
             colour = "yellow"
+        if isinstance(result, View) and result.since:
+            if result.findings:
+                verdict = f"{len(result.findings)} new since your last scan. {verdict}"
+            elif result.older and not result.warnings:
+                verdict = f"Nothing new, but {result.older} older problem(s) are still there."
+                colour = "yellow"
         self.console.print(_safe(verdict, f"bold {colour}"))
         self.console.print()
         groups = priority.most_urgent(result.findings)
@@ -152,6 +158,8 @@ class Screen:
                 if number:
                     line.append(f"{symbol} {number} {words.lower()}   ", style=f"bold {colour}")
             self.console.print(line or _safe("No findings left to review.", "bold"))
+        for line in comparison(result):
+            self.console.print(_safe(line))
         self.console.print(_safe(f"{count(result)} dismissed.", "dim"))
         for warning in result.warnings:
             self.console.print(_safe(f"! {printable_name(warning)}", "yellow"))

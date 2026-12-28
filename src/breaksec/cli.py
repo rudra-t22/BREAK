@@ -15,7 +15,15 @@ from pathlib import Path
 
 from breaksec import local_state
 from breaksec.diff import unified_diff
-from breaksec.dismissals import fingerprints, read_state, short_ids, visible
+from breaksec.dismissals import (
+    fingerprints,
+    only_new,
+    read_scan,
+    read_state,
+    remember,
+    short_ids,
+    visible,
+)
 from breaksec.engine import propose, scan, verify
 from breaksec.models import Finding, Repo, ScanResult
 from breaksec.priority import most_urgent
@@ -99,6 +107,9 @@ def _arguments() -> argparse.ArgumentParser:
     scan_cmd.add_argument(
         "--details", action="store_true", help="also explain each problem and how to fix it"
     )
+    scan_cmd.add_argument(
+        "--changed", action="store_true", help="only what is new since your last complete scan"
+    )
     prompt_cmd = commands.add_parser(
         "prompt", help="write a text for your AI coding tool, so that it can fix the problems"
     )
@@ -129,17 +140,38 @@ def _arguments() -> argparse.ArgumentParser:
     return parser
 
 
-def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) -> ScanResult:
+def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) -> int:
+    """Always the whole repo: a change in one file can cause a problem in another."""
+    now = int(time.time())
     if args.format == "json":
         result = scan(repo)
-        print(as_json(visible(repo, result, read_state(repo))))
-        return result
-    with screen.busy("Scanning...") as tell:
-        result = scan(repo, tell)
-    shown = visible(repo, result, read_state(repo))
-    show = "details" if args.details else "all" if args.all else "first"
-    screen.result(shown, repo.root.name, len(repo.files), time.monotonic() - start, show)
-    return result
+    else:
+        with screen.busy("Scanning...") as tell:
+            result = scan(repo, tell)
+    state = read_state(repo)
+    if args.changed:
+        shown = only_new(repo, result, state, read_scan(repo, state))
+    else:
+        shown = visible(repo, result, state)
+    if args.format == "json":
+        print(as_json(shown))
+    else:
+        show = "details" if args.details else "all" if args.all else "first"
+        screen.result(shown, repo.root.name, len(repo.files), time.monotonic() - start, show)
+    saved = remember(repo, result, state, now)
+    if not saved and not result.warnings:
+        print("Could not save this scan for a later --changed.", file=sys.stderr)
+    if not args.changed:
+        return _exit_code(result)
+    if result.warnings:
+        print("This scan is incomplete, so BREAK won't compare with it later.", file=sys.stderr)
+    return 2 if result.warnings else 1 if shown.findings else 0
+
+
+def _exit_code(result: ScanResult) -> int:
+    if result.findings:
+        return 1
+    return 2 if result.warnings else 0
 
 
 def _prompt(repo: Repo, args: argparse.Namespace) -> ScanResult:
@@ -183,8 +215,12 @@ def _manage(args: argparse.Namespace) -> int:
             raise ValueError("Expected a folder")
         state = local_state.load(root, target)
         new = local_state.project_id(state.key, target)
-        if not state.records or state.projects.get(new):
-            print("No saved dismissals to move, or the destination already has some.")
+        if state.projects.get(new):
+            print("The destination already has dismissals.")
+            return 2
+        scan_moved = new != state.project and local_state.move_scan(state, root, target)
+        if not state.records and not scan_moved:
+            print("Nothing was saved for that folder.")
             return 2
         state.projects[new] = state.projects.pop(state.project)
         state.save(root, target)
@@ -266,8 +302,8 @@ def _run(args: argparse.Namespace) -> int:
     start = time.monotonic()
     repo = load_repo(args.repo)
     if args.command == "scan":
-        result = _scan(repo, args, screen, start)
-    elif args.command == "prompt":
+        return _scan(repo, args, screen, start)
+    if args.command == "prompt":
         result = _prompt(repo, args)
     elif args.patch_out:
         result = _save_patch(repo, args, screen)
@@ -275,6 +311,4 @@ def _run(args: argparse.Namespace) -> int:
         _, result = fix_repo(repo, approve=ask, write=True, screen=screen, respect_dismissals=True)
         screen.footer(result)
         screen.say("Now run your own tests.")
-    if result.findings:
-        return 1
-    return 2 if result.warnings else 0
+    return _exit_code(result)
