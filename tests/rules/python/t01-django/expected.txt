@@ -1,0 +1,2 @@
+shop/views.py:7 t01
+shop/views.py:11 t01

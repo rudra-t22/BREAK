@@ -1,0 +1,4 @@
+app.py:7 t03
+app.py:8 t03
+app.py:9 t03
+mysite/settings.py:1 t03

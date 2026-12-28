@@ -1,0 +1,98 @@
+# Threat 11: user text that reaches a page without being escaped.
+rules:
+  - id: breaksec.t11.python-unescaped-html
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      Text from a user is put into the page as real HTML. An attacker can type a script there,
+      and it then runs in other visitors' browsers and can take over their accounts.
+    metadata:
+      label: detect-only
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation (Cross-site Scripting)"
+      owasp: "A05:2025 Injection"
+      guidance: >-
+        Don't mark user text as safe. Show it with a template ({{ text }} escapes by itself),
+        or escape it first with markupsafe.escape(text) or html.escape(text).
+    pattern-sources: &sources
+      - pattern: flask.request.$ANY
+      - pattern: request.args
+      - pattern: request.form
+      - pattern: request.values
+      - pattern: request.json
+      - pattern: request.get_json(...)
+      - pattern: request.GET
+      - pattern: request.POST
+      - pattern: request.query_params
+      - pattern: request.cookies
+      - pattern: request.path_params
+      - pattern: streamlit.text_input(...)
+      - pattern: streamlit.text_area(...)
+      - pattern: streamlit.chat_input(...)
+      - patterns: # the values that a route gets from the address or the body
+          - pattern-inside: |
+              @$APP.$METHOD($URL, ...)
+              def $FUNC(..., $ARG, ...):
+                ...
+          - pattern-not-inside: |
+              def $FUNC(..., $ARG: int, ...):
+                ...
+          - metavariable-regex: { metavariable: $METHOD, regex: "^(route|get|post|put|patch)$" }
+          - metavariable-regex: { metavariable: $URL, regex: "^[^<]{0,300}(<(?!int:)[^<]{0,100}){0,9}$|\\{" }
+          - focus-metavariable: $ARG
+    pattern-sanitizers: &sanitizers
+      - pattern: markupsafe.escape(...)
+      - pattern: flask.escape(...)
+      - pattern: html.escape(...)
+      - pattern: django.utils.html.escape(...)
+      - pattern: django.utils.html.format_html(...)
+      - pattern: bleach.clean(...)
+      - pattern: nh3.clean(...)
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: len(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: markupsafe.Markup($X)
+              - pattern: flask.Markup($X)
+              - pattern: django.utils.safestring.mark_safe($X)
+              - pattern: fastapi.responses.HTMLResponse($X, ...)
+              - pattern: fastapi.responses.HTMLResponse(content=$X, ...)
+              - pattern: django.http.HttpResponse(f"...", ...)
+              - pattern: streamlit.markdown($X, ..., unsafe_allow_html=True)
+          - focus-metavariable: $X
+      - patterns: # Flask sends a returned text as a web page
+          - pattern-inside: |
+              @$APP.route(...)
+              def $FUNC(...):
+                ...
+          - pattern: return $X
+          - metavariable-pattern:
+              metavariable: $X
+              patterns:
+                - pattern-regex: ^f["'][^\n]{0,200}<[a-zA-Z]
+          - focus-metavariable: $X
+
+  - id: breaksec.t11.python-template-injection
+    languages: [python]
+    severity: ERROR
+    mode: taint
+    message: >-
+      Text from a user becomes part of the template itself. An attacker can write template code
+      there and run their own code on your server.
+    metadata:
+      label: detect-only
+      cwe: "CWE-1336: Improper Neutralization of Special Elements Used in a Template Engine"
+      owasp: "A05:2025 Injection"
+      guidance: >-
+        Keep the template text fixed and pass user text as a value:
+        render_template_string("Hello {{ name }}", name=name), or use a template file.
+    pattern-sources: *sources
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: flask.render_template_string($X, ...)
+              - pattern: jinja2.Template($X, ...)
+              - pattern: $ENV.from_string($X)
+          - focus-metavariable: $X
