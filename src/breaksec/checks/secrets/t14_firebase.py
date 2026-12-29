@@ -120,27 +120,36 @@ _SOUNDS_PRIVATE = re.compile(
 )
 
 
-def _written_by_visitors(allows: list[rules.Allow]) -> set[tuple[str, ...]]:
-    """The places where people who are not admins may write. Each rule is judged only once."""
-    budget, places = [rules.BUDGET], set()
+Places = set[tuple[str, ...]]
+
+
+def _who_writes(allows: list[rules.Allow]) -> tuple[Places, Places]:
+    """The places that visitors may write, and those for admins only. Judges each rule once."""
+    budget, visitors, admins = [rules.BUDGET], set(), set()
     for allow in allows:
-        if allow.operations & _WRITES and allow.scope.segments not in places:
-            wildcards = {s[1:-1] for s in allow.scope.segments if s.startswith("{")}
+        place = allow.scope.segments
+        if allow.operations & _WRITES and place not in visitors:
+            wildcards = {s[1:-1] for s in place if s.startswith("{")}
             verdict = rules.judge(allow.condition, allow.scope, wildcards, budget)
-            if verdict.level != rules.NEVER and "admin" not in verdict.words.lower():
-                places.add(allow.scope.segments)
-    return places
+            only_admins = verdict.level == rules.NEVER or "admin" in verdict.words.lower()
+            (admins if only_admins else visitors).add(place)
+    return visitors, admins
 
 
-def _only_we_write(allow: rules.Allow, written: set[tuple[str, ...]]) -> bool:
-    """Can visitors only read here? Then the app's makers put everything there, to be read."""
+def _covers(rule: tuple[str, ...], place: tuple[str, ...]) -> bool:
+    """Is this rule about the place, something in it, or a whole tree around it?"""
+    around = any("=**" in s for s in rule[-1:]) and place[: len(rule) - 1] == rule[:-1]
+    return around or rule[: len(place)] == place
+
+
+def _only_we_write(allow: rules.Allow, visitors: Places, admins: Places) -> bool:
+    """Do the rules say that only admins write here? Then it was put there to be read. Without
+    any rule, a server can still store something private here."""
     place = allow.scope.segments
-    for path in written:
-        covers_all = any("=**" in s for s in path[-1:]) and place[: len(path) - 1] == path[:-1]
-        if path[: len(place)] == place or covers_all:
-            return False
-    # Without any rule for writing, nobody may write.
-    return not _SOUNDS_PRIVATE.search(_place(allow.scope)[0])
+    if any(_covers(rule, place) for rule in visitors):
+        return False
+    named = any(_covers(rule, place) for rule in admins)
+    return named and not _SOUNDS_PRIVATE.search(_place(allow.scope)[0])
 
 
 def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict, only_we_write: bool):
@@ -225,8 +234,8 @@ def _check_file(kind: str, path: str, allows: list[rules.Allow], has_roles: bool
             continue
         reads_only = not allow.operations & _WRITES and verdict.level >= rules.SIGNED_IN
         if reads_only and written is None:
-            written = _written_by_visitors(allows)
-        only_we_write = reads_only and _only_we_write(allow, written)
+            written = _who_writes(allows)
+        only_we_write = reads_only and _only_we_write(allow, *written)
         problem = _judge_allow(kind, allow, verdict, only_we_write)
         if problem:
             rule_id, message, label = problem
