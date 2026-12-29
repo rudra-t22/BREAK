@@ -1,6 +1,6 @@
 # Blind cases for threats 3 and 14
 
-Written from docs/THREATS.md and AGENTS.md alone, without seeing the rules. They measure
+Written from the threat descriptions and the project's rules for expected lines alone, without seeing the rules. They measure
 precision and recall: `python tests/core/score.py tests/breaker/blind2`.
 Every key is made up and shorter than the real format. A line is "vulnerable" if the bug
 is real, whether or not a scanner could be expected to find it. Vulnerable repos also
@@ -23,7 +23,7 @@ browser bundle, or a secret key written in the code.
 
 ## t14: publicly queryable Supabase database
 Vulnerable (23 lines): anyone with the public anon key can read or write the table. The
-line follows the table in AGENTS.md.
+line follows the table in the project's rules for expected lines.
 
 | Case | Vulnerable | Safe |
 |---|---|---|

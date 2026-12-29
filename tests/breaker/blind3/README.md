@@ -1,9 +1,9 @@
 # Blind cases for threats 1, 2, 4, 5, 6, 7, 8, 10, 11 and 12
 
-Written from docs/THREATS.md and AGENTS.md alone, without seeing the rules. They measure
+Written from the threat descriptions and the project's rules for expected lines alone, without seeing the rules. They measure
 precision and recall: `python tests/core/score.py tests/breaker/blind3`.
 A line is "vulnerable" if the bug is real, whether or not a scanner could be expected to
-find it. The expected line follows the tables in AGENTS.md. Every rule runs on every case,
+find it. The expected line follows the tables in the project's rules for expected lines. Every rule runs on every case,
 so each file is meant to be clean for the other threats. The one line that breaks two rules
 is listed twice (t10/vercel-ai-sdk). Vulnerable repos also contain harmless code.
 
@@ -114,7 +114,7 @@ constraint in the code, by handling error P2002.
 - t01 and t02: unprotected admin routes that also take an id (one bug or two?).
 - t05: a quantity passed only to Stripe Checkout, which rejects values below 1.
 - t06: unverified webhooks that mark the order as paid in the same file. The table in
-  AGENTS.md could mean one finding or two.
+  the project's rules for expected lines could mean one finding or two.
 - t08: role in `user_metadata`; body spread into something that isn't a user; removing
   `role` from the body before the spread.
 - t10: a whole `messages` list from the browser; the user's own saved instructions;

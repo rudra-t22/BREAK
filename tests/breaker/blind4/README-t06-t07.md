@@ -1,6 +1,6 @@
 # Blind cases, round 4: threats 6 and 7
 
-Written from the threat descriptions and the "Where a finding points" tables in AGENTS.md,
+Written from the threat descriptions and the "Where a finding points" tables in the project's rules for expected lines,
 without reading any rule. Every value is made up. A line is vulnerable if the bug is real,
 whether or not a scanner could be expected to find it. Each repo has a `.gitignore` that
 covers env files.

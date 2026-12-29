@@ -1,8 +1,10 @@
 """Which parts of an app can BREAK not judge? "Nothing found" must never hide that.
 
-BREAK reads JavaScript, TypeScript, SQL and Prisma, and knows Next.js, Vite, TanStack Start,
-Supabase and Stripe. If an app is made with something else, a scan is incomplete: it says so
-and ends with exit code 2.
+BREAK reads JavaScript, TypeScript, SQL, Prisma and Firebase rules, and knows Next.js, Vite,
+TanStack Start, Express, Hono, Fastify, Supabase, Firebase and Stripe. Python, Vue, Svelte and
+Astro it reads only partly. For the other languages and packages listed here and in languages.py,
+a scan is incomplete: it says so, and with nothing found it ends with exit code 2. BREAK can
+miss a language or package that is in neither list.
 """
 
 from __future__ import annotations
@@ -17,8 +19,9 @@ from breaksec.safety import CODE_SUFFIXES
 MAIN_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma", ".rules", ".html"}
 # Languages in which BREAK looks for some mistakes only: what it does there
 PARTLY_READ = {
-    "Python": "looks for common mistakes in Flask, FastAPI, Django and Streamlit, but not in "
-    "HTML templates, and not for mistakes that are spread over several functions",
+    "Python": "looks for common mistakes in Flask, FastAPI, Django and Streamlit. In HTML "
+    "templates it only looks for the word `safe`, and it misses mistakes that are spread over "
+    "several functions",
     "Vue": "reads the script of each page, but knows little about this framework",
     "Svelte": "reads the script of each page, but knows little about this framework",
     "Astro": "reads the script of each page, but knows little about this framework",
@@ -29,9 +32,12 @@ _FIREBASE = (
     "Firebase: its security rules decide who may read and change your data, and there is no rules "
     "file in this folder. Look at them in the Firebase console"
 )
-_SERVER = "{}: BREAK finds only some mistakes in its routes, because it was made for Next.js"
+_SERVER = (
+    "{}: BREAK finds only some mistakes in its routes, because it doesn't know this framework well"
+)
 _DATABASE = (
-    "{}: BREAK can't read code that uses it, so it doesn't check who may read and change your data"
+    "{}: BREAK finds only some mistakes in code that uses it, so check yourself who may read and "
+    "change your data"
 )
 PACKAGES = {
     "firebase": _FIREBASE,

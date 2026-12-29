@@ -233,11 +233,10 @@ class Screen:
             steps.append(("breaksec dismiss ID", "hide a false alarm using its ID in brackets"))
         fixable = sum(f.label is Label.AUTO_FIX for f in result.findings)
         if fixable:
-            steps.append(
-                ("breaksec fix", f"BREAK can change {fixable} of them itself, if you agree")
-            )
+            meaning = f"BREAK may be able to fix {fixable} of these, and asks before each change"
+            steps.append(("breaksec fix", meaning))
         if show == "first":
-            steps.append(("breaksec scan --all", "the complete list"))
+            steps.append(("breaksec scan --all", "every problem, at most 5 places for each"))
         if show != "details":
             steps.append(("breaksec scan --details", "what each problem means and how to fix it"))
         self.console.print()

@@ -1,7 +1,9 @@
 """The command line: `breaksec scan`, `breaksec prompt` and `breaksec fix`.
 
-Exit codes: 0 = everything was checked and nothing found, 1 = findings left,
-2 = BREAK failed, or found nothing but could not check everything (see the warnings).
+Exit codes: 0 = nothing was found, and BREAK noticed nothing that it could not check;
+1 = findings left; 2 = BREAK failed, or found nothing but could not check everything (see the
+warnings). With scan --changed: 0 = nothing new, 1 = new findings, 2 = BREAK failed, or could
+not check everything.
 """
 
 from __future__ import annotations
@@ -124,9 +126,14 @@ def _arguments() -> argparse.ArgumentParser:
     prompt_cmd = commands.add_parser(
         "prompt", help="write a text for your AI coding tool, so that it can fix the problems"
     )
-    for command, what in ((scan_cmd, "list"), (prompt_cmd, "include")):
+    for command, what, note in (
+        (scan_cmd, "list", " (in a terminal: at most 5 places each; --details shows all)"),
+        (prompt_cmd, "include", ""),
+    ):
         command.add_argument(
-            "--all", action="store_true", help=f"{what} every problem, not only the most urgent"
+            "--all",
+            action="store_true",
+            help=f"{what} every problem, not only the most urgent{note}",
         )
     fix_cmd = commands.add_parser("fix", help="show each fix and ask before writing it")
     fix_cmd.add_argument("--patch-out", type=Path, help="save all fixes here; change nothing else")

@@ -1,6 +1,6 @@
 # Blind cases: threats 6 and 7
 
-Written from docs/THREATS.md and the line tables in AGENTS.md, without reading any rule.
+Written from the threat descriptions and the line tables in the project's rules for expected lines, without reading any rule.
 A line is "vulnerable" if the bug is real, whether or not a scanner could be expected to
 find it. Paths are inside `vulnerable/` or `safe/`. Every value is made up.
 
