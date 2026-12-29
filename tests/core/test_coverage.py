@@ -1,11 +1,17 @@
 """A scan of an app that BREAK can't read must never look like a clean result."""
 
 import json
+import time
+import tracemalloc
+from pathlib import Path
 
 import pytest
 
-from breaksec import cli
+from breaksec import cli, coverage
+from breaksec.check_runner import run_checks
+from breaksec.checks.python import _tree, unreadable
 from breaksec.coverage import not_covered
+from breaksec.models import Repo
 from breaksec.safety import load_repo
 
 
@@ -70,3 +76,34 @@ def test_supported_apps_have_no_warning(app):
 @pytest.mark.parametrize("text", ["[]", "{", '{"dependencies": 3}', "[" * 100_000])
 def test_a_broken_package_file_does_not_stop_the_scan(app, text):
     assert not_covered(load_repo(app(a_dot_ts=CODE, package_dot_json=text))) == []
+
+
+def test_python_files_are_only_parsed_in_the_process_with_a_time_limit():
+    files = {f"{n}.py": f"a = {n}\n" * 50_000 for n in range(20)}
+    started = time.perf_counter()
+    coverage.not_covered(Repo(Path(), files))
+    assert time.perf_counter() - started < 0.5
+
+
+def test_python_that_cannot_be_read_is_named():
+    repo = Repo(Path(), {"good.py": "a = 1\n", "bad.py": "a = = 1\n"})
+    found, warnings = run_checks(repo, [unreadable.__name__])
+    assert found == [] and len(warnings) == 1 and warnings[0].endswith(": bad.py")
+
+
+def test_parsed_python_files_stay_small_in_memory():
+    dense = "a=1\n" * 195_000  # needs 244 MB when parsed
+    texts = [f"def f():\n  b={n}\n" + "  a=1\n" * 40_000 for n in range(6)]
+    tracemalloc.start()
+    try:
+        assert _tree.parse(dense) is None  # so the scan is incomplete, and says so
+        for text in texts:
+            for function in _tree.functions(_tree.parse(text)):
+                _tree.assignments(function)
+        assert tracemalloc.get_traced_memory()[0] < 300_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_several_checks_read_a_file_only_once():
+    assert _tree.parse("a = 1\n") is _tree.parse("a = 1\n")

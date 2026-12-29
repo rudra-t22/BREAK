@@ -174,6 +174,8 @@ code itself, together with a random key that stays on your computer. The line nu
 - **Dismissed problems** stay hidden when you add lines above them. They come back when the code itself
   changes, or when the file gets another name. For a function, "the code" includes its whole body. A problem
   with a whole file, such as `.env` being saved in Git, comes back after any change to that file.
+  A dismissed problem stays hidden if only the code around the reported part changes, for example your own filter
+  function.
 - **New problems:** after each scan, BREAK saves the list of IDs. `breaksec scan --changed` scans the
   whole project again and shows only IDs that are not in that list. So an old problem in a function that you
   edited also counts as new.

@@ -16,13 +16,23 @@ from breaksec.models import Finding, Repo, ScanResult
 WHOLE_FILE = {"breaksec.t14.firebase-rules-not-checked", "breaksec.t14.sql-not-checked"}
 
 
-def _block(lines: list[str], number: int) -> str:
-    """The line plus everything indented under it: a function's first line and its body."""
+MAX_BLOCK_LINES = 2_000  # these two keep a hostile file with 1,000 findings quick
+MAX_BLOCK_CHARS = 100_000
+
+
+def _block(lines: list[str], number: int) -> str | None:
+    """The line plus everything indented under it: a function's first line and its body.
+
+    None if that is too long. Then the whole file counts, so every change brings the finding back.
+    """
     first = lines[number - 1]
     indent = len(first) - len(first.lstrip())
-    end = number
+    end, size = number, len(first)
     while end < len(lines):
         line = lines[end]
+        size += len(line)
+        if end - number >= MAX_BLOCK_LINES or size > MAX_BLOCK_CHARS:
+            return None
         if line.strip() and len(line) - len(line.lstrip()) <= indent:
             break
         end += 1
@@ -43,6 +53,7 @@ def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
         context = {}
         groups = defaultdict(list)
         line_ids = {}
+        whole_file = ""
         for i in indices:
             f = findings[i]
             if f.rule_id.startswith("breaksec.t13.") or f.rule_id in WHOLE_FILE:
@@ -52,6 +63,9 @@ def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
             elif f.start == f.end == 0 and 1 <= f.line <= len(lines):
                 if f.line not in line_ids:
                     code = _block(lines, f.line)
+                    if code is None:
+                        whole_file = whole_file or digest(key, "file", text)
+                        code = whole_file
                     line_ids[f.line] = digest(key, "line", code) if code else ""
                 code = line_ids[f.line]
                 if not code:

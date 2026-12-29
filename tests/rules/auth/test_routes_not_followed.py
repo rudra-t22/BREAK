@@ -2,11 +2,14 @@
 
 import json
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
 
 from breaksec import engine
+from breaksec.checks.auth._routes import Routes
+from breaksec.checks.auth._t01_access import Access
 from breaksec.checks.auth.t01_admin import check, not_checked
 from breaksec.models import Repo
 
@@ -122,3 +125,22 @@ def test_hostile_files_stay_fast(text):
     started = time.perf_counter()
     not_checked(repo(text))
     assert time.perf_counter() - started < 10
+
+
+def test_nested_middleware_lists_stay_small_in_memory():
+    many = "[" + ", ".join(["[" + ", ".join(["a"] * 49) + "]"] * 8) + "]"
+    text = f'app.use("/", {many});\n' * 100 + 'app.get("/x", (req, res) => {});\n' * 1_000
+    tracemalloc.start()
+    try:
+        files = repo(text)
+        routes = Routes(Access(files))
+        assert tracemalloc.get_traced_memory()[1] < 100_000_000
+    finally:
+        tracemalloc.stop()
+    assert len(routes.all) == 1_000
+    assert not_checked(files)  # we did not look at all of the middleware
+
+
+def test_a_guard_after_a_few_others_still_counts():
+    text = "app.use(cors());\n" * 50 + 'app.get("/admin/x", requireAdmin, (req, res) => {});'
+    assert not check(repo(text)) and not not_checked(repo(text))

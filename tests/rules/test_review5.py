@@ -234,7 +234,7 @@ def test_files_that_cannot_be_read_are_named(tmp_path):
         (tmp_path / f"{n}.ts").write_text("export {};\n")
     (tmp_path / "old.py").write_text('print "x"\n')
     (tmp_path / "api" / "pay.php").write_text("<?php\n")
-    warnings = " ".join(not_covered(load_repo(tmp_path)))
+    warnings = " ".join(engine.scan(load_repo(tmp_path)).warnings)
     assert "old.py" in warnings and "PHP" in warnings
 
 

@@ -15,7 +15,7 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterator
 from functools import lru_cache
-from itertools import islice
+from itertools import chain, islice
 from typing import NamedTuple
 
 from breaksec.app_code import test_files
@@ -102,6 +102,7 @@ _ABOUT_ME = re.compile(r"(?i)admin/(?:check|me|session|status|verify|whoami)/?$"
 
 MAX_ROUTES = 3_000  # these two only matter in hostile files
 MAX_CALLS = 200  # middleware of one router, or helpers called by one handler
+MAX_GUARDS = 200  # for one route. With this many, we may not have seen all of them.
 
 Span = tuple[int, int]
 Place = tuple[str, int, int]  # (file, start, end)
@@ -295,7 +296,8 @@ class Routes:
         """File -> how many of its routes BREAK can't judge: "nothing found" must not hide them."""
         lost, tests = self._lost.copy(), test_files(self.repo)
         for route in self.all:
-            if route.address_known and (route.handlers or self._from_package(route)):
+            found = route.address_known and (route.handlers or self._from_package(route))
+            if found and len(route.guards) < MAX_GUARDS:
                 continue
             if self.guard_level(route) is not Level.ADMIN:
                 lost[route.path] += 1
@@ -511,7 +513,7 @@ class Routes:
             elif part == parts[-1] and url and self._is_missing(path, part):
                 self._lost[path] += 1
             elif verb in ("use", "addHook"):
-                guards += self._guards(path, [part])
+                guards += self._guards(path, [part])[: MAX_GUARDS - len(guards)]
         uses = self._uses.setdefault(router, [])
         if guards and len(uses) < MAX_CALLS:
             uses.append(_Use(start, _join(url), guards))
@@ -534,7 +536,9 @@ class Routes:
                 found += self._guards(path, [fields[hook] for hook in _HOOKS if hook in fields])
             else:
                 found.append((path, start, end))
-        return found
+            if len(found) >= MAX_GUARDS:
+                break
+        return found[:MAX_GUARDS]
 
     def _mount(self, child: Router | None, parent: Router, use: _Use) -> None:
         if child and child != parent:
@@ -576,12 +580,13 @@ class Routes:
         for _ in range(6):  # a router in a router in a router
             url = _join(url)
             uses = [u for u in self._uses.get(place, []) if u.start < at and _covers(u.url, url)]
-            guards = [guard for use in uses for guard in use.guards] + guards
+            earlier = (guard for use in uses for guard in use.guards)
+            guards = list(islice(chain(earlier, guards), MAX_GUARDS))
             url = _join(self._bases.get(place, ""), url)
             if place not in self._parents:
                 break
             place, use = self._parents[place]
-            guards, url, at = use.guards + guards, _join(use.url, url), use.start
+            guards, url, at = (use.guards + guards)[:MAX_GUARDS], _join(use.url, url), use.start
         source = parse(self.repo.files[path])
         text = source.bare[slice(*handler)]
         handlers = [(path, Piece(method, *handler, True, False))]

@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 from pathlib import PurePosixPath
 
-from breaksec.checks.python._tree import parse
 from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES
 
@@ -78,9 +77,6 @@ def not_covered(repo: Repo) -> list[str]:
                 f"NOT CHECKED: {count} {language} file(s). BREAK can't read {language}, so it "
                 "knows nothing about that part of your app"
             )
-    for path, text in repo.files.items():
-        if path.lower().endswith(".py") and parse(text) is None:
-            warnings.append(f"not fully analysed (this Python can't read it): {path}")
     reasons = {PACKAGES[name] for name in _packages(repo) if name in PACKAGES}
     if any(path.endswith((".rules", "database.rules.json")) for path in repo.files):
         reasons.discard(_FIREBASE)  # threat 14 judges that file

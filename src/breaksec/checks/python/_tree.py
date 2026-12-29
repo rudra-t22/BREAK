@@ -15,9 +15,36 @@ Function = ast.FunctionDef | ast.AsyncFunctionDef
 _HTTP = {"route", "get", "post", "put", "patch", "delete", "api_route"}
 
 
-@lru_cache(maxsize=4096)
+# A parsed file needs up to 300 times the memory of its text, so both of these are limited.
+MAX_WORDS = 250_000  # in one file: 1 MB of ordinary code has about 125,000
+MAX_KEPT = 500_000  # pieces of code in all files that we remember: about 200 MB
+_WORD = re.compile(r"\w+|[(\[{]")
+_kept: dict[str, tuple[ast.Module | None, tuple[ast.AST, ...]]] = {}  # text -> tree, its pieces
+_pieces: dict[int, tuple[ast.AST, ...]] = {}  # the same pieces, by the id of the tree
+_count = {"pieces": 0}
+
+
 def parse(text: str) -> ast.Module | None:
-    """None if Python can't read it. Semgrep reports such files as not fully analysed."""
+    """None if Python can't read it, or if it is too large. unreadable.py names such files."""
+    if text not in _kept:
+        tree = _parse(text)
+        pieces = tuple(ast.walk(tree)) if tree else ()
+        _count["pieces"] += len(pieces)
+        if _count["pieces"] > MAX_KEPT:
+            _kept.clear()
+            _pieces.clear()
+            _count["pieces"] = len(pieces)
+            for function in (_walk_function, assignments):  # they hold parts of the trees
+                function.cache_clear()
+        _kept[text] = tree, pieces
+        if tree:
+            _pieces[id(tree)] = pieces
+    return _kept[text][0]
+
+
+def _parse(text: str) -> ast.Module | None:
+    if sum(1 for _ in _WORD.finditer(text)) > MAX_WORDS:
+        return None
     try:
         with warnings.catch_warnings():  # odd escapes in scanned code must not print
             warnings.simplefilter("ignore")
@@ -32,10 +59,9 @@ def trees(repo: Repo) -> Iterator[tuple[str, str, ast.Module]]:
             yield path, text, tree
 
 
-@lru_cache(maxsize=256)
 def everything(tree: ast.Module) -> tuple[ast.AST, ...]:
     """Every piece of the file. All checks need this, so it is read once."""
-    return tuple(ast.walk(tree))
+    return _pieces.get(id(tree)) or tuple(ast.walk(tree))
 
 
 def functions(tree: ast.Module) -> list[Function]:
