@@ -1,6 +1,6 @@
 # Blind cases, round 6 (part b): Express, Hono, Fastify and Python
 
-Written from AGENTS.md, docs/THREATS.md and the case format only. Nothing was run.
+Written from the project's rules for expected lines, the threat descriptions and the case format only. Nothing was run.
 All keys are fake. Each folder has `vulnerable/`, `safe/` and `expected.txt`.
 
 Numbers in brackets are vulnerable lines when a threat appears more than once.

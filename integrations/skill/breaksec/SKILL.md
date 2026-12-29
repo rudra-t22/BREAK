@@ -30,7 +30,8 @@ If `breaksec` is not installed, tell the user. Don't install anything without th
 
 ## Exit codes of `scan`
 
-- `0`: everything BREAK reads was checked and it found nothing. Say exactly that, not "secure".
+- `0`: BREAK found nothing, and noticed nothing that it could not check. It can miss a framework that it
+  has never heard of. Say exactly that, not "secure".
 - `1`: there are findings. Also read `warnings`: something may be unchecked too. If `findings` is empty,
   the user has dismissed them all: `dismissed` says how many.
 - `2`: not everything was checked, or the scan failed. Never report this as clean. Tell the

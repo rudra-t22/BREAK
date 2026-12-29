@@ -29,7 +29,8 @@ Don't ship this yet: 13 problems to fix.
 And 14 more after these.
 ```
 
-This is real output, without the logo and the tips below it.
+This is real output from one computer, shortened: the logo, the line about the scan and everything below the
+list are left out. The IDs are different on every computer.
 
 - [How it works](https://github.com/rudra-t22/break/blob/main/docs/HOW-IT-WORKS.md): what each problem means, and what BREAK does and can't do
 - [Results](https://github.com/rudra-t22/break/blob/main/docs/RESULTS.md): in 33 test apps that it had never seen, it found 70% of 158 mistakes
@@ -49,7 +50,8 @@ This is real output, without the logo and the tips below it.
 | Python: Flask, FastAPI, Django, Streamlit | Basic: it misses more than half |
 | Vue, Svelte, Astro | The scripts in each page, and unsafe HTML |
 
-If BREAK can't judge a part of your app, it says so. For Python, Vue, Svelte and Astro apps it always does.
+BREAK warns about languages and frameworks that it knows it can't judge, and can miss one that it has never
+heard of. For Python, Vue, Svelte and Astro apps it always warns that they are only partly checked.
 
 ## What it finds
 
@@ -91,7 +93,8 @@ version for them.
 
 **Update:** run `git pull` in the `break` folder, then the installer again.
 
-**Uninstall:** run `install.cmd --uninstall` or `./install.sh --uninstall`. The problems you dismissed stay
+**Uninstall:** in the `break` folder, run `.\install.cmd --uninstall` (Windows PowerShell) or
+`./install.sh --uninstall` (macOS and Linux). The problems you dismissed stay
 saved in `%LOCALAPPDATA%\breaksec-data` (Windows) or `~/.local/state/breaksec`. Delete that folder too if you
 don't need them.
 
@@ -113,7 +116,7 @@ After any fix, run your app's own tests. BREAK never runs them.
 
 | Also useful | What it does |
 |---|---|
-| `breaksec scan --all` | Lists every problem |
+| `breaksec scan --all` | Lists every problem. In a terminal it shows at most 5 places for each; `--details` shows every place |
 | `breaksec scan --details` | Also explains each problem and how to fix it |
 | `breaksec scan --changed` | Shows only what is new since your last scan. Handy after your AI tool changed something |
 | `breaksec scan path/to/app` | Scans another folder |
@@ -136,7 +139,7 @@ If you move the project, run `breaksec move-project OLD-FOLDER NEW-FOLDER`.
 
 | Code | `breaksec scan` | `breaksec scan --changed` |
 |---|---|---|
-| 0 | Everything was checked and nothing was found | Everything was checked and nothing is new |
+| 0 | Nothing was found, and BREAK noticed nothing that it could not check | Nothing is new, and BREAK noticed nothing that it could not check |
 | 1 | There are problems, also if you dismissed them all | There are new problems |
 | 2 | Nothing was found, but not everything was checked, or BREAK failed | Not everything was checked, or BREAK failed |
 

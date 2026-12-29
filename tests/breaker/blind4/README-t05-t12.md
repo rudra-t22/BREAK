@@ -1,6 +1,6 @@
 # Blind cases, round 4: threats 5 and 12
 
-Written from docs/THREATS.md and the line contract in AGENTS.md, without reading any rule.
+Written from the threat descriptions and the line contract in the project's rules for expected lines, without reading any rule.
 Every value is made up. Paths are inside `vulnerable/` or `safe/`.
 Threat 5: 20 expected lines. Threat 12: 21 expected lines.
 

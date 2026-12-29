@@ -39,8 +39,9 @@ flowchart TD
 5. **Show.** The first screen has the three most urgent kinds of problems. The order is fixed: how much harm a
    mistake does and how easy it is to use. Problems that BREAK is sure about come first.
 
-BREAK also lists what it could not check, such as a file it can't read or a framework it doesn't know. That is
-called an **incomplete** scan. "Nothing found" should never hide "not checked".
+BREAK also lists what it could not check, such as a file it can't read. It warns about languages and
+frameworks that it knows it can't judge, and can miss one that it has never heard of. A scan with such a
+warning is called **incomplete**.
 
 ## The three labels
 
@@ -171,7 +172,8 @@ Each problem gets an ID, such as `160d7084`. BREAK calculates it from the kind o
 code itself, together with a random key that stays on your computer. The line number is not part of it.
 
 - **Dismissed problems** stay hidden when you add lines above them. They come back when the code itself
-  changes, or when the file gets another name. For a function, "the code" includes its whole body.
+  changes, or when the file gets another name. For a function, "the code" includes its whole body. A problem
+  with a whole file, such as `.env` being saved in Git, comes back after any change to that file.
 - **New problems:** after each scan, BREAK saves the list of IDs. `breaksec scan --changed` scans the
   whole project again and shows only IDs that are not in that list. So an old problem in a function that you
   edited also counts as new.
@@ -226,7 +228,7 @@ What was skipped because of these limits is listed in the result.
   Supabase or Firebase dashboard. Check those too.
 - **It doesn't read Git history** or the code of the packages that you use.
 - **It doesn't know every framework.** With MongoDB, NestJS or Remix, for example, it finds only some mistakes.
-  It then tells you that your app is only partly checked.
+  It then tells you that your app is only partly checked. It can miss a framework that it has never heard of.
 
 ### Two packages with known vulnerabilities
 

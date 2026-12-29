@@ -1,6 +1,6 @@
 # Blind cases
 
-Written from docs/THREATS.md alone, before the Breaker saw any rule. They measure
+Written from the threat descriptions alone, before the Breaker saw any rule. They measure
 precision and recall: `python tests/core/score.py tests/breaker/blind`.
 Every value is made up. A line is "vulnerable" if the bug is real, whether or not a
 scanner could be expected to find it. Paths in brackets are inside `vulnerable/` or `safe/`.

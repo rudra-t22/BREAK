@@ -37,4 +37,4 @@ and are added with `git add -f`. All keys are fake.
 
 - `firebase-applet-config.json` holds a web API key in both versions. Firebase web keys are public by design, so it is not listed.
 - Publishable and anon Supabase settings under `VITE_` are public by design.
-- Limits on how often codes may be requested are not modelled (manual-check in docs/THREATS.md).
+- Limits on how often codes may be requested are not modelled (manual-check in the threat descriptions).
