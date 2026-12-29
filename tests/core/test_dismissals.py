@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -221,6 +222,26 @@ def test_a_changed_body_brings_the_finding_back(app):
 
     assert dismissed("    a()", "    b()").dismissed == 1  # another function
     assert dismissed("done()", "delete_everyone()").dismissed == 0
+
+
+@pytest.mark.parametrize("line", ["    show()", "    " + "x" * 5_000])
+def test_a_change_at_the_end_of_a_long_body_brings_the_finding_back(app, line):
+    code = "def admin():\n" + f"{line}\n" * 3_000 + "    done()\n"
+    repo, f = app.with_file("a.js", code), finding(1)
+    state = local_state.load(app.root)
+    state.records[fingerprints(repo, [f], state.key)[0]] = ""
+    assert visible(repo, ScanResult([f]), state).dismissed == 1
+    changed = repo.with_file("a.js", code.replace("done()", "delete_everyone()"))
+    assert visible(changed, ScanResult([f]), state).dismissed == 0
+
+
+def test_many_findings_in_a_hostile_file_stay_fast(app):
+    """Empty lines don't end a block, so each finding could read the whole file."""
+    text = "\n".join(" " * n + "a()" for n in range(700)) + "\n" * 700_000
+    findings = [finding(n + 1) for n in range(700)]
+    started = time.process_time()
+    assert all(fingerprints(app.with_file("a.js", text), findings, b"k" * 32))
+    assert time.process_time() - started < 5
 
 
 def test_an_interrupted_save_does_not_block_forever(app):
