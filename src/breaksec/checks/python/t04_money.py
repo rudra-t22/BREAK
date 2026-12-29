@@ -11,7 +11,7 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
-from breaksec.models import Finding, Repo
+from breaksec.models import Finding, Label, Repo
 
 _SHOP = re.compile(
     r"(?i)stripe|razorpay|paypal|checkout|purchase|\border|cart|basket|booking|reserv"
@@ -21,7 +21,18 @@ _SHOP = re.compile(
 _BOUGHT = re.compile(
     r"(?i)cart|basket|order(?!_?by)|booking|reservation|purchase|rental|\bloan|ticket|line_?item"
 )
+# People who may set prices: in a function's name or address, or as a folder.
 _STAFF = re.compile(r"(?i)admin|staff|seller|vendor|merchant|manager")
+_STAFF_FOLDER = re.compile(
+    r"(?i)(^|/)(admin|staff|control|dashboard|back_?office|management|seller|vendor)s?(/|\.py$)"
+)
+# order.payments.filter(amount=5) looks for a price; it doesn't set one.
+_SEARCHES = re.compile(r"(^|\.)(filter|filter_by|exclude|get|where|annotate|aggregate)$")
+# Only files with one of these can matter: a shop, a form or model, or a price times something.
+_WORDS = re.compile(
+    _SHOP.pattern + r"|BaseModel|Form\b|Serializer|Constraint|models\.Positive"
+    r"|(price|amount|total|cost|cents|fee)[^\n]{0,100}\*|\*[^\n]{0,100}(price|cost|cents|fee)"
+)
 # What a price is multiplied by is a quantity, unless it is one of these.
 _NO_QUANTITY = re.compile(r"(?i)rate|percent|pct|tax|vat|discount|factor|ratio|exchange|scale|100")
 _PRICE = re.compile(r"(?i)(?!.*_id$).*(price|amount|total|cost|cents|fee)")
@@ -106,6 +117,7 @@ class _Client:
         self.data: set[str] = set()  # variables that hold the whole request
         self.fields: dict[str, set[str]] = {}  # variable -> client fields inside it
         self.limited: set[str] = set()
+        self.forms: set[str] = set()  # variables that hold a form of this app
         args = function.args
         for arg in [*args.args, *args.kwonlyargs]:
             model = t.dotted(arg.annotation) if arg.annotation else ""
@@ -117,11 +129,12 @@ class _Client:
             made = t.dotted(value) if isinstance(value, ast.Call) else ""
             if made in models:  # form = ReserveForm(request.POST)
                 self.limited |= models[made]
+                self.forms.update(targets)
                 continue
             found = self.read(value)
             if found:
                 self.fields.update(dict.fromkeys(targets, found))
-            elif t.dotted(value).endswith(("cleaned_data", "validated_data")):
+            elif self.is_checked_form(value):
                 self.data.update(targets)
             elif t.reads_database(value):
                 continue  # a row that we looked up is ours, not what the browser sent
@@ -147,21 +160,25 @@ class _Client:
     def amount(self, field: str) -> bool:
         return bool(_PRICE.match(field)) or self.is_quantity(field)
 
+    def is_checked_form(self, value: ast.expr) -> bool:
+        """form.cleaned_data still holds the price that the visitor chose. Only for a form that
+        this function fills itself: elsewhere we can't see who may use it."""
+        form, _, last = t.dotted(value).partition(".")
+        return form in self.forms and last in ("cleaned_data", "validated_data")
+
     def sent(self, value: ast.expr) -> bool:
-        """A checked form still holds the price that the visitor chose."""
-        checked = t.dotted(value).endswith(("cleaned_data", "validated_data"))
-        return checked or t.reads_request(value, self.data)
+        return self.is_checked_form(value) or t.reads_request(value, self.data)
 
     def is_quantity(self, field: str) -> bool:
         return bool(_QUANTITY.match(field)) or field in self.words
 
 
 def _sinks(function: t.Function, words: set[str]):
-    """(value, line, is it inside a call) for each place where an amount is used."""
+    """(value, line, is it inside a call, are we sure) for each place where an amount is used."""
     bought = set()  # line = CartLine(...) or line = db.get(CartLine, 5)
     for names, value in t.assignments(function):
         models = {n for n in t.names(value) if n[:1].isupper()}
-        if any(map(_BOUGHT.search, {t.dotted(value), *models})):
+        if any(map(_BOUGHT.search, models)):
             bought.update(names)
 
     def amount(name: str) -> bool:
@@ -170,31 +187,31 @@ def _sinks(function: t.Function, words: set[str]):
     by_staff = _STAFF.search(" ".join([function.name, *(r.url for r in t.routes(function))]))
     for node in t.walk(function):
         if isinstance(node, ast.Call):
-            record = not by_staff and _BOUGHT.search(t.dotted(node.func))
+            called = t.dotted(node.func)
+            if _SEARCHES.search(called):
+                continue
+            # Order(..) and Order.objects.create(..) make a record; cancel_order(..) doesn't.
+            record = not by_staff and called[:1].isupper() and _BOUGHT.search(called)
             for k in node.keywords:
                 if k.arg and (_SINK.match(k.arg) or k.arg == "quantity"):
-                    yield (
-                        k.value,
-                        k.value.lineno,
-                        not t.dotted(node.func).endswith("objects.create"),
-                    )
+                    yield k.value, k.value.lineno, not called.endswith("objects.create"), True
                 elif k.arg and record and amount(k.arg):
-                    yield k.value, k.value.lineno, False
+                    yield k.value, k.value.lineno, False, False
         elif isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
                 name = t.text_of(key)
                 if _SINK.match(name) or name == "quantity":
-                    yield value, value.lineno, True
+                    yield value, value.lineno, True, True
         elif isinstance(node, ast.Assign):
             if any(_SINK.match(t.dotted(target).split(".")[-1]) for target in node.targets):
-                yield node.value, node.lineno, False
+                yield node.value, node.lineno, False, True
                 continue
             for target in node.targets:  # line.unit_cents = ..., order["bags"] = ...
                 if isinstance(target, ast.Attribute | ast.Subscript) and not by_staff:
                     if t.dotted(target.value) in bought and amount(t.last_name(target)):
-                        yield node.value, node.lineno, False
+                        yield node.value, node.lineno, False, False
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-            yield node, node.lineno, False
+            yield node, node.lineno, False, True
 
 
 def _compared(function: t.Function, client: _Client) -> set[str]:
@@ -227,7 +244,7 @@ def _is_gift(function: t.Function) -> bool:
     return any(map(_GIFT.search, words))
 
 
-def _finding(kind: str, path: str, line: int) -> Finding:
+def _finding(kind: str, path: str, line: int, label: Label) -> Finding:
     if kind == "t04":
         message = (
             "The price comes from the browser, and anyone can change what their browser sends. "
@@ -250,17 +267,20 @@ def _finding(kind: str, path: str, line: int) -> Finding:
         )
         cwe = "CWE-1284: Improper Validation of Specified Quantity in Input"
         rule = "t05.python-negative-quantity"
-    return t.finding(rule, path, line, message, guidance, cwe, "A06:2025 Insecure Design")
+    return t.finding(rule, path, line, message, guidance, cwe, "A06:2025 Insecure Design", label)
 
 
 def check(repo: Repo) -> list[Finding]:
-    trees = list(t.trees(repo))
+    if not any(map(_SHOP.search, repo.files.values())):
+        return []
+    trees = list(t.trees(repo, _WORDS))
     models, places = _models(trees)
     words = _quantity_words(trees)
     limited = _limited_in_database(trees)
-    found: set[tuple[str, str, int]] = set()  # (threat, file, line)
+    found: dict[tuple[str, str, int], Label] = {}  # (threat, file, line) -> label
     for path, text, tree in trees:
-        if not _SHOP.search(text):  # an "amount" in an expense tracker is the user's own
+        # An "amount" in an expense tracker is the user's own, and staff may set prices.
+        if not _SHOP.search(text) or _STAFF_FOLDER.search(path):
             continue
         for function in t.functions(tree):
             client = _Client(function, models, places, words)
@@ -268,8 +288,8 @@ def check(repo: Repo) -> list[Finding]:
                 continue
             compared = _compared(function, client)
             stores = bool(_STORES & t.names(function))
-            best: dict[str, tuple[bool, int]] = {}  # threat -> (not in a call, line)
-            for value, line, in_call in _sinks(function, words):
+            best: dict[str, tuple[bool, int, Label]] = {}  # threat -> (not in a call, line, ..)
+            for value, line, in_call, sure in _sinks(function, words):
                 for field in client.read(value) - compared:
                     if client.is_quantity(field):
                         if field in client.limited | limited:
@@ -279,7 +299,7 @@ def check(repo: Repo) -> list[Finding]:
                             continue
                         # The fix belongs in the model, if the name alone shows a quantity.
                         if field in client.where and _QUANTITY.match(field):
-                            found.add(("t05", *client.where[field]))
+                            found["t05", *client.where[field]] = Label.DETECT_ONLY
                             continue
                         kind = "t05"
                     elif _GIFT.search(field) or _is_gift(function):
@@ -287,7 +307,13 @@ def check(repo: Repo) -> list[Finding]:
                     else:
                         kind = "t04"
                     # A price: where it is charged. A quantity: where it is first used.
-                    rank = (kind == "t04" and not in_call, line)
+                    # A form, or a word that we learned from this app, is less certain.
+                    sure = (
+                        sure and not client.forms and (_QUANTITY.match(field) or field not in words)
+                    )
+                    label = Label.DETECT_ONLY if sure else Label.MANUAL_CHECK
+                    rank = (kind == "t04" and not in_call, line, label)
                     best[kind] = min(best.get(kind, rank), rank)
-            found.update((kind, path, line) for kind, (_, line) in best.items())
-    return [_finding(*item) for item in sorted(found)]
+            for kind, (_, line, label) in best.items():
+                found[kind, path, line] = label
+    return [_finding(*place, label) for place, label in sorted(found.items())]

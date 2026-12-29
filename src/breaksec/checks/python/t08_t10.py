@@ -14,6 +14,15 @@ _USER = re.compile(r"(?i)user|account|profile|member")
 _MODEL_CALL = re.compile(
     r"(completions|messages|responses)\.create$|generate_content$|llm\.invoke$|chain\.invoke$"
 )
+# A file needs one of these to give rights to a user, or to talk to an AI and use its answer.
+_RIGHTS_WORDS = re.compile(
+    r"(?i)is_admin|is_staff|is_superuser|role|is_premium|credits|\*\*|setattr"
+)
+_AI = re.compile(r"completions|messages\.create|responses\.create|generate_content|\.invoke\(")
+_WORDS = re.compile(
+    _RIGHTS_WORDS.pattern + "|" + _AI.pattern + r"|BaseModel|Annotated|Depends|403|system"
+    r"|instruction|developer|\beval\(|\bexec\(|os\.(system|popen)|subprocess"
+)
 _RUNS = {"eval", "exec", "os.system", "os.popen"}
 
 
@@ -255,13 +264,16 @@ def _runs_answer(function: t.Function, helpers: set[str]):
 
 def check(repo: Repo) -> list[Finding]:
     findings = []
-    trees = list(t.trees(repo))
+    trees = list(t.trees(repo, _WORDS))
+    has_ai = any(_AI.search(text) for _, text, _ in trees)
     app = read_app(tuple(trees))
     role_models = _role_models(trees, app.role_words())
-    prompting = _prompt_helpers(app, trees)
-    answering = _answer_helpers(trees)
+    prompting = _prompt_helpers(app, trees) if has_ai else {}
+    answering = _answer_helpers(trees) if has_ai else set()
     columns = _columns(trees)
-    for path, _, tree in trees:
+    for path, text, tree in trees:
+        if not has_ai and not _RIGHTS_WORDS.search(text):
+            continue
         functions = t.functions(tree)
         for function in [*functions, t.script(tree)]:
             sent = _sent(function, app)
@@ -279,6 +291,8 @@ def check(repo: Repo) -> list[Finding]:
                         "API3:2023 Broken Object Property Level Authorization",
                     )
                 )  # fmt: skip
+            if not has_ai:
+                continue
             for line in sorted(set(_system_prompt(function, sent, prompting, app))):
                 findings.append(
                     t.finding(

@@ -25,3 +25,14 @@ def star_rating(value):
 @register.simple_tag
 def logo(size):
     return mark_safe(f"<img src='/logo.png' width='{size}'>")
+
+
+@register.filter
+def hidden_address(value):
+    return mark_safe("".join(f"&#{ord(sign)};" for sign in value))
+
+
+@register.filter
+def from_markdown(value):
+    linker = make_linker(value)
+    return mark_safe(to_html(value, linker))

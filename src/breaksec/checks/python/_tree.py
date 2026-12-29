@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 
+from breaksec.app_code import test_files
 from breaksec.models import Finding, Label, Repo
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
@@ -19,8 +20,7 @@ _HTTP = {"route", "get", "post", "put", "patch", "delete", "api_route"}
 MAX_WORDS = 250_000  # in one file: 1 MB of ordinary code has about 125,000
 MAX_KEPT = 500_000  # pieces of code in all files that we remember: about 200 MB
 _WORD = re.compile(r"\w+|[(\[{]")
-_kept: dict[str, tuple[ast.Module | None, tuple[ast.AST, ...]]] = {}  # text -> tree, its pieces
-_pieces: dict[int, tuple[ast.AST, ...]] = {}  # the same pieces, by the id of the tree
+_kept: dict[str, ast.Module | None] = {}  # text -> tree
 _count = {"pieces": 0}
 
 
@@ -28,18 +28,19 @@ def parse(text: str) -> ast.Module | None:
     """None if Python can't read it, or if it is too large. unreadable.py names such files."""
     if text not in _kept:
         tree = _parse(text)
-        pieces = tuple(ast.walk(tree)) if tree else ()
+        # The tree carries its own pieces, so they live as long as the tree. It isn't in the list
+        # itself: such a circle would never be freed, because a scan runs without gc.
+        pieces = tuple(ast.walk(tree))[1:] if tree else ()
         _count["pieces"] += len(pieces)
         if _count["pieces"] > MAX_KEPT:
             _kept.clear()
-            _pieces.clear()
             _count["pieces"] = len(pieces)
             for function in (_walk_function, assignments):  # they hold parts of the trees
                 function.cache_clear()
-        _kept[text] = tree, pieces
         if tree:
-            _pieces[id(tree)] = pieces
-    return _kept[text][0]
+            tree.pieces = pieces
+        _kept[text] = tree
+    return _kept[text]
 
 
 def _parse(text: str) -> ast.Module | None:
@@ -53,15 +54,25 @@ def _parse(text: str) -> ast.Module | None:
         return None
 
 
-def trees(repo: Repo) -> Iterator[tuple[str, str, ast.Module]]:
+_MIGRATION = re.compile(r"(^|/)migrations/\d{4}_[^/]*$")  # Django writes these itself
+
+
+def trees(
+    repo: Repo, words: re.Pattern | None = None, tests: bool = False
+) -> Iterator[tuple[str, str, ast.Module]]:
+    """(path, text, tree) of the app's Python files. Parsing is the slow part, so a check names
+    the `words` that a file must have to matter. BREAK drops what is found in test code."""
+    skipped = frozenset() if tests else test_files(repo)
     for path, text in repo.files.items():
-        if path.lower().endswith(".py") and (tree := parse(text)):
+        if not path.lower().endswith(".py") or path in skipped or _MIGRATION.search(path):
+            continue
+        if (words is None or words.search(text)) and (tree := parse(text)):
             yield path, text, tree
 
 
 def everything(tree: ast.Module) -> tuple[ast.AST, ...]:
-    """Every piece of the file. All checks need this, so it is read once."""
-    return _pieces.get(id(tree)) or tuple(ast.walk(tree))
+    """Every piece of the file. All checks need this, so parse() reads it once."""
+    return tree.pieces
 
 
 def functions(tree: ast.Module) -> list[Function]:

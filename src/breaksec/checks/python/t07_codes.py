@@ -15,6 +15,7 @@ from breaksec.checks.python._app import read_app
 from breaksec.models import Finding, Label, Repo
 
 _CODE = re.compile(r"(?i)coupon|voucher|gift|promo|reward|redeem|referral|invite|discount|claim")
+_WORDS = re.compile(_CODE.pattern + r"|Use\b|Uses\b|Usage|Redemption")
 _STATE = re.compile(r"(?i)used|redeem|claim|\buses|remaining|active")
 # The class or table that records each use.
 _USE_CLASS = re.compile(r"(Use|Usage|Redemption|Claim|Redeemed\w{0,20})s?$")
@@ -146,7 +147,7 @@ def _looks_first(function: t.Function) -> bool:
 
 
 def check(repo: Repo) -> list[Finding]:
-    trees = list(t.trees(repo))
+    trees = list(t.trees(repo, _WORDS))
     unique = _unique(trees, repo)
     app = read_app(tuple(trees))
     views = [f for _, _, tree in trees for f in t.functions(tree) if t.is_view(f)]

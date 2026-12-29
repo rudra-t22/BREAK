@@ -68,13 +68,13 @@ def _stored(tree: ast.Module):
 
 
 def check(repo: Repo) -> list[Finding]:
-    trees = list(t.trees(repo))
     makers = {}  # function -> (file, line)
-    for path, text, tree in trees:
-        if "random" in text or "uuid1" in text:
-            makers |= {name: (path, line) for name, line in _guessable(tree).items()}
+    for path, _, tree in t.trees(repo, re.compile("random|uuid1")):
+        makers |= {name: (path, line) for name, line in _guessable(tree).items()}
+    if not makers:
+        return []
     places = set()
-    for _, _, tree in trees if makers else ():
+    for _, _, tree in t.trees(repo, re.compile("(?i)code|key|pin|token|password|otp|secret")):
         for holder, field, value in _stored(tree):
             maker = makers.get(t.dotted(value).split(".")[-1])
             if maker and _CODE.match(field) and _OPENS.search(f"{holder} {field}"):

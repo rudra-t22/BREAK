@@ -17,6 +17,14 @@ _TYPE_CHECK = re.compile(
 _SIZE_CHECK = re.compile(r"(?i)size|^len$|content_length|max_|valid|limit")
 
 
+# Files without any of these have no webhook, payment or upload, and no check of one.
+_WORDS = re.compile(
+    r"(?i)webhook|paid|completed|\bfiles\b|FileField|UploadFile|file_uploader|storage"
+    r"|MAX_CONTENT_LENGTH|retrieve|construct_event|verify|signature|capture|confirm|succeeded"
+    r"|requests\.|httpx|aiohttp"
+)
+
+
 def _webhook(path: str, text: str, function: t.Function) -> Finding | None:
     urls = [r.url for r in t.routes(function)]
     args = [a.arg for a in function.args.args]
@@ -244,7 +252,7 @@ def _upload(
 
 def check(repo: Repo) -> list[Finding]:
     findings = []
-    trees = list(t.trees(repo))
+    trees = list(t.trees(repo, _WORDS))
     limited = any("MAX_CONTENT_LENGTH" in text for _, text, _ in trees)
     forms = _unchecked_forms(trees)
     app = read_app(tuple(trees))

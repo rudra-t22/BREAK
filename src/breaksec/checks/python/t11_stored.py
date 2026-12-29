@@ -10,15 +10,21 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
-from breaksec.models import Finding, Repo
+from breaksec.models import Finding, Label, Repo
 
 _SINKS = {"HttpResponse", "HTMLResponse", "mark_safe", "Markup"}
 _TEXT = re.compile(
     r"(?i)title|name|body|text|description|content|bio|note|comment|message|caption|steps|address"
 )
 _TAG = re.compile(r"<[a-zA-Z/]")
+_WORDS = re.compile(
+    r"HttpResponse|HTMLResponse|mark_safe|Markup|unsafe_allow_html|st\.html|components\.html"
+    r"|return f[\"']"
+)
+# These leave HTML in a text as it is. Any other call may clean the text, so then we are quiet.
+_KEEPS = {"str", "replace", "sub", "markdown", "join", "strip", "format", "split", "splitlines"}
+_KEEPS |= {"lower", "upper", "title", "capitalize", "mark_safe", "Markup", "isinstance"}
 _FILTERS = {"filter", "template_filter", "app_template_filter"}
-_CLEANS = re.compile(r"(?i)escape|clean|sanitize|format_html|urlencode|slugify|^int$|^float$|^len$")
 _NUMBER = re.compile(r"(?i)rating|stars|count|number|score|percent|price|amount|date|size")
 
 
@@ -87,7 +93,8 @@ def _unsafe_filters(function: t.Function):
         return
     if given[0].annotation and {"int", "float"} & t.names(given[0].annotation):
         return
-    if any(map(_CLEANS.search, t.names(function) - {function.name})):
+    calls = [n for part in function.body for n in t.walk(part) if isinstance(n, ast.Call)]
+    if any(t.dotted(n.func).split(".")[-1] not in _KEEPS for n in calls):
         return
     text = {given[0].arg}
     for targets, value in t.assignments(function):
@@ -101,11 +108,15 @@ def _unsafe_filters(function: t.Function):
 
 def check(repo: Repo) -> list[Finding]:
     findings = []
-    for path, _, tree in t.trees(repo):
+    for path, _, tree in t.trees(repo, _WORDS):
         functions = t.functions(tree)
-        lines = {n for f in [*functions, t.script(tree)] for n in _unescaped(f)}
-        lines |= {n for f in functions for n in _unsafe_filters(f)}
-        for line in sorted(lines):
+        # A filter doesn't show who wrote its text, so that is only something to check.
+        lines = dict.fromkeys(
+            (n for f in functions for n in _unsafe_filters(f)), Label.MANUAL_CHECK
+        )
+        stored = (n for f in [*functions, t.script(tree)] for n in _unescaped(f))
+        lines |= dict.fromkeys(stored, Label.DETECT_ONLY)
+        for line, label in sorted(lines.items()):
             findings.append(
                 t.finding(
                     "t11.python-stored-html", path, line,
@@ -117,6 +128,7 @@ def check(repo: Repo) -> list[Finding]:
                     "CWE-79: Improper Neutralization of Input During Web Page Generation "
                     "(Cross-site Scripting)",
                     "A05:2025 Injection",
+                    label,
                 )
             )  # fmt: skip
     return findings
