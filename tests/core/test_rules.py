@@ -37,11 +37,12 @@ def test_quiet_on_safe_code(case, found):
 
 
 def test_a_large_repo_gives_the_same_findings(monkeypatch):
-    """Large repos are scanned in parts, and the slow rules see only some of the files."""
+    """Repos are scanned in parts, and most rules see only the files with certain words."""
     results = []
-    for limit in (10**9, 0):  # everything at once, then in parts
-        monkeypatch.setattr(semgrep_runner, "SMALL_REPO_BYTES", limit)
-        monkeypatch.setattr(semgrep_runner, "PART_BYTES", 200_000)
+    for needed, size in (({}, 10**9), (semgrep_runner.NEEDED, 50_000)):  # all files, then parts
+        monkeypatch.setattr(semgrep_runner, "NEEDED", needed)
+        monkeypatch.setattr(semgrep_runner, "PART_BYTES", size)
+        monkeypatch.setattr(semgrep_runner, "SMALL_PART_BYTES", size)
         found = scan_cases(CASES)
         results.append({key: sorted(map(describe, value)) for key, value in found.items()})
     assert results[0] == results[1]

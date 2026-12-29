@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pkgutil
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -34,17 +35,46 @@ def _modules(package: ModuleType) -> Iterator[ModuleType]:
 
 
 def scan(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanResult:
-    """Run the Semgrep rules and the repo checks."""
+    """Run the Semgrep rules and the repo checks at the same time."""
+    checked = _start_checks(repo)
     try:
         code = run_semgrep(repo, tell)
-    except SemgrepError as error:  # still run the checks that don't need Semgrep
+    except SemgrepError as error:  # the checks don't need Semgrep, so they still count
         code = ScanResult([], [f"NOT CHECKED: the code rules did not finish: {error}"])
     tell("Looking at how the files work together...")
-    return _add_checks(repo, code)
+    return _add_checks(repo, code, checked())
 
 
-def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
-    found, problems = run_checks(repo, [module.__name__ for module in _modules(checks)])
+Checked = tuple[list[Finding], list[str]]
+
+
+def _start_checks(repo: Repo) -> Callable[[], Checked]:
+    """Start the repo checks. Gives a function that waits for them and returns their results."""
+    names = [module.__name__ for module in _modules(checks)]
+    answers: list[Checked | Exception] = []
+
+    def work() -> None:
+        try:
+            answers.append(run_checks(repo, names))
+        except Exception as error:  # noqa: BLE001 - raised below, where the user can see it
+            answers.append(error)
+
+    # "daemon": after Ctrl+C, BREAK ends without waiting for it.
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+
+    def results() -> Checked:
+        while thread.is_alive():
+            thread.join(0.2)  # without a limit, Ctrl+C has to wait
+        if isinstance(answers[0], Exception):
+            raise answers[0]
+        return answers[0]
+
+    return results
+
+
+def _add_checks(repo: Repo, code: ScanResult, checked: Checked) -> ScanResult:
+    found, problems = checked
     warnings = [*not_covered(repo), *repo.warnings, *code.warnings, *problems]
     findings = _one_per_mistake([*code.code_findings, *found])
     tests = test_files(repo)
@@ -85,6 +115,7 @@ def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:
     Semgrep's rules look at one file at a time, so only that file needs Semgrep. Checks
     can look at the whole repo, so all of them run again.
     """
+    checked = _start_checks(repo)
     # Only the whole repo shows whether this file is test code.
     changed = run_semgrep(
         replace(repo, files={path: repo.files[path]}), tests=test_files(repo) & {path}
@@ -92,7 +123,7 @@ def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:
     kept = tuple(f for f in before.code_findings if f.path != path)
     unparsed = (before.unparsed - {path}) | changed.unparsed
     code = ScanResult([], parse_warnings(unparsed), unparsed, kept + changed.code_findings)
-    return _add_checks(repo, code)
+    return _add_checks(repo, code, checked())
 
 
 def propose(repo: Repo, finding: Finding) -> Fix | None:

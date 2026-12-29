@@ -1,8 +1,9 @@
-"""Run the Python checks in a second process, so that a hostile file can't keep BREAK busy.
+"""Run the Python checks in processes of their own, so that a hostile file can't keep BREAK busy.
 
 Semgrep has its own time limit. A slow regular expression in Python can't be interrupted,
-except by ending the process that it runs in. So the checks run in a process of their own,
-which sends its findings back one check at a time.
+except by ending the process that it runs in. So the checks run in other processes: one for a
+small repo, a few for a large one. BREAK gives each process the name of one check at a time and
+gets its findings back.
 """
 
 from __future__ import annotations
@@ -11,13 +12,16 @@ import gc
 import multiprocessing
 import os
 import time
+from collections import deque
 from importlib import import_module
-from multiprocessing.connection import Connection
+from multiprocessing.connection import Connection, wait
 
 from breaksec.models import Finding, Repo
 
 CHECKS_TIMEOUT_SECONDS = 120  # for all checks together...
 SECONDS_PER_MEGABYTE = 10  # ...and more for a large repo
+BYTES_PER_PROCESS = 500_000  # a start takes about half a second, so a small repo gets only one
+MAX_PROCESSES = 4
 
 # "spawn" starts a fresh Python on every system.
 _PROCESSES = multiprocessing.get_context("spawn")
@@ -27,46 +31,76 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
     """The findings of these check modules, and a warning for each one that didn't finish."""
     if not names:
         return [], []
-    findings: list[Finding] = []
-    warnings: list[str] = []
-    receiver, sender = _PROCESSES.Pipe(duplex=False)
-    worker = _PROCESSES.Process(target=_work, args=(repo, names, sender), daemon=True)
+    size = sum(map(len, repo.files.values()))
+    limit = CHECKS_TIMEOUT_SECONDS + size // 1_000_000 * SECONDS_PER_MEGABYTE
+    count = min(1 + size // BYTES_PER_PROCESS, MAX_PROCESSES, max((os.cpu_count() or 1) // 2, 1))
     # The new Python must not load modules from the current folder: that can be the scanned
     # repo, with a planted multiprocessing.py. This is the same as starting it with -P.
     os.environ["PYTHONSAFEPATH"] = "1"
-    worker.start()
-    sender.close()  # the worker has its own copy; now we notice when it dies
-    megabytes = sum(map(len, repo.files.values())) // 1_000_000
-    limit = CHECKS_TIMEOUT_SECONDS + megabytes * SECONDS_PER_MEGABYTE
-    deadline = time.monotonic() + limit
-    problem = ""
+    todo = deque(names)
+    answers: dict[str, tuple[list[Finding], list[str]]] = {}
+    busy: dict[Connection, str] = {}  # our end of each process's pipe, and what it works on
+    workers = []
+    problem = "the checks ended too early"
     try:
-        for name in names:
-            short = name.rsplit(".", 1)[-1]
-            if not problem:
+        for _ in range(min(count, len(names))):
+            ours, theirs = _PROCESSES.Pipe()
+            worker = _PROCESSES.Process(target=_work, args=(repo, theirs), daemon=True)
+            worker.start()
+            workers.append(worker)
+            theirs.close()  # the process has its own copy; now we notice when it dies
+            busy[ours] = _give(ours, todo)
+        deadline = time.monotonic() + limit
+        while busy:
+            ready = wait(list(busy), max(deadline - time.monotonic(), 0))
+            if not ready:
+                problem = f"stopped after {limit} seconds"
+                break
+            for ours in ready:
+                name = busy.pop(ours)
                 try:
-                    if receiver.poll(max(deadline - time.monotonic(), 0)):
-                        found, notes, error = receiver.recv()
-                        findings += found
-                        warnings += notes
-                        if error:
-                            warnings.append(f"NOT CHECKED: {short} crashed ({error})")
-                        continue
-                    problem = f"stopped after {limit} seconds"
-                except (EOFError, OSError):
-                    problem = "the checks ended too early"
-            warnings.append(f"NOT CHECKED: {short}: {problem}")
+                    found, notes, error = ours.recv()
+                except (EOFError, OSError):  # it died, so it gets no more work
+                    continue
+                if error:
+                    notes = [f"NOT CHECKED: {_short(name)} crashed ({error})"]
+                answers[name] = (found, notes)
+                if todo:
+                    busy[ours] = _give(ours, todo)
     finally:
-        worker.kill()
-        worker.join()
-        receiver.close()
+        for worker in workers:
+            worker.kill()
+            worker.join()
+    findings: list[Finding] = []
+    warnings: list[str] = []
+    for name in names:  # always in the same order, whichever was ready first
+        found, notes = answers.get(name, ([], [f"NOT CHECKED: {_short(name)}: {problem}"]))
+        findings += found
+        warnings += notes
     return findings, warnings
 
 
-def _work(repo: Repo, names: list[str], sender: Connection) -> None:
+def _give(connection: Connection, todo: deque[str]) -> str:
+    name = todo.popleft()
+    try:
+        connection.send(name)
+    except OSError:
+        pass  # it has died; we notice when we read its answer
+    return name
+
+
+def _short(name: str) -> str:
+    return name.rsplit(".", 1)[-1]
+
+
+def _work(repo: Repo, connection: Connection) -> None:
     # Python's search for unused memory takes a third of the time here, and this process ends soon.
     gc.disable()
-    for name in names:
+    while True:
+        try:
+            name = connection.recv()
+        except EOFError:
+            return
         try:
             module = import_module(name)
             found = module.check(repo)
@@ -75,4 +109,4 @@ def _work(repo: Repo, names: list[str], sender: Connection) -> None:
             answer = (found, notes, "")
         except Exception as error:  # a hostile file must not be able to stop the scan
             answer = ([], [], type(error).__name__)  # not its text, which can quote the repo
-        sender.send(answer)
+        connection.send(answer)
