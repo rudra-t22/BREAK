@@ -7,6 +7,7 @@ which sends its findings back one check at a time.
 
 from __future__ import annotations
 
+import gc
 import multiprocessing
 import os
 import time
@@ -63,6 +64,8 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
 
 
 def _work(repo: Repo, names: list[str], sender: Connection) -> None:
+    # Python's search for unused memory takes a third of the time here, and this process ends soon.
+    gc.disable()
     for name in names:
         try:
             module = import_module(name)

@@ -1,5 +1,6 @@
 """The Python checks must stay quick on a hostile file."""
 
+import gc
 import time
 from pathlib import Path
 
@@ -34,6 +35,15 @@ HOSTILE = {
     + "    a = HttpResponse(f'<p>{a.title}{a}</p>')\n" * (KB // 50),
     "junk": "(" * KB,
 }
+
+
+@pytest.fixture(autouse=True)
+def as_in_a_scan():
+    """check_runner.py switches this off too, in the process that runs the checks."""
+    gc.collect()  # what earlier tests left behind is not our time
+    gc.disable()
+    yield
+    gc.enable()
 
 
 @pytest.mark.parametrize("name", HOSTILE)
