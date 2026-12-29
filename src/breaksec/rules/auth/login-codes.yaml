@@ -217,8 +217,34 @@ rules:
               - metavariable-regex: *security-name
               - metavariable-regex: *generator-name
       # The value must be only the time: Date.now().toString().slice(-6). Real one-time-code
-      # functions also take the time, as in totp(secret, Date.now()).
+      # functions also take the time, as in totp(secret, Date.now()). A fixed text before it
+      # ("VIP-") helps nobody, but ORDER- or INV- shows a number that isn't secret.
       - metavariable-regex:
           metavariable: $VALUE
-          regex: ^(String\()?Date\.now\(\)\)?(\.\w+\([^()]*\))*$
+          regex: (?s)^(?!["'`](?i:ord|inv|ref|sku|job|case|po|rma|tick|quote|doc))(["'][^"'\n]{0,30}["']\s*\+\s*|`[^`$\n]{0,30}\$\{)?(String\()?Date\.now\(\)\)?(\s*\.\w+\([^()]*\))*(\}`)?$
+      - focus-metavariable: $VALUE
+
+  - id: breaksec.t09.counted-code
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      This code is just the number of a database row, so whoever gets one can count up and down to
+      find the codes of other people.
+    metadata:
+      label: manual-check
+      cwe: "CWE-340: Generation of Predictable Numbers or Identifiers"
+      owasp: "A07:2025 Authentication Failures"
+      guidance: >-
+        If the code gives its owner something, such as money or an entrance, make it with
+        randomBytes(16).toString("hex") from node:crypto. You can ignore this if the code is only a
+        number to show, as on an invoice.
+    patterns:
+      - pattern-either:
+          - pattern: $NAME = $VALUE
+          - pattern: $OBJECT.$NAME = $VALUE
+          - pattern: "({..., $NAME: $VALUE, ...})"
+      - metavariable-regex: *security-name
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: (?s)^(?!["'`](?i:ord|inv|ref|sku|job|case|po|rma|tick|quote|doc))(["'][^"'\n]{0,30}["']\s*\+\s*|`[^`$\n]{0,30}\$\{)?(String\()?(\w{1,40}\.)?(insertId|lastInsertRowid|lastID)\)?(\s*\.\w+\([^()]*\))*(\}`)?$
       - focus-metavariable: $VALUE

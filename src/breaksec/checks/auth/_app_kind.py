@@ -44,6 +44,38 @@ _ADMIN_FILE = re.compile(r"(?:^|/)(?:Admin[A-Z]\w{0,80}|[A-Z]\w{0,80}Admin)\.\w+
 WAY_IN_NAME = re.compile(r"(?i)log_?(?:in|out)|sign_?(?:in|out|up)")
 
 
+# Many apps have no "admin" but an area for staff. The word alone proves little: /staff can also
+# show the team to everyone. So the code must know that role too: is_staff, requireStaff,
+# role === "staff". The start of a word is enough: "moderat" is in moderator and moderation.
+_STAFF = "staff|operator|moderat|manage|employee|crew|office"
+_STAFF_AREA = re.compile(rf"(?i)({_STAFF})(?:s|r|rs|or|ors|ion|ment)?$")
+_KNOWS_STAFF = re.compile(
+    rf"(?i)(?:is|require|ensure|assert|check|only|must_?be)_?({_STAFF})(?!d)"
+    rf"|role[\"'\])?]{{0,3}}\s?(?:[!=]==?|,|\bin\b|=)\s?[(\[]?\s?[\"']({_STAFF})"
+)
+# What can stand before it in an address: /api/v1/staff, /[locale]/staff, (group)/staff
+_BEFORE_AREA = re.compile(r"api|v\d|app|_\w+|\(.*\)|\[(?:locale|lang)\]|dashboard", re.IGNORECASE)
+
+
+@lru_cache(maxsize=4)
+def _staff_roles(texts: tuple[str, ...]) -> frozenset[str]:
+    found = (match for text in texts for match in _KNOWS_STAFF.finditer(text))
+    return frozenset((match[1] or match[2]).lower() for match in found)
+
+
+def is_staff_area(repo: Repo, address: str) -> bool:
+    """Is this the address (or the path below app/) of an area for the app's own staff?"""
+    for part in re.split(r"[/.]", address.strip("/")):
+        area = _STAFF_AREA.match(part.strip("()"))
+        if area:
+            endings = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".sql")
+            texts = tuple(text for path, text in repo.files.items() if path.endswith(endings))
+            return not WAY_IN.search(address) and area[1].lower() in _staff_roles(texts)
+        if not _BEFORE_AREA.fullmatch(part):
+            break
+    return False
+
+
 def is_admin_path(path: str) -> bool:
     route = ROUTE.match(path)
     inside = route[3] if route else path

@@ -56,6 +56,7 @@ class Table:
     loop: Place | None = None  # code that may have switched RLS on for this table
     blocked: set[str] = field(default_factory=set)  # visitor roles without any access
     policies: dict[str, Policy] = field(default_factory=dict)
+    columns: set[str] = field(default_factory=set)
 
 
 def is_migration(path: str) -> bool:
@@ -115,6 +116,18 @@ def _clauses(words: list[str]) -> dict[str, list[str]]:
 
 def _is_text(token: Token) -> bool:
     return token.text[0] in "$'"
+
+
+def _new_columns(words: list[str]) -> set[str]:
+    """The columns in `create table x (id uuid, role text)` or `alter table x add column role`."""
+    found, depth = set(), 0
+    for i, word in enumerate(words):
+        depth += (word == "(") - (word == ")")
+        if words[0] == "create" and depth == 1 and word in ("(", ","):
+            found.update(words[i + 1 : i + 2])
+        elif words[0] == "alter" and word == "add":
+            found.update(words[_skip(words, i + 1, "column", "if not exists") :][:1])
+    return {word.removeprefix('"') for word in found}
 
 
 def _content(token: Token) -> str:
@@ -230,7 +243,9 @@ class Database:
                 pos = _skip(words, words.index("table") + 1, "if not exists")
                 # Postgres has no `engine`. ClickHouse and MySQL do.
                 if _find(words, ") engine =") < 0:
-                    self._create_table(self._name(words, pos)[0], here)
+                    name = self._name(words, pos)[0]
+                    self._create_table(name, here)
+                    self._table(name).columns |= _new_columns(words)
             case ["select", *_] if "into" in words:  # makes a new table from a query
                 pos = _skip(words, words.index("into") + 1, "unlogged", "table")
                 if words[pos : pos + 1] not in (["temp"], ["temporary"]):
@@ -297,6 +312,8 @@ class Database:
 
     def _alter_table(self, statement: list[Token], words: list[str]) -> None:
         name, pos = self._name(words, _skip(words, 2, "if exists", "only"))
+        if words[pos : pos + 1] == ["add"]:
+            self._table(name).columns |= _new_columns(words)
         if words[pos : pos + 2] == ["rename", "to"]:
             self._move(name, Name(name.schema, self._name(words, pos + 2)[0].table))
         elif words[pos : pos + 2] == ["set", "schema"]:
