@@ -18,6 +18,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
+from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from breaksec.languages import LANGUAGES, MANIFESTS
@@ -41,6 +42,12 @@ _TEST_CODE = re.compile(
 # Usually generated, but app/build/page.tsx is a real Next.js page. So these are
 # skipped only if Git tracks other files but nothing in them.
 GENERATED_DIRS = {"dist", "build", "out", "coverage"}
+# Made by tools, and full of copies of libraries. Skipped unless Git tracks something in them.
+CACHE_DIRS = {".vite", ".cache", ".turbo", ".parcel-cache", ".svelte-kit", ".nuxt", ".output"}
+CACHE_DIRS |= {".vercel", ".netlify", ".expo", ".angular", ".wrangler", ".yarn", ".pnpm-store"}
+CACHE_DIRS |= {".pytest_cache", ".ruff_cache", ".mypy_cache", ".tox"}
+_VITE_CACHE = re.compile(r"deps_temp_[0-9a-f]{8}")  # copies that Vite left behind
+MAX_ENTRIES = 200_000  # files that we look at before we choose
 CODE_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
 PYTHON_SUFFIXES = {".py"}
 PAGE_SUFFIXES = {".vue", ".svelte", ".astro", ".html"}  # pages with code inside them
@@ -107,10 +114,22 @@ def _walk(
                 generated = entry.name in GENERATED_DIRS and bool(tracked)
                 # Below app/ or pages/, a folder called build is a page, even if untracked.
                 generated = generated and not {"app", "pages"} & set(rel.split("/"))
+                generated = generated or _is_cache(entry, bool(tracked))
                 if entry.name not in SKIP_DIRS and not (generated and rel not in parents):
                     folders.append(Path(entry.path))
             elif entry.is_file(follow_symlinks=False):
                 yield rel, entry
+
+
+def _is_cache(folder: os.DirEntry[str], has_git: bool) -> bool:
+    """A folder where a tool keeps its own files, such as .vite or .shell-check."""
+    name = folder.name
+    if name in CACHE_DIRS or _VITE_CACHE.fullmatch(name):
+        return True
+    if name == "deps" and os.path.isfile(os.path.join(folder.path, "_metadata.json")):
+        return True  # Vite's copies of the packages that the app uses
+    # Without Git we can't tell a cache from real code that somebody hides in .code/.
+    return name.startswith(".") and has_git
 
 
 def _wanted(name: str) -> bool:
@@ -182,7 +201,13 @@ def load_repo(path: Path) -> Repo:
     too_large = []
     languages: Counter[str] = Counter()
     language_apps = set()
-    for rel, entry in _walk(root, tracked, warnings):
+    entries = list(islice(_walk(root, tracked, warnings), MAX_ENTRIES + 1))
+    if len(entries) > MAX_ENTRIES:
+        entries.pop()
+        warnings.append("repo has too many files: the remaining ones were not scanned")
+    if tracked:  # the project's own files first, in case the limits stop us
+        entries.sort(key=lambda item: item[0] not in tracked)
+    for rel, entry in entries:
         if language := LANGUAGES.get(Path(entry.name).suffix.lower()):
             languages[language] += 1
             if _SERVER_FOLDER.search(rel):  # api/pay.php can be the whole backend

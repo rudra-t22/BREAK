@@ -305,6 +305,40 @@ def test_a_page_called_build_is_scanned_but_build_output_is_not(repo_dir):
     assert set(load_repo(repo_dir).files) == {"app/build/page.tsx"}
 
 
+def _add(folder, *names):
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).touch()
+
+
+def test_caches_are_skipped_but_never_code_that_git_tracks(repo_dir):
+    """A real project had 100 MB of copies of React, and its own code was left out."""
+    caches = (".shell-check/a/react.js", "web/.vite/deps/react.js", "web/deps_temp_0a1b2c3d/r.js")
+    _add(repo_dir, "src/a.ts", ".code/b.ts", *caches)
+    git(repo_dir, "init")
+    git(repo_dir, "add", "src", ".code")
+    assert set(load_repo(repo_dir).files) == {"src/a.ts", ".code/b.ts"}
+    git(repo_dir, "add", "web/.vite")
+    assert "web/.vite/deps/react.js" in load_repo(repo_dir).files
+
+
+def test_without_git_only_known_caches_are_skipped(repo_dir):
+    _add(
+        repo_dir, ".hidden/a.ts", "deps/b.ts", ".vite/c.js", "x/deps/d.js", "x/deps/_metadata.json"
+    )
+    assert set(load_repo(repo_dir).files) == {".hidden/a.ts", "deps/b.ts"}
+
+
+def test_the_projects_own_files_come_first(repo_dir, monkeypatch):
+    _add(repo_dir, "a/new.ts", "z/own.ts")
+    git(repo_dir, "init")
+    git(repo_dir, "add", "z")
+    monkeypatch.setattr(safety, "MAX_FILES", 1)
+    repo = load_repo(repo_dir)
+    assert set(repo.files) == {"z/own.ts"}
+    assert any("too large" in w for w in repo.warnings)
+
+
 def test_upper_case_env_files_are_read(repo_dir):
     (repo_dir / ".ENV").touch()
     assert set(load_repo(repo_dir).files) == {".ENV"}
