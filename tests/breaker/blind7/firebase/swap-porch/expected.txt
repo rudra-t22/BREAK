@@ -1,0 +1,5 @@
+firestore.rules:17 t08
+firestore.rules:31 t14
+firestore.rules:36 t14
+src/pages/NewListing.jsx:20 t12
+src/pages/Listing.jsx:21 t11

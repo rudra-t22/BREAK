@@ -1,0 +1,27 @@
+{
+  "rules": {
+    "scoreboard": {
+      ".read": true,
+      ".write": false
+    },
+    "rooms": {
+      ".read": "auth != null",
+      "$roomId": {
+        ".write": true
+      }
+    },
+    "players": {
+      ".read": "auth != null",
+      "$uid": {
+        "nickname": {
+          ".write": "auth.uid === $uid",
+          ".validate": "newData.isString() && newData.val().length < 30"
+        },
+        "email": {
+          ".write": "auth.uid === $uid",
+          ".validate": "newData.isString() && newData.val().length < 120"
+        }
+      }
+    }
+  }
+}
