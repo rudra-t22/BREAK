@@ -5,6 +5,6 @@ rules:
     languages: [javascript, typescript, python]
     severity: INFO
     message: never shown
-    patterns:
-      - pattern: $X
-      - pattern-not: $X
+    patterns: # a rare form instead of only $X, which would match every word of a large file
+      - pattern: $X($X)($X)($X)
+      - pattern-not: $X($X)($X)($X)
