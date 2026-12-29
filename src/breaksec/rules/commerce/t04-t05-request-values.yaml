@@ -9,6 +9,14 @@
 # Speed: a pattern such as `$TO` or `$CALL($FROM, ...)` matches a large part of a file, and
 # Semgrep compares every match of one with every match of the other. So a regex that narrows a
 # pattern stands in the same small `patterns:` list as that pattern, and is applied first.
+#
+# Each sink also starts with a list of words (*price-words or *quantity-words). It matches the
+# whole file, so it changes no finding, but Semgrep skips a file at once if it has none of the
+# words. The list must cover every name in the sinks below (for t04: in the PRICE sources). If
+# you add a name there, add it to the list too.
+# The list is searched twice, from the start (.*?) and from the end (.*), because Semgrep gives
+# up on a regex after about a million steps. In a file of 1 MB, the most that BREAK reads, one
+# of the two is always close enough. So padding a file with text can't hide a finding.
 rules:
   - id: breaksec.t04.client-price
     mode: taint
@@ -178,6 +186,10 @@ rules:
       # 1. A Stripe price made on the spot.
       - requires: PRICE
         patterns:
+          - &price-words
+            pattern-either:
+              - pattern-regex: (?is)\A.*?(price|amount|total|discount|cost|currency).*\z
+              - pattern-regex: (?is)\A.*(price|amount|total|discount|cost|currency).*\z
           - patterns:
               - pattern: "({..., $KEY: $VALUE, ...})"
               - metavariable-regex: { metavariable: $KEY, regex: ^unit_amount(_decimal)?$ }
@@ -202,6 +214,7 @@ rules:
       # 2. Another payment call. `price` is not in the list: in Stripe it is a price's id.
       - requires: PRICE
         patterns:
+          - *price-words
           - patterns:
               - pattern: "({..., $KEY: $VALUE, ...})"
               - metavariable-regex: { metavariable: $KEY, regex: ^(amount|value|custom_price)$ }
@@ -216,6 +229,7 @@ rules:
       #    seems to be the client's too, because then that is already reported.
       - requires: PRICE
         patterns:
+          - *price-words
           - pattern: "({..., currency: $VALUE, ...})"
           - pattern-inside: $STRIPE.$API.create(...)
           # The currency picks one of our own prices: unit_amount: product.prices[currency]
@@ -232,6 +246,7 @@ rules:
       # 4. An order that is saved.
       - requires: PRICE
         patterns:
+          - *price-words
           - &saved-price
             patterns:
               - patterns:
@@ -454,6 +469,10 @@ rules:
           - pattern-not: JSON.parse(...)
     pattern-sinks:
       - patterns:
+          - &quantity-words
+            pattern-either:
+              - pattern-regex: (?is)\A.*?(price|cost|amount|cents|fee|(hour|dai|night|week|month)ly_?rate|rate_?per|per_?(night|day|hour|seat|ticket|unit|item|person)|quantity|qty|seats|tickets|guests|nights|units|attendees|(ticket|seat|guest|night|unit|item)_?count|stock|inventory|balance|credits|points|spots|available|remaining|\brpc\b).*\z
+              - pattern-regex: (?is)\A.*(price|cost|amount|cents|fee|(hour|dai|night|week|month)ly_?rate|rate_?per|per_?(night|day|hour|seat|ticket|unit|item|person)|quantity|qty|seats|tickets|guests|nights|units|attendees|(ticket|seat|guest|night|unit|item)_?count|stock|inventory|balance|credits|points|spots|available|remaining|\brpc\b).*\z
           - patterns:
               - pattern-either:
                   - pattern: $PRICE * $QUANTITY
@@ -478,12 +497,14 @@ rules:
           - focus-metavariable: $QUANTITY
       # Handed to a price calculation: calculateTotal(product.price, quantity)
       - patterns:
+          - *quantity-words
           - pattern: $CALC(..., $VALUE, ...)
           - metavariable-regex: { metavariable: $CALC, regex: '(?i)^(\w+\.)?((calc|calculate|compute|get)\w{0,30}(total|price|cost|amount)\w{0,20}|line_?total)$' }
           - metavariable-regex: { metavariable: $VALUE, regex: '(?i)^[\w.?]{0,80}(quantity|qty|seats|tickets|guests|nights|units)$' }
           - focus-metavariable: $VALUE
       # Taken from a stock or a balance: product.stock - quantity. With -5 it goes up.
       - patterns:
+          - *quantity-words
           - pattern-either:
               - pattern: $BALANCE - $VALUE
               - pattern: $BALANCE -= $VALUE
@@ -494,6 +515,7 @@ rules:
           - focus-metavariable: $VALUE
       # The same, done by the database: { stock: { decrement: quantity } }
       - patterns:
+          - *quantity-words
           - pattern-either:
               - pattern: "({..., $KEY: {..., decrement: $VALUE, ...}, ...})"
               - pattern: "({..., $KEY: {..., increment: $VALUE, ...}, ...})"
@@ -503,12 +525,14 @@ rules:
       # Handed to a database function: supabase.rpc("create_order", { p_quantity: quantity })
       # The function's name says that something is bought, so plain names count too.
       - patterns:
+          - *quantity-words
           - pattern: "({..., $KEY: $VALUE, ...})"
           - metavariable-regex: { metavariable: $KEY, regex: '(?i)\w*(quantity|qty|seats|tickets|guests|nights|units|credits|points|days|people|(?<!dis)(?<!ac)count)$' }
           - pattern-inside: $DB.rpc("$FUNCTION", ...)
           - metavariable-regex: { metavariable: $FUNCTION, regex: '(?i)^(?!get|search|list|count|find)\w*(order|purchase|checkout|booking|book|reserv|cart|buy|spend|redeem|deduct|consume)' }
           - focus-metavariable: $VALUE
       - patterns:
+          - *quantity-words
           - patterns:
               - pattern: "({..., $KEY: $VALUE, ...})"
               - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
