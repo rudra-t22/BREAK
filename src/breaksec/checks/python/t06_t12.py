@@ -6,6 +6,7 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
+from breaksec.checks.python._app import App, read_app
 from breaksec.models import Finding, Repo
 
 _SIGNED = re.compile(r"construct_event|verify_header|WebhookSignature|compare_digest|hmac\.new")
@@ -14,6 +15,14 @@ _TYPE_CHECK = re.compile(
     r"|^Image$|filetype"
 )
 _SIZE_CHECK = re.compile(r"(?i)size|^len$|content_length|max_|valid|limit")
+
+
+# Files without any of these have no webhook, payment or upload, and no check of one.
+_WORDS = re.compile(
+    r"(?i)webhook|paid|completed|\bfiles\b|FileField|UploadFile|file_uploader|storage"
+    r"|MAX_CONTENT_LENGTH|retrieve|construct_event|verify|signature|capture|confirm|succeeded"
+    r"|requests\.|httpx|aiohttp"
+)
 
 
 def _webhook(path: str, text: str, function: t.Function) -> Finding | None:
@@ -46,12 +55,22 @@ def _webhook(path: str, text: str, function: t.Function) -> Finding | None:
     )  # fmt: skip
 
 
-_PROVIDER = re.compile(r"(?i)stripe|razorpay|paypal")
+_PROVIDER = re.compile(
+    r"(?i)stripe|razorpay|paypal|mollie|adyen|braintree|paystack|flutterwave|lemon_?squeezy"
+    r"|payment_?(api|key|url|ref|intent|secret|provider|gateway)|checkout_url"
+)
 _ORDER = re.compile(r"(?i)order|booking|invoice|purchase|payment|subscription|reservation|ticket")
 # A call that asks the payment provider, or charges the card on the server.
 _PROOF = re.compile(
     r"(?i)retrieve|construct_event|verify|signature|capture|confirm|succeeded|charge\.create"
-    r"|\.list$|\.search$"
+    r"|\.list$|\.search$|^(requests|httpx|aiohttp|client|http|session)\.(get|request)$"
+)
+
+
+_UPDATES = re.compile(r"\.(update|update_one|find_one_and_update)$")
+_SQL_PAID = re.compile(
+    r"(?is)\s*update\s+(\w{1,60})\s+set\s(?:(?!\bwhere\b).){0,300}?"
+    r"(?:\b(?:is_)?paid\s*=\s*(?:1|true)|status\s*=\s*'(?:paid|completed)')"
 )
 
 
@@ -70,18 +89,24 @@ def _marks_paid(function: t.Function):
                 if isinstance(target, ast.Attribute) and _ORDER.search(t.dotted(target.value)):
                     if _says_paid(target.attr, node.value):
                         yield node.lineno
-        elif isinstance(node, ast.Call) and t.dotted(node.func).endswith(".update"):
-            if not _ORDER.search(" ".join(t.names(node))):
+        elif isinstance(node, ast.Call) and t.dotted(node.func).endswith("execute") and node.args:
+            sql = node.args[0].args[:1] if isinstance(node.args[0], ast.Call) else node.args[:1]
+            if sql and (found := _SQL_PAID.match(t.text_of(sql[0]))) and _ORDER.search(found[1]):
+                yield node.lineno
+        elif isinstance(node, ast.Call) and _UPDATES.search(t.dotted(node.func)):
+            # The table is a name (Order, db.orders) or a text (db.table("orders")).
+            words = [t.text_of(n) for n in ast.walk(node.func)]
+            if not _ORDER.search(" ".join([*t.names(node), *words])):
                 continue
             pairs = [(k.arg, k.value) for k in node.keywords]
-            for value in node.args:
+            for value in (n for a in node.args for n in ast.walk(a)):  # also {"$set": {..}}
                 if isinstance(value, ast.Dict):
                     pairs += zip(map(t.text_of, value.keys), value.values, strict=True)
             if any(_says_paid(field, value) for field, value in pairs if field):
                 yield node.lineno
 
 
-def _unproven_payment(path: str, function: t.Function, helpers: dict) -> list[Finding]:
+def _unproven_payment(path: str, function: t.Function, app: App) -> list[Finding]:
     words = [function.name, *(r.url for r in t.routes(function))]
     words += [t.dotted(d) for d in function.decorator_list]
     words += t.names(function.args)
@@ -90,7 +115,7 @@ def _unproven_payment(path: str, function: t.Function, helpers: dict) -> list[Fi
         return []
     lines = sorted(_marks_paid(function))
     used = t.names(function)
-    bodies = [function, *(helpers[name] for name in used & set(helpers))]
+    bodies = [function, *{id(h): h for _, _, h in app.helpers(function)}.values()]
     calls = [t.dotted(n.func) for b in bodies for n in t.walk(b) if isinstance(n, ast.Call)]
     if not lines or any(map(_PROOF.search, calls)):
         return []
@@ -227,22 +252,21 @@ def _upload(
 
 def check(repo: Repo) -> list[Finding]:
     findings = []
-    trees = list(t.trees(repo))
+    trees = list(t.trees(repo, _WORDS))
     limited = any("MAX_CONTENT_LENGTH" in text for _, text, _ in trees)
     forms = _unchecked_forms(trees)
+    app = read_app(tuple(trees))
     shop = any(_PROVIDER.search(text) for text in repo.files.values())
     for path, text, tree in trees:
         functions = t.functions(tree)
         helpers = {f.name: f for f in functions}
         # A Streamlit script has no functions: look at the whole file as one.
         if "file_uploader" in text:
-            empty = ast.parse("def script(): pass").body[0]
-            empty.body = [n for n in tree.body if not isinstance(n, t.Function | ast.ClassDef)]
-            functions = [*functions, empty]
+            functions = [*functions, t.script(tree)]
         for function in functions:
             if found := _webhook(path, text, function):
                 findings.append(found)
             findings += _upload(path, function, helpers, limited, forms)
             if shop:
-                findings += _unproven_payment(path, function, helpers)
+                findings += _unproven_payment(path, function, app)
     return findings

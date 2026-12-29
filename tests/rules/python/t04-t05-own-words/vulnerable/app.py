@@ -1,0 +1,30 @@
+from flask import Blueprint, request
+from flask_login import current_user, login_required
+
+bakery = Blueprint("bakery", __name__)
+
+
+@bakery.post("/basket")
+@login_required
+def put_in_basket():
+    entry = BasketEntry(user_id=current_user.id, cake_id=request.form["cake"])
+    entry.price_each = float(request.form["price"])
+    db.session.add(entry)
+    db.session.commit()
+    return "ok"
+
+
+@bakery.post("/basket/<int:entry_id>/slices")
+@login_required
+def more_slices(entry_id):
+    entry = BasketEntry.query.filter_by(id=entry_id, user_id=current_user.id).first_or_404()
+    entry.slices = int(request.json["slices"])
+    db.session.commit()
+    return "ok"
+
+
+@bakery.get("/basket")
+@login_required
+def basket():
+    entries = BasketEntry.query.filter_by(user_id=current_user.id)
+    return {"total": sum(e.price_each * e.slices for e in entries)}

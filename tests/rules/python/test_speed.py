@@ -33,6 +33,34 @@ HOSTILE = {
     ),
     "many pages": "def f(request):\n    a = Book.objects.get()\n"
     + "    a = HttpResponse(f'<p>{a.title}{a}</p>')\n" * (KB // 50),
+    "many helper calls": "def load(id):\n"
+    + "    a = Order.query.get(id)\n" * 1000
+    + "@app.get('/x/<int:id>')\ndef f(id):\n"
+    + "    load(id)\n" * 5000,
+    "many services": "".join(
+        f"def s{i}(system, id):\n    return Order.query.filter(Order.id == id).first()\n"
+        f"@app.get('/x/{i}/<int:id>')\ndef f{i}(id):\n    return s{i}(id, id)\n"
+        for i in range(1500)
+    ),
+    "checks in checks": "".join(
+        f"def user{i}(a=Depends(user{i + 1}), b=Depends(user{i + 2})):\n    raise E(401)\n"
+        f"@app.get('/admin/{i}')\ndef f{i}(a=Depends(user{i})):\n    pass\n"
+        for i in range(1500)
+    ),
+    "nested ifs": "def f(user):\n"
+    + "".join(" " * i + "if user.role != 'a':\n" for i in range(1, 90))
+    + (" " * 90 + "raise HTTPException(403)\n") * 1500,
+    "many products": "def f(request):\n    b = Order()\n"
+    + "    b.bags = request.json['bags'] * b.price\n" * (KB // 40),
+    "many classes": "".join(
+        f"class V{i}(DetailView):\n    model = Order\nclass Invite{i}:\n"
+        f"    code = CharField(default=word{i})\ndef word{i}():\n    return random.random()\n"
+        for i in range(1500)
+    ),
+    "many filters": "@register.filter\ndef f(a):\n" + "    a = mark_safe(a)\n" * (KB // 25),
+    "long chain": "@app.get('/x')\ndef f():\n    return Order.query"
+    + ".filter(a)" * 60
+    + ".all()\n",
     "junk": "(" * KB,
 }
 

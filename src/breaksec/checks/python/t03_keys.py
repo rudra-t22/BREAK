@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import re
 
-from breaksec.checks.python._tree import dotted, everything, finding, text_of, trees
+from breaksec.checks.python._tree import dotted, everything, finding, parse, text_of, trees
 from breaksec.checks.secrets.t03_browser_secrets import secret_provider
 from breaksec.models import Finding, Repo
 
 _CWE = "CWE-798: Use of Hard-coded Credentials"
+_WORDS = re.compile(r"(?i)secret_key|jwt_secret")
 _OWASP = "A07:2025 Authentication Failures"
 
 
@@ -61,12 +63,14 @@ def _secret_key_lines(tree: ast.Module) -> list[int]:
 
 def check(repo: Repo) -> list[Finding]:
     findings = []
-    for path, text, tree in trees(repo):
-        reported = set()
-        for number, line in enumerate(text.split("\n"), start=1):
-            if provider := secret_provider(line):
-                findings.append(_key_in_code(path, number, provider))
-                reported.add(number)
+    keys = {}  # file -> its lines with a key of a known provider
+    for path, text in repo.files.items():
+        if path.lower().endswith(".py"):
+            lines = enumerate(text.split("\n"), start=1)
+            keys[path] = {n: found for n, line in lines if (found := secret_provider(line))}
+    for path, _, tree in trees(repo, _WORDS, tests=True):
+        reported = keys.pop(path)
+        findings += [_key_in_code(path, *key) for key in reported.items()]
         for number in _secret_key_lines(tree):
             if number not in reported:
                 message = (
@@ -81,4 +85,8 @@ def check(repo: Repo) -> list[Finding]:
                 findings.append(
                     finding("t03.python-secret-key", path, number, message, guidance, _CWE, _OWASP)
                 )
+    # A file without the words "secret key" can still hold a provider's key.
+    for path, reported in keys.items():
+        if reported and parse(repo.files[path]):
+            findings += [_key_in_code(path, *key) for key in reported.items()]
     return findings

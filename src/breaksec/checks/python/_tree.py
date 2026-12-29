@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 
+from breaksec.app_code import test_files
 from breaksec.models import Finding, Label, Repo
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
@@ -19,8 +20,7 @@ _HTTP = {"route", "get", "post", "put", "patch", "delete", "api_route"}
 MAX_WORDS = 250_000  # in one file: 1 MB of ordinary code has about 125,000
 MAX_KEPT = 500_000  # pieces of code in all files that we remember: about 200 MB
 _WORD = re.compile(r"\w+|[(\[{]")
-_kept: dict[str, tuple[ast.Module | None, tuple[ast.AST, ...]]] = {}  # text -> tree, its pieces
-_pieces: dict[int, tuple[ast.AST, ...]] = {}  # the same pieces, by the id of the tree
+_kept: dict[str, ast.Module | None] = {}  # text -> tree
 _count = {"pieces": 0}
 
 
@@ -28,18 +28,19 @@ def parse(text: str) -> ast.Module | None:
     """None if Python can't read it, or if it is too large. unreadable.py names such files."""
     if text not in _kept:
         tree = _parse(text)
-        pieces = tuple(ast.walk(tree)) if tree else ()
+        # The tree carries its own pieces, so they live as long as the tree. It isn't in the list
+        # itself: such a circle would never be freed, because a scan runs without gc.
+        pieces = tuple(ast.walk(tree))[1:] if tree else ()
         _count["pieces"] += len(pieces)
         if _count["pieces"] > MAX_KEPT:
             _kept.clear()
-            _pieces.clear()
             _count["pieces"] = len(pieces)
             for function in (_walk_function, assignments):  # they hold parts of the trees
                 function.cache_clear()
-        _kept[text] = tree, pieces
         if tree:
-            _pieces[id(tree)] = pieces
-    return _kept[text][0]
+            tree.pieces = pieces
+        _kept[text] = tree
+    return _kept[text]
 
 
 def _parse(text: str) -> ast.Module | None:
@@ -53,19 +54,36 @@ def _parse(text: str) -> ast.Module | None:
         return None
 
 
-def trees(repo: Repo) -> Iterator[tuple[str, str, ast.Module]]:
+_MIGRATION = re.compile(r"(^|/)migrations/\d{4}_[^/]*$")  # Django writes these itself
+
+
+def trees(
+    repo: Repo, words: re.Pattern | None = None, tests: bool = False
+) -> Iterator[tuple[str, str, ast.Module]]:
+    """(path, text, tree) of the app's Python files. Parsing is the slow part, so a check names
+    the `words` that a file must have to matter. BREAK drops what is found in test code."""
+    skipped = frozenset() if tests else test_files(repo)
     for path, text in repo.files.items():
-        if path.lower().endswith(".py") and (tree := parse(text)):
+        if not path.lower().endswith(".py") or path in skipped or _MIGRATION.search(path):
+            continue
+        if (words is None or words.search(text)) and (tree := parse(text)):
             yield path, text, tree
 
 
 def everything(tree: ast.Module) -> tuple[ast.AST, ...]:
-    """Every piece of the file. All checks need this, so it is read once."""
-    return _pieces.get(id(tree)) or tuple(ast.walk(tree))
+    """Every piece of the file. All checks need this, so parse() reads it once."""
+    return tree.pieces
 
 
 def functions(tree: ast.Module) -> list[Function]:
     return [node for node in everything(tree) if isinstance(node, Function)]
+
+
+def script(tree: ast.Module) -> Function:
+    """The code outside all functions, as one function. A Streamlit page is such a script."""
+    made = ast.parse("def script(): pass").body[0]
+    made.body = [n for n in tree.body if not isinstance(n, Function | ast.ClassDef)] or made.body
+    return made
 
 
 def walk(root: ast.AST) -> tuple[ast.AST, ...]:
@@ -93,7 +111,7 @@ _walk_function = lru_cache(maxsize=512)(_walk)  # several checks read the same f
 def dotted(node: ast.AST) -> str:
     """`app.route("/x")` -> "app.route", `User.query.get` -> "User.query.get"."""
     parts = []
-    while isinstance(node, ast.Attribute | ast.Call | ast.Subscript):
+    while isinstance(node, ast.Attribute | ast.Call | ast.Subscript | ast.Await):
         if isinstance(node, ast.Attribute):
             parts.append(node.attr)
         node = node.func if isinstance(node, ast.Call) else node.value
@@ -115,6 +133,19 @@ def names(node: ast.AST) -> set[str]:
         elif isinstance(child, ast.arg):
             found.add(child.arg)
     return found
+
+
+def last_name(node: ast.AST | None) -> str:
+    """The field that is read: line.bags, line["bags"], int(form.get("bags")) -> "bags"."""
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args:
+            return text_of(node.args[0])
+        return last_name(node.args[0]) if node.args and isinstance(node.func, ast.Name) else ""
+    if isinstance(node, ast.Subscript):
+        return text_of(node.slice)
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
 
 
 def text_of(node: ast.AST | None) -> str:
@@ -192,15 +223,31 @@ def passes_on(value: ast.expr, tainted: set[str]) -> bool:
 
 
 # A chain that reads rows from the database: User.objects.get(..), db.query(X).first().
-DATABASE = re.compile(
-    r"(^|\.)(query|objects|execute|scalars?)(\.|$)|get_object_or_404|get_or_404"
+_DATABASE = re.compile(
+    r"(^|\.)(query|objects|execute|exec|scalars?)(\.|$)|get_object_or_404|get_or_404"
     r"|\.(first|one|one_or_none|scalar_one|scalar_one_or_none|fetchone|fetchall)$|^db\.get$"
+    r"|\.find_one\w{0,20}$|^db\.\w{1,60}\.find(\.|$)"  # MongoDB
 )
+
+
+def reads_database(node: ast.AST) -> bool:
+    node = node.value if isinstance(node, ast.Await) else node
+    name = dotted(node)
+    # session.get(Order, 5) reads a row. session.get("user_id") is Flask's cookie.
+    if isinstance(node, ast.Call) and name.endswith("session.get") and len(node.args) > 1:
+        return dotted(node.args[0]).split(".")[-1][:1].isupper()
+    return bool(_DATABASE.search(name))
+
+
+def view_arguments(function: Function) -> list[str]:
+    """The names of a function's parameters, without the `self` of a class view's method."""
+    found = [a.arg for a in function.args.args]
+    return found[1:] if found[:1] == ["self"] else found
 
 
 def is_view(function: Function) -> bool:
     """A Flask or FastAPI route, or a Django view: def page(request, ...)."""
-    return bool(routes(function)) or [a.arg for a in function.args.args[:1]] == ["request"]
+    return bool(routes(function)) or view_arguments(function)[:1] == ["request"]
 
 
 def finding(
