@@ -312,6 +312,41 @@ def test_handlers_that_are_exported_later(export):
     assert paid(f"{text}\n{export}\n")
 
 
+def test_a_helper_that_the_webhook_does_not_use_proves_nothing():
+    helper = (
+        "async function refund(id) {\n  const s = await stripe.checkout.sessions.retrieve(id);\n"
+        '  if (s.payment_status !== "paid") return;\n}\n'
+    )
+    assert webhook(f"{READ}\n}}\n{helper}function end() {{") == ["webhook-not-verified"]
+    assert webhook(f"{READ}\nawait refund(event.id);\n}}\n{helper}function end() {{") == []
+
+
+LOAD = 'const order = await getOrder(id);\n  if (order.status !== "completed") return;'
+
+
+@pytest.mark.parametrize(
+    ("answer", "reported"),
+    [("prisma.order.findUnique({ where: { id } })", True), ("stripe.orders.retrieve(id)", False)],
+)
+def test_our_own_order_from_a_helper_proves_nothing(answer, reported):
+    helper = f"async function getOrder(id) {{\n  return {answer};\n}}\n"
+    assert bool(paid(route(f"  {LOAD}\n  {UPDATE}") + helper)) is reported
+
+
+def test_a_method_that_a_visitor_can_reach():
+    service = f"export const orderService = {{\n  async finish(id) {{\n    {UPDATE}\n  }},\n}};\n"
+    use = 'import { orderService } from "@/lib/orders";\n'
+    files = {"lib/orders.ts": service, "app/api/x/route.ts": use + route("  await F(id);")}
+
+    def found(call):
+        texts = {path: text.replace("F(id)", call) for path, text in files.items()}
+        return [f.path for f in t06_paid.check(Repo(Path(), texts))]
+
+    assert found("orderService.finish(id)") == ["lib/orders.ts"]
+    assert found("other.finish(id)") == []
+    assert found("requireAdmin();\n  await orderService.finish(id)") == []
+
+
 COUPON = "const coupon = await prisma.coupon.findUnique({ where: { code } });\n"
 
 

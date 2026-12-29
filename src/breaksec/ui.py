@@ -10,10 +10,12 @@ makes control characters visible, and Rich's own [bold]-style markup is switched
 
 from __future__ import annotations
 
+import re
 import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 
+from rich.cells import cell_len, chop_cells
 from rich.console import Console
 from rich.padding import Padding
 from rich.rule import Rule
@@ -41,6 +43,22 @@ LOOK = {
     Label.AUTO_FIX: ("●", "FIXABLE", "green"),
     Label.MANUAL_CHECK: ("▲", "PLEASE CHECK", "yellow"),
 }
+
+
+# A part of a long diff line that starts with one of these could look like a line of its own.
+_LOOKS_LIKE_A_LINE = re.compile(r"[-+@\\\s]")
+
+
+def diff_rows(line: str, width: int) -> list[str]:
+    """Cut a long diff line into rows. Each row after the first starts with "|".
+
+    The terminal would break it without a sign, and then spaces in the line could put a second
+    "+ ..." at the start of a row. A real diff line never starts with "|".
+    """
+    if cell_len(line.expandtabs()) <= width or not _LOOKS_LIKE_A_LINE.search(line[1:]):
+        return [line]
+    first, *others = chop_cells(line.expandtabs(), max(width - 2, 10))
+    return [first, *(f"| {part}" for part in others)]
 
 
 def _safe(text: str, style: str = "") -> Text:
@@ -126,13 +144,15 @@ class Screen:
             print("\n" + report.finding_text(finding))
 
     def diff(self, diff: str) -> None:
-        if not self.fancy:
-            print(printable(diff))
-            return
         colours = {"+": "green", "-": "red", "@": "cyan"}
         for line in printable(diff).split("\n"):
-            # soft_wrap: never add our own line breaks, so what you see is what is written.
-            self.console.print(Text(line, style=colours.get(line[:1], "dim")), soft_wrap=True)
+            for row in diff_rows(line, self.console.width):
+                if self.fancy:
+                    # soft_wrap: only diff_rows breaks lines, and it marks where.
+                    style = colours.get(line[:1], "dim")
+                    self.console.print(Text(row, style=style), soft_wrap=True)
+                else:
+                    print(row)
 
     def note(self, text: str) -> None:
         if self.fancy:

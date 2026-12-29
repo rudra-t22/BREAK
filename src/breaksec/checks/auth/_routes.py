@@ -12,17 +12,20 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterator
 from functools import lru_cache
 from itertools import islice
 from typing import NamedTuple
 
-from breaksec.checks.auth._app_kind import is_admin_path
+from breaksec.app_code import test_files
+from breaksec.checks.auth._app_kind import is_admin_path, packages_in
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import (
     Piece,
     Source,
     default_export,
+    exported_by,
     find_declaration,
     imported_file,
     parse,
@@ -38,7 +41,7 @@ _CREATED = re.compile(
 # registerRoutes(app: Express), and without types: (app) => or function (router)
 _GIVEN = re.compile(
     r"\b(\w{1,60})\s?:\s?(?:\w{1,20}\.)?(?:Express|Application|I?Router|FastifyInstance|Hono)\b"
-    r"|(?:\bfunction\s?\w{0,60}\s?|[=(]\s?(?:async\s?)?)\(\s?(app|router|fastify|server)\s?"
+    r"|(?:\bfunction\s?\w{0,60}\s?|(?:[=(]|\bdefault)\s?(?:async\s?)?)\(\s?(app|router|fastify|server)\s?"
     r"(?:,[^()]{0,100})?\)\s?(?:=>|\{)"
     r"|\.register\(\s{0,99}(?:async\s?)?\(?(\w{1,60})[^()]{0,60}\)?\s?=>"
 )
@@ -58,6 +61,19 @@ _CHAINED = re.compile(rf"\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\(")
 _GIVES_APP = re.compile(r"(?<![\w.$])(\w{1,60})\(([\w\s,]{1,200})\)")  # registerRoutes(app)
 _PREFIX = re.compile(r"\bprefix\s?:\s?[\"'`]([^\"'`\n]{0,200})")
 _REQUIRED = re.compile(r"require\(\s?[\"']([^\"'\n]{1,200})[\"']\s?\)")
+_REQUIRED_NAME = re.compile(r"\s?\.(\w{1,60})")
+# app[method]("/x", handler): only running the code shows what this registers
+_COMPUTED = re.compile(r"(?<![\w.$])(\w{1,60})\[[^\[\]\n]{1,60}\]\(")
+_PLAIN_ADDRESS = re.compile(r"\[?\s?[\"'`]([/*][^\"'`\n]{0,300})[\"'`]")
+_TERM = re.compile(
+    r"(\"[^\"\n]{0,300}\"|'[^'\n]{0,300}'|`[^`\n]{0,300}`)|([A-Za-z_$][\w$.]{0,100})|(\S)"
+)
+_FILLED_IN = re.compile(r"\$\{\s?([\w$.]{1,100})\s?\}")
+# const API = "/api", or { ADMIN: "/admin" }
+_CONSTANT = re.compile(
+    r"\b(\w{1,80})(?:\s?:\s?string)?\s?[=:]\s?[\"'`]([^\"'`$\n]{0,300})[\"'`](?!\s{0,3}\+)"
+)
+_SERVERS = ("express", "hono", "fastify")
 _DOTTED = re.compile(r"[\s.]*((?:[A-Za-z_$][\w$]{0,60}[?!]?\.){0,3}[A-Za-z_$][\w$]{0,60})")
 _SPLITTER = re.compile(r"[,(\[{]")
 _PARAMETER = re.compile(r"(\w{1,60})")
@@ -100,6 +116,8 @@ class Route(NamedTuple):
     guards: tuple[Place, ...]  # everything that runs before the handler
     handlers: tuple[tuple[str, Piece], ...]  # empty if we can't find it
     in_start: bool = False  # TanStack Start
+    handler: Span = (0, 0)  # the code that names the handler
+    address_known: bool = True
 
     @property
     def is_admin(self) -> bool:
@@ -163,6 +181,15 @@ def _inner(source: Source) -> dict[str, list[Piece]]:
     return found
 
 
+@lru_cache(maxsize=500)
+def _constants(source: Source) -> dict[str, str]:
+    """The texts that have a name in this file. Two texts with one name: we can't tell."""
+    found: dict[str, str] = {}
+    for name, text in _CONSTANT.findall(source.code):
+        found[name] = text if found.get(name, text) == text else ""
+    return found
+
+
 def definitions(repo: Repo, path: str, name: str) -> list[tuple[str, Piece]]:
     """The functions that `requireAdmin` or `storage.getNote` can mean in this file."""
     source = parse(repo.files[path])
@@ -180,6 +207,9 @@ def definitions(repo: Repo, path: str, name: str) -> list[tuple[str, Piece]]:
     file = imported_file(repo, path, origin[1]) if origin else path
     if not file or not (origin or owner in source.by_name):
         return []
+    if origin and origin[0] != "default":  # import { users } from "./controllers"
+        file, original = exported_by(repo, file, origin[0])
+        origin = original, origin[1]
     for _ in range(2):
         source = parse(repo.files[file])
         if name in source.by_name:
@@ -226,7 +256,8 @@ class Routes:
         self._uses: dict[Router, list[_Use]] = {}
         self._parents: dict[Router, tuple[Router, _Use]] = {}  # where a router is mounted
         self._bases: dict[Router, str] = {}  # new Hono().basePath("/api")
-        found: list[tuple[Router, int, str, str, list[Place], Span]] = []
+        self._lost: Counter[str] = Counter()  # file -> calls that we can't follow at all
+        found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
             if path.endswith((".ts", ".js", ".mjs", ".cjs", ".mts", ".tsx", ".jsx")):
                 self._find_routers(path)
@@ -259,6 +290,53 @@ class Routes:
         for place, routes in handlers.items():
             if place not in whole:
                 yield Piece(routes[0].method, *place, True, False), tuple(routes)
+
+    def not_followed(self) -> dict[str, int]:
+        """File -> how many of its routes BREAK can't judge: "nothing found" must not hide them."""
+        lost, tests = self._lost.copy(), test_files(self.repo)
+        for route in self.all:
+            if route.address_known and (route.handlers or self._from_package(route)):
+                continue
+            if self.guard_level(route) is not Level.ADMIN:
+                lost[route.path] += 1
+        installed = {name for text in self._manifests() for name in packages_in(text)}
+        return {
+            path: count
+            for path, count in sorted(lost.items())
+            # A variable called `app` or `server` can also be something else.
+            if count
+            and path not in tests
+            and (installed & set(_SERVERS) or re.search("|".join(_SERVERS), self.repo.files[path]))
+        }
+
+    def _manifests(self) -> list[str]:
+        return [t for p, t in self.repo.files.items() if p.rpartition("/")[2] == "package.json"]
+
+    def _is_package(self, path: str, name: str) -> bool | None:
+        """Does this name come from a package (True), from a file of this app (False)?"""
+        origin = parse(self.repo.files[path]).imports.get(name.partition(".")[0])
+        if not origin:
+            return None  # it is not imported
+        if origin[1].startswith((".", "@/", "~/", "#", "src/")):
+            return False
+        if imported_file(self.repo, path, origin[1]):
+            return False
+        # @clerk/express is a package, but @controllers/admin can be a folder.
+        package = "/".join(origin[1].split("/")[: 2 if origin[1].startswith("@") else 1])
+        manifests = self._manifests()
+        return not (
+            manifests
+            and package.startswith("@")
+            and not any(package in packages_in(text) for text in manifests)
+        )
+
+    def _from_package(self, route: Route) -> bool:
+        """Is the handler made by a package, such as `serve({ client })`? Then it is not a mistake
+        in this app, unless it opens an admin page without a check."""
+        source = parse(self.repo.files[route.path])
+        names = [m[1] for m in islice(_DOTTED.finditer(source.bare, *route.handler), 5)]
+        known = [self._is_package(route.path, name) for name in names]
+        return True in known and False not in known and not route.is_admin
 
     def guard_level(self, route: Route) -> Level:
         """The strictest check that runs before the handler."""
@@ -303,7 +381,7 @@ class Routes:
         source = parse(self.repo.files[path])
         for match in islice(_FILE_ROUTE.finditer(source.bare), 5):
             address = split(source, match.start(1))
-            url = self._text(source, address[0]) if address else ""
+            url = self._address(path, address[0]) if address else ""
             for handlers in islice(_HANDLERS.finditer(source.bare, match.end()), 5):
                 before = _MIDDLEWARE.search(source.bare, match.end(), handlers.start())
                 guards = self._guards(path, [(before.end(), before.end() + 1)]) if before else []
@@ -333,31 +411,62 @@ class Routes:
                 if verb:
                     yield (path, name), start, verb, opener, base
                 if verb == "route" and len(split(source, opener)) == 1:
-                    base = self._text(source, split(source, opener)[0])  # app.route("/x").get(...)
+                    base = (
+                        self._address(path, split(source, opener)[0]) or ""
+                    )  # app.route("/x").get(...)
                 chained = _CHAINED.match(source.bare, source.pairs.get(opener, opener) + 1)
                 if not chained:
                     break
                 start, verb, opener = chained.end() - 1, chained[1], chained.end() - 1
 
-    @staticmethod
-    def _text(source: Source, part: Span) -> str:
-        """The path in `"/api/x"` or in `["/a", "/b"]`, or "" if it is something else."""
-        text = re.compile(r"\[?\s?[\"'`]([/*][^\"'`\n]{0,300})?[\"'`]").match(source.code, *part)
-        return (text[1] or "") if text else ""
+    def _address(self, path: str, part: Span) -> str | None:
+        """The address in "/x", ["/a", "/b"], `${API}/x`, API + "/x" or /^.x/.
 
-    def _read(self, path: str) -> Iterator[tuple[Router, int, str, str, list[Place], Span]]:
+        "" if it is a text but no address. None if BREAK can't tell what it is.
+        """
+        source = parse(self.repo.files[path])
+        text = source.code[part[0] : min(part[1], part[0] + 600)]
+        plain = _PLAIN_ADDRESS.match(text)
+        if plain and "+" not in text[plain.end() :]:
+            return plain[1]
+        if text.startswith("/"):  # a regular expression
+            return "/" + text.replace("\\", "").strip("/^$")
+        address = ""
+        for quoted, name, other in _TERM.findall(text):
+            if other and other != "+":
+                return None
+            address += self._constant(path, name) if name else ""
+            address += _FILLED_IN.sub(lambda m: self._constant(path, m[1]), quoted[1:-1])
+        if address.startswith(("/", "*")) and address.strip("/"):
+            return address
+        return "" if text[0] in "\"'" and "+" not in text else None
+
+    def _constant(self, path: str, name: str) -> str:
+        """The text that `API` or `PATHS.admin` stands for, or "" if we can't find it."""
+        first, _, rest = name.partition(".")
+        origin = parse(self.repo.files[path]).imports.get(first)
+        file = imported_file(self.repo, path, origin[1]) if origin else path
+        if origin and not rest and origin[0] != "default":
+            name = origin[0]
+        texts = _constants(parse(self.repo.files[file])) if file else {}
+        return texts.get(name.rpartition(".")[2], "")
+
+    def _read(self, path: str) -> Iterator[tuple[Router, int, str, str | None, list[Place], Span]]:
         source = parse(self.repo.files[path])
         for match in _GIVES_APP.finditer(source.bare):
             for name in re.findall(r"\w+", match[2]):
                 if name in self._routers[path]:
                     child = self._router(path, (match.start(1), match.end(1)))
                     self._mount(child, (path, name), _Use(match.start(), "", []))
+        computed = _COMPUTED.finditer(source.bare)
+        self._lost[path] += sum(match[1] in self._routers[path] for match in computed)
         for router, start, verb, opener, base in self._calls(path):
             parts = split(source, opener)
             if not parts:
                 continue
-            is_text = source.code[parts[0][0]] in "\"'`["
-            url = self._text(source, parts[0]) if is_text else ""
+            address = self._address(path, parts[0])
+            is_text = source.code[parts[0][0]] in "\"'`[" or bool(address)
+            url = address or ""
             if verb == "basePath":
                 self._bases[router] = url
             elif verb in ("use", "register", "addHook") or (verb == "route" and len(parts) > 1):
@@ -369,7 +478,7 @@ class Routes:
                         r"[A-Z]{3,6}", source.code[slice(*fields.get("method", (0, 0)))]
                     )
                     guards = self._guards(path, parts)
-                    url = self._text(source, fields["url"])
+                    url = self._address(path, fields["url"])
                     yield (
                         router,
                         start,
@@ -378,15 +487,15 @@ class Routes:
                         guards,
                         fields["handler"],
                     )
-            elif verb != "route" and (url and len(parts) > 1 or base):
-                parts = parts[1:] if is_text else parts
+            elif verb != "route" and (address != "" and len(parts) > 1 or base):
+                parts = parts[1:] if is_text or not base else parts
                 handler = parts[-1]
                 if source.bare[handler[0]] == "{":  # get("/x", { preHandler, handler })
                     handler = _fields(source, handler[0]).get("handler", handler)
                     guards = self._guards(path, parts)
                 else:
                     guards = self._guards(path, parts[:-1])
-                yield router, start, verb.upper(), base or url, guards, handler
+                yield router, start, verb.upper(), base or address, guards, handler
 
     def _add_use(self, router: Router, start: int, verb: str, url: str, parts: list[Span]) -> None:
         path = router[0]
@@ -399,11 +508,20 @@ class Routes:
             child = self._router(path, part)
             if child:
                 self._mount(child, router, _Use(start, url, list(guards)))
+            elif part == parts[-1] and url and self._is_missing(path, part):
+                self._lost[path] += 1
             elif verb in ("use", "addHook"):
                 guards += self._guards(path, [part])
         uses = self._uses.setdefault(router, [])
         if guards and len(uses) < MAX_CALLS:
             uses.append(_Use(start, _join(url), guards))
+
+    def _is_missing(self, path: str, part: Span) -> bool:
+        """Is this a router of this app that we can't find? Then its routes have a wrong address."""
+        name = _DOTTED.match(parse(self.repo.files[path]).bare, *part)
+        if not name or self._is_package(path, name[1]) is not False:
+            return False
+        return not definitions(self.repo, path, name[1])
 
     def _guards(self, path: str, parts: list[Span]) -> list[Place]:
         """The middleware in `a, [b, c], { preHandler: d }`, one by one."""
@@ -445,9 +563,16 @@ class Routes:
         return None
 
     def _route(
-        self, router: Router, start: int, method: str, url: str, guards: list[Place], handler: Span
+        self,
+        router: Router,
+        start: int,
+        method: str,
+        url: str | None,
+        guards: list[Place],
+        handler: Span,
     ) -> Route:
         path, at, place = router[0], start, router
+        address_known, url = url is not None, url or ""
         for _ in range(6):  # a router in a router in a router
             url = _join(url)
             uses = [u for u in self._uses.get(place, []) if u.start < at and _covers(u.url, url)]
@@ -464,4 +589,29 @@ class Routes:
             names = [m[1] for m in islice(_DOTTED.finditer(source.bare, *handler), 5)]
             names += [name.removesuffix(".bind") for name in names if name.endswith(".bind")]
             handlers = [place for name in names for place in definitions(self.repo, path, name)]
-        return Route(path, start, method, url, tuple(guards), tuple(handlers[:5]))
+            handlers = handlers or self._required(path, handler)
+        return Route(
+            path,
+            start,
+            method,
+            url,
+            tuple(guards),
+            tuple(handlers[:5]),
+            handler=handler,
+            address_known=address_known,
+        )
+
+    def _required(self, path: str, handler: Span) -> list[tuple[str, Piece]]:
+        """The function in `require("./users")` or `require("./users").list`."""
+        source = parse(self.repo.files[path])
+        required = _REQUIRED.match(source.code, *handler)
+        file = imported_file(self.repo, path, required[1]) if required else None
+        if not file:
+            return []
+        name = _REQUIRED_NAME.match(source.code, required.end(), handler[1])
+        if name:
+            return definitions(self.repo, file, name[1])
+        return [
+            (file, Piece("", *place, True, True))
+            for place in default_export(parse(self.repo.files[file]))[:1]
+        ]

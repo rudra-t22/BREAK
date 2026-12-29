@@ -45,8 +45,9 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
             if not problem:
                 try:
                     if receiver.poll(max(deadline - time.monotonic(), 0)):
-                        found, error = receiver.recv()
+                        found, notes, error = receiver.recv()
                         findings += found
+                        warnings += notes
                         if error:
                             warnings.append(f"NOT CHECKED: {short} crashed ({error})")
                         continue
@@ -64,7 +65,11 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
 def _work(repo: Repo, names: list[str], sender: Connection) -> None:
     for name in names:
         try:
-            answer = (import_module(name).check(repo), "")
+            module = import_module(name)
+            found = module.check(repo)
+            # A check can also say which parts of the app it could not judge.
+            notes = module.not_checked(repo) if hasattr(module, "not_checked") else []
+            answer = (found, notes, "")
         except Exception as error:  # a hostile file must not be able to stop the scan
-            answer = ([], type(error).__name__)  # not its text, which can quote the repo
+            answer = ([], [], type(error).__name__)  # not its text, which can quote the repo
         sender.send(answer)

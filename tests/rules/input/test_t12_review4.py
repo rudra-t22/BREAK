@@ -47,6 +47,27 @@ def test_a_switch_or_else_that_refuses_is_a_check():
     assert found(SIZE + other + STORE) == []
 
 
+@pytest.mark.parametrize(
+    ("check", "expected"),
+    [
+        ('type !== "avatar"', ["upload-no-type-check"]),
+        ('type !== "image/png"', []),
+        ('type !== "png" && type !== "pdf"', []),
+        ("!ALLOWED.includes(type)", []),
+    ],
+)
+def test_the_purpose_of_an_upload_is_not_its_type(check, expected):
+    text = (
+        "export async function POST(req) {\n"
+        "  const { image, type } = await req.json();\n"
+        f"  if ({check} || image.length > 9_000_000) return bad();\n"
+        '  await supabase.storage.from("docs").upload(name, Buffer.from(image, "base64"));\n'
+        "}\n"
+    )
+    findings = t12_uploads.check(Repo(Path(), {"app/api/up/route.ts": text}))
+    assert [f.rule_id.split(".")[-1] for f in findings] == expected
+
+
 def test_a_check_of_the_title_is_not_a_check_of_the_image():
     text = (
         "export async function POST(req) {\n"

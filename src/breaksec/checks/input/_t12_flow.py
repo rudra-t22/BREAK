@@ -124,6 +124,13 @@ _CHECKED = {
 }
 
 
+# type !== "avatar" is about the purpose of the upload, not about what kind of file it is.
+_OTHER_TYPE = re.compile(
+    r"\s{0,9}[!=]==?\s{0,9}([\"'])(?!(?i:image|video|audio|pdf|png|jpe?g|gif|webp|avif|svg|csv|txt"
+    r"|text|json|zip|docx?|xlsx?|mp[34]|wav|webm|mov)\1)[\w-]{1,40}\1"
+)
+
+
 def part_of(name: str) -> str:
     """fileSize -> size, contentType -> type, originalname -> name."""
     parts = r"(?i)(?:(?P<size>size|length)|(?P<type>type|mime)|(?P<name>(?<!newFile)name))$"
@@ -134,6 +141,8 @@ def part_of(name: str) -> str:
 def _checked(source: Source, part: str, start: int, end: int) -> str:
     """The flag for a mention that is compared with something, as in `file.size > MAX`."""
     before, after = _CHECKED[part]
+    if part == TYPE and _OTHER_TYPE.match(source.code, end):
+        return ""
     if not part and not re.search(r"data:|image/|0x|[\"']hex[\"']", source.code):
         return ""
     if re.compile(after).match(source.bare, end) or re.search(

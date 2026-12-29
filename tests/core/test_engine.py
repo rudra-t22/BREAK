@@ -98,6 +98,17 @@ def test_test_files_are_searched_for_keys_only(fixer, app, capsys):
     assert "3 test file(s) were searched for secret keys only" in out and "1 finding(s)." in out
 
 
+def test_the_number_of_fixes_has_a_limit(fixer, app, monkeypatch, capsys):
+    (app / "a.js").write_text("bad();\nbad();\nbad();\n")
+    monkeypatch.setattr(cli, "MAX_FIXES", 2)
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    assert cli.main(["fix", str(app)]) == 1  # something is left
+    assert (app / "a.js").read_text() == "good();\ngood();\nbad();\n"
+    assert "Stopped: BREAK checks at most 2 fixes" in capsys.readouterr().out
+    assert cli.main(["fix", str(app)]) == 0  # exactly at the limit there is no message
+    assert "Stopped" not in capsys.readouterr().out
+
+
 def test_no_answer_means_no(fixer, app, monkeypatch):
     def closed(_):
         raise EOFError

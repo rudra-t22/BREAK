@@ -20,12 +20,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from breaksec.app_code import test_files
 from breaksec.models import Finding, Label, Repo, ScanResult
 from breaksec.safety import (
     CODE_SUFFIXES,
     PAGE_SUFFIXES,
     PYTHON_SUFFIXES,
-    is_test_code,
     run_program,
     script_of,
 )
@@ -152,8 +152,13 @@ def _is_page(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in PAGE_SUFFIXES
 
 
-def run_semgrep(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanResult:
-    """Run all code rules. `tell` gets a short progress text."""
+def run_semgrep(
+    repo: Repo,
+    tell: Callable[[str], None] = lambda text: None,
+    tests: frozenset[str] | None = None,
+) -> ScanResult:
+    """Run all code rules. `tell` gets a short progress text. `tests` are the files to leave out."""
+    tests = test_files(repo) if tests is None else tests
     # The rules see only the scripts of .vue pages and the like, as TypeScript.
     pages = {p: script_of(p, t) for p, t in repo.files.items() if _is_page(p)}
     pages = {p: t for p, t in pages.items() if t.strip()}
@@ -161,7 +166,7 @@ def run_semgrep(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> 
     suffixes = CODE_SUFFIXES | PYTHON_SUFFIXES
     code = [p for p in repo.files if p in pages or PurePosixPath(p).suffix.lower() in suffixes]
     # Tests never reach visitors, and a .d.ts file describes types and holds no code that runs.
-    code = [p for p in code if not (is_test_code(p) or p.lower().endswith(".d.ts"))]
+    code = [p for p in code if not (p in tests or p.lower().endswith(".d.ts"))]
     # Thousands of brackets inside each other would keep Semgrep busy until the time limit.
     unparsed = frozenset(p for p in code if _is_too_deep(repo.files[p]))
     code = [p for p in code if p not in unparsed]

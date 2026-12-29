@@ -58,6 +58,42 @@ _PUBLIC = re.compile(r"(?i)publi|visib|shared")
 _PARAM = re.compile(r"[<{](?:\w{1,20}:)?(\w{0,60}(?:id|pk))(?::\w{1,20})?[>}]", re.IGNORECASE)
 
 
+# These words are also in code that only makes a user: User(password=hash_password(password))
+_SETS_PASSWORD = re.compile(
+    r"(?i)^(?:(?:hashed_?|new_|raw_|plain_)?passw(?:or)?d(?:_?hash(?:ed)?)?"
+    r"|(?:set|make|hash|encrypt|(?:get|generate|create)_passw(?:or)?d)_(?:passw(?:or)?d|hash))$"
+)
+_ENDS_REQUEST = re.compile(r"(?i)abort|require|verify|check|ensure|protect|validate|enforce")
+
+
+def _can_refuse(hook: t.Function) -> bool:
+    """Can this hook stop a request? One that only loads the user protects nothing."""
+    for node in t.walk(hook):
+        if isinstance(node, ast.Raise):
+            return True
+        if isinstance(node, ast.Return) and node.value:
+            passes = isinstance(node.value, ast.Await) or "call_next" in t.names(node.value)
+            empty = isinstance(node.value, ast.Constant) and node.value.value is None
+            # `return response` at the end of a middleware only passes the answer on.
+            if not (passes or empty or isinstance(node.value, ast.Name)):
+                return True
+        if isinstance(node, ast.Constant) and node.value in (401, 403):
+            return True
+        if isinstance(node, ast.Call) and _ENDS_REQUEST.search(t.dotted(node.func).split(".")[-1]):
+            return True
+    return False
+
+
+def _compared(function: t.Function) -> set[str]:
+    """The names in `a == b`, `a != b` and compare_digest(a, b)."""
+    found = set()
+    for node in t.walk(function):
+        equal = isinstance(node, ast.Compare) and isinstance(node.ops[0], ast.Eq | ast.NotEq)
+        if equal or (isinstance(node, ast.Call) and t.dotted(node).endswith("compare_digest")):
+            found |= t.names(node)
+    return found
+
+
 def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
     """Apps, blueprints and routers that check every request; and their address prefix."""
     guarded, prefixes = set(), {}
@@ -69,7 +105,8 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
                 for d in node.decorator_list:
                     name = t.dotted(d)
                     is_hook = name.endswith(("before_request", "before_app_request", "middleware"))
-                    if is_hook and any(_AUTH.search(n) for n in t.names(node) | {node.name}):
+                    looks = is_hook and any(_AUTH.search(n) for n in t.names(node) | {node.name})
+                    if looks and _can_refuse(node):
                         guarded.add(name.split(".")[0])
             elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
                 owner = t.dotted(node.targets[0])
@@ -93,9 +130,9 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
                         prefixes.update(dict.fromkeys(keys, t.text_of(prefix)))
                 elif name.endswith("before_request") and node.args:
                     hook = defined.get(t.dotted(node.args[0]))
-                    if _AUTH.search(t.dotted(node.args[0])) or (
-                        hook and any(_AUTH.search(n) for n in t.names(hook))
-                    ):
+                    named = _AUTH.search(t.dotted(node.args[0]))
+                    looks = named or (hook and any(_AUTH.search(n) for n in t.names(hook)))
+                    if looks and (not hook or _can_refuse(hook)):
                         guarded.add(name.split(".")[0])
                 elif name.endswith("add_middleware") and node.args:
                     if _AUTH.search(t.dotted(node.args[0])):
@@ -120,6 +157,9 @@ def _checks_caller(function: t.Function, route_calls: list[ast.Call]) -> bool:
         used |= t.names(node)
     if any(a.arg == "session" for a in function.args.args):
         used.discard("session")  # FastAPI: the database session, not the visitor's
+    if any(map(_SETS_PASSWORD.match, used)):
+        compared = _compared(function)
+        used = {name for name in used if name in compared or not _SETS_PASSWORD.match(name)}
     return any(_AUTH.search(name) for name in used)
 
 

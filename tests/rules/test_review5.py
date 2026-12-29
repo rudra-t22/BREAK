@@ -126,12 +126,66 @@ def test_ordinary_words_are_no_admin_check_in_python(line):
     assert run(t01_access, {"app.py": code}) == ["t01.python-unprotected-admin"]
 
 
+FLASK = "from flask import Flask, abort, g\napp = Flask(__name__)\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "reported"),
+    [
+        ("db.add(User(email=e, password=hash_password(password)))", True),
+        ("if password != SITE_PASSWORD:\n        return 'no'\n    db.wipe()", False),
+        ("if not check_password(password):\n        return 'no'\n    db.wipe()", False),
+    ],
+)
+def test_making_a_user_with_a_password_is_no_check(body, reported):
+    code = f'{FLASK}@app.post("/admin/users")\ndef make(e, password):\n    {body}\n'
+    assert bool(run(t01_access, {"app.py": code})) is reported
+
+
+@pytest.mark.parametrize(
+    ("hook", "reported"),
+    [
+        ("g.user = load_user(session.get('id'))", True),
+        ("if not current_user.is_admin:\n        abort(403)", False),
+        ("if not current_user.is_admin:\n        return redirect('/')", False),
+        ("verify_jwt_in_request()", False),
+    ],
+)
+def test_a_hook_that_only_loads_the_user_is_no_check(hook, reported):
+    page = '@app.get("/admin/users")\ndef users():\n    return db.all()\n'
+    decorated = f"{FLASK}@app.before_request\ndef hook():\n    {hook}\n{page}"
+    assert bool(run(t01_access, {"app.py": decorated})) is reported
+    called = f"{FLASK}def current_user_hook():\n    {hook}\napp.before_request(current_user_hook)\n"
+    assert bool(run(t01_access, {"app.py": called + page})) is reported
+
+
+@pytest.mark.parametrize(
+    ("body", "reported"),
+    [
+        ("request.state.user = read(request.cookies)\n    return await call_next(request)", True),
+        (
+            "if not request.state.token:\n        return JSONResponse({}, 401)\n"
+            "    return await call_next(request)",
+            False,
+        ),
+    ],
+)
+def test_a_middleware_must_be_able_to_refuse(body, reported):
+    code = (
+        'from fastapi import FastAPI\napp = FastAPI()\n@app.middleware("http")\n'
+        f"async def look(request, call_next):\n    {body}\n"
+        '@app.get("/admin/users")\ndef users():\n    return db.all()\n'
+    )
+    assert bool(run(t01_access, {"app.py": code})) is reported
+
+
 def test_keys_in_test_folders_stay_as_something_to_check():
     def found(rule):
         return Finding(rule, "tests/a", 1, "", "", Label.DETECT_ONLY, "", "")
 
     keys = [found("breaksec.t03.python-secret-key-in-code"), found("breaksec.t13.env-file-tracked")]
-    kept = engine._without_tests([*keys, found("breaksec.t01.admin-without-check")])
+    others = [found("breaksec.t01.admin-without-check")]
+    kept = engine._without_tests(keys + others, frozenset({"tests/a"}))
     assert [f.rule_id for f in kept] == [f.rule_id for f in keys]
     assert {f.label for f in kept} == {Label.MANUAL_CHECK}
 

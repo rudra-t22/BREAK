@@ -8,6 +8,7 @@ earlier ones did, just like in the real database.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -72,6 +73,23 @@ def _find(words: list[str], phrase: str) -> int:
     return -1
 
 
+def _without_undone(found: Iterable[list[Token] | Unclosed]) -> list[list[Token] | Unclosed]:
+    """Leave out what stands between `begin` and `rollback`: the database forgets it."""
+    kept: list[list[Token] | Unclosed] = []
+    begin = None  # where the open transaction starts in `kept`
+    for statement in found:
+        words = [] if isinstance(statement, Unclosed) else [t.text for t in statement]
+        if words[:1] == ["begin"] or words[:2] == ["start", "transaction"]:
+            begin = len(kept)
+        elif words[:1] in (["commit"], ["end"]):
+            begin = None
+        elif words[:1] == ["rollback"] and "to" not in words and begin is not None:
+            kept[begin:] = [s for s in kept[begin:] if isinstance(s, Unclosed)]
+            begin = None
+        kept.append(statement)
+    return kept
+
+
 def _skip(words: list[str], pos: int, *phrases: str) -> int:
     """Step over optional words such as `if exists`."""
     for phrase in phrases:
@@ -127,7 +145,7 @@ class Database:
             if SUPABASE_FOLDER in path:
                 self.undo_steps.append(Place(path, text.count("\n", 0, undo.start()) + 1))
             text = text[: undo.start()]
-        for statement in statements(text.removeprefix("\ufeff")):
+        for statement in _without_undone(statements(text.removeprefix("\ufeff"))):
             if isinstance(statement, Unclosed):
                 self.unclosed.append(Place(path, statement.line))
             elif statement[0].text == "do":
@@ -156,7 +174,13 @@ class Database:
             known = self.schemas.get("public", {})
             texts = {_content(t).removeprefix("public.") for t in tokens if _is_text(t)}
             names = sorted(text for text in texts if text in known)
+        never = False  # inside `if false then ... end if`
         for inner in inside:
+            start = [token.text for token in inner[:9]]
+            never = never and not {"end", "else", "elsif"} & set(start[:1])
+            never = never or _find(start, "if false then") >= 0
+            if never:
+                continue
             for i, token in enumerate(inner):
                 # Skip what can stand before a statement here, such as `if ... then`.
                 starts = i == 0 or inner[i - 1].text in ("begin", "then", "else", "loop")

@@ -10,10 +10,10 @@ from importlib import import_module
 from types import ModuleType
 
 from breaksec import checks, fixers
+from breaksec.app_code import test_files
 from breaksec.check_runner import run_checks
 from breaksec.coverage import not_covered
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
-from breaksec.safety import is_test_code
 from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 
 PAID = "breaksec.t06.paid-without-proof"
@@ -47,23 +47,23 @@ def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
     found, problems = run_checks(repo, [module.__name__ for module in _modules(checks)])
     warnings = [*not_covered(repo), *repo.warnings, *code.warnings, *problems]
     findings = _one_per_mistake([*code.code_findings, *found])
-    findings = _without_tests(findings)
-    test_files = sum(map(is_test_code, repo.files))
+    tests = test_files(repo)
+    findings = _without_tests(findings, tests)
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
     if len(findings) > MAX_FINDINGS:
         warnings.append(f"showing the first {MAX_FINDINGS} of {len(findings)} findings")
         findings = findings[:MAX_FINDINGS]
-    return ScanResult(findings, warnings, code.unparsed, code.code_findings, test_files)
+    return ScanResult(findings, warnings, code.unparsed, code.code_findings, len(tests))
 
 
-def _without_tests(findings: list[Finding]) -> list[Finding]:
+def _without_tests(findings: list[Finding], tests: frozenset[str]) -> list[Finding]:
     """Test code is not part of the app that people use, so its mistakes harm nobody.
 
     A key written in a test can still be a real one, so those stay, as something to check.
     """
     kept = []
     for finding in findings:
-        if not is_test_code(finding.path):
+        if finding.path not in tests:
             kept.append(finding)
         elif finding.rule_id in KEYS:
             kept.append(replace(finding, label=Label.MANUAL_CHECK))
@@ -83,7 +83,10 @@ def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:
     Semgrep's rules look at one file at a time, so only that file needs Semgrep. Checks
     can look at the whole repo, so all of them run again.
     """
-    changed = run_semgrep(replace(repo, files={path: repo.files[path]}))
+    # Only the whole repo shows whether this file is test code.
+    changed = run_semgrep(
+        replace(repo, files={path: repo.files[path]}), tests=test_files(repo) & {path}
+    )
     kept = tuple(f for f in before.code_findings if f.path != path)
     unparsed = (before.unparsed - {path}) | changed.unparsed
     code = ScanResult([], parse_warnings(unparsed), unparsed, kept + changed.code_findings)

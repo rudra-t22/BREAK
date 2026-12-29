@@ -63,7 +63,7 @@ def is_admin_file(path: str, kind: Kind) -> bool:
 
 
 @lru_cache(maxsize=500)
-def _packages(text: str) -> frozenset[str]:
+def packages_in(text: str) -> frozenset[str]:
     """The names of the packages that a package.json asks for."""
     try:
         data = json.loads(text)
@@ -79,7 +79,7 @@ def app_of(repo: Repo, path: str) -> tuple[str, Kind]:
         folder = "" if parent == PurePosixPath(".") else f"{parent}/"
         if f"{folder}package.json" not in repo.files:
             continue
-        packages = _packages(repo.files[f"{folder}package.json"])
+        packages = packages_in(repo.files[f"{folder}package.json"])
         folders = path[len(folder) :].split("/")[:-1]
         if packages & {"@tanstack/react-start", "@tanstack/start"}:
             return folder, Kind.START
