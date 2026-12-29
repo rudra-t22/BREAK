@@ -11,7 +11,7 @@ import re
 from dataclasses import replace
 
 from breaksec.checks.python import _tree as t
-from breaksec.checks.python._app import App, parameters_given
+from breaksec.checks.python._app import App, parameters_given, read_app
 from breaksec.models import Finding, Label, Repo
 
 # Names that show that the code looks at who is asking.
@@ -767,7 +767,7 @@ def _served(trees: list) -> set[str]:
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
     guarded, prefixes = _guarded(trees)
-    app = App(trees)
+    app = read_app(tuple(trees))
     staff = _STAFF | app.role_words()
     findings = _django_views(trees, staff)
     owned = _owned(repo, trees)

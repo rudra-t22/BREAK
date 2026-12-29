@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterator
+from functools import lru_cache
 
 from breaksec.checks.python import _tree as t
 
@@ -44,7 +45,7 @@ def _forbids(nodes: tuple[ast.AST, ...] | list[ast.AST]) -> bool:
 
 
 class App:
-    def __init__(self, trees: list) -> None:
+    def __init__(self, trees: tuple) -> None:
         self.functions: dict[str, list[tuple[str, t.Function]]] = {}  # name -> (file, function)
         self.aliases: dict[str, str] = {}  # Me = Annotated[User, Depends(x)]: "Me" -> "x"
         self.class_of: dict[int, ast.ClassDef] = {}  # the class around a method
@@ -137,6 +138,12 @@ class App:
                     ):
                         words |= _role_words_in(node.test)
         return words - _ORDINARY
+
+
+@lru_cache(maxsize=2)
+def read_app(trees: tuple) -> App:
+    """Several checks ask about the same app, so it is read once."""
+    return App(trees)
 
 
 def _depends(node: ast.AST | None) -> list[str]:

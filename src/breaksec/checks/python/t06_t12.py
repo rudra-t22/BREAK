@@ -6,7 +6,7 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
-from breaksec.checks.python._app import App
+from breaksec.checks.python._app import App, read_app
 from breaksec.models import Finding, Repo
 
 _SIGNED = re.compile(r"construct_event|verify_header|WebhookSignature|compare_digest|hmac\.new")
@@ -247,7 +247,7 @@ def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
     limited = any("MAX_CONTENT_LENGTH" in text for _, text, _ in trees)
     forms = _unchecked_forms(trees)
-    app = App(trees)
+    app = read_app(tuple(trees))
     shop = any(_PROVIDER.search(text) for text in repo.files.values())
     for path, text, tree in trees:
         functions = t.functions(tree)

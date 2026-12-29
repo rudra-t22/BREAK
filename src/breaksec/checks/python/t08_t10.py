@@ -6,7 +6,7 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
-from breaksec.checks.python._app import App, arguments
+from breaksec.checks.python._app import App, arguments, read_app
 from breaksec.models import Finding, Repo
 
 _RIGHTS = re.compile(r"(?i)^(is_admin|is_staff|is_superuser|role|roles|is_premium|credits)$")
@@ -256,7 +256,7 @@ def _runs_answer(function: t.Function, helpers: set[str]):
 def check(repo: Repo) -> list[Finding]:
     findings = []
     trees = list(t.trees(repo))
-    app = App(trees)
+    app = read_app(tuple(trees))
     role_models = _role_models(trees, app.role_words())
     prompting = _prompt_helpers(app, trees)
     answering = _answer_helpers(trees)

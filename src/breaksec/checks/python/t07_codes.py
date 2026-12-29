@@ -11,7 +11,7 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
-from breaksec.checks.python._app import App
+from breaksec.checks.python._app import read_app
 from breaksec.models import Finding, Label, Repo
 
 _CODE = re.compile(r"(?i)coupon|voucher|gift|promo|reward|redeem|referral|invite|discount|claim")
@@ -148,7 +148,7 @@ def _looks_first(function: t.Function) -> bool:
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
     unique = _unique(trees, repo)
-    app = App(trees)
+    app = read_app(tuple(trees))
     views = [f for _, _, tree in trees for f in t.functions(tree) if t.is_view(f)]
     services = {id(helper) for view in views for _, _, helper in app.helpers(view)}
     findings = []
