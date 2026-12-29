@@ -1,0 +1,43 @@
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Customer {
+  id      Int      @id @default(autoincrement())
+  email   String   @unique
+  isStaff Boolean  @default(false)
+  rentals Rental[]
+}
+
+model LoginCode {
+  email     String   @id
+  code      String
+  attempts  Int      @default(0)
+  createdAt DateTime
+}
+
+model Camera {
+  id       Int      @id @default(autoincrement())
+  name     String
+  format   String
+  dayCents Int
+  rentals  Rental[]
+}
+
+model Rental {
+  id            Int      @id @default(autoincrement())
+  cameraId      Int
+  customerId    Int
+  days          Int
+  totalCents    Int
+  paid          Boolean  @default(false)
+  returned      Boolean  @default(false)
+  paypalOrderId String?  @unique
+  camera        Camera   @relation(fields: [cameraId], references: [id])
+  customer      Customer @relation(fields: [customerId], references: [id])
+}
