@@ -5,6 +5,10 @@
 # Threat 4 uses two labels: CLIENT = came from the request; PRICE = came from the request AND
 # is named like a price. Only PRICE is reported, because `total = product.price * quantity` is
 # normal: the quantity comes from the client, but the price doesn't.
+#
+# Speed: a pattern such as `$TO` or `$CALL($FROM, ...)` matches a large part of a file, and
+# Semgrep compares every match of one with every match of the other. So a regex that narrows a
+# pattern stands in the same small `patterns:` list as that pattern, and is applied first.
 rules:
   - id: breaksec.t04.client-price
     mode: taint
@@ -40,9 +44,8 @@ rules:
                   metavariable: $REQ
                   regex: '(?i)^(\w+\.)?_?(req|request|nextRequest)$'
           - pattern: $URL.searchParams
-          - patterns:
-              - pattern: $NAME
-              - metavariable-regex: { metavariable: $NAME, regex: ^(formData|searchParams)$ }
+          - pattern: formData
+          - pattern: searchParams
           # Anyone can call a server action, with any arguments.
           - patterns:
               - pattern-either:
@@ -77,13 +80,19 @@ rules:
         requires: CLIENT
         patterns:
           - pattern-either:
-              - pattern: $OBJECT.$PRICE
+              - patterns:
+                  - pattern: $OBJECT.$PRICE
+                  - metavariable-regex: &price-name
+                      metavariable: $PRICE
+                      regex: (?i)^(\w*_)?(\w*(price|amount|total|discount|cost)(_?in)?(_?(cents|usd|eur))?|currency)$
               - pattern: $FORM.get("$PRICE")
               # A sum over the client's list: items.reduce((sum, item) => sum + item.price, 0)
               - pattern: $LIST.reduce(($SUM, $ITEM) => <... $ITEM.$PRICE ...>, ...)
               - pattern: $LIST.reduce(($SUM, {..., $PRICE, ...}) => $NEW_SUM, ...)
               - patterns:
-                  - pattern: $PRICE
+                  - patterns:
+                      - pattern: $PRICE
+                      - metavariable-regex: *price-name
                   # A variable's own name says nothing about where its value came from.
                   # So a plain name counts only if it was unpacked: `const { price } = body`.
                   - pattern-not-inside: |
@@ -92,25 +101,25 @@ rules:
                   - pattern-not-inside: |
                       let $PRICE = $VALUE;
                       ...
-          - metavariable-regex: &price-name
-              metavariable: $PRICE
-              regex: (?i)^(\w*_)?(\w*(price|amount|total|discount|cost)(_?in)?(_?(cents|usd|eur))?|currency)$
+          - metavariable-regex: *price-name
       # The same, unpacked straight from the request. Semgrep loses track of the value here if
       # it gets another name (`price: p`), a default (`price = 5`) or a type with a field of
       # the same name (`as { price: number }`). So this part compares the names as text.
       - label: PRICE
         patterns:
-          - pattern-either:
-              - pattern-inside: |
-                  const {..., $PRICE: $NAME, ...} = $SOURCE;
-                  ...
-              - pattern-inside: |
-                  const {..., $PRICE = $NAME, ...} = $SOURCE;
-                  ...
-          - metavariable-regex:
-              metavariable: $SOURCE
-              regex: (?is)^(.*\b_?(req|request|nextRequest)\.json\(\).*|body|payload)$
-          - metavariable-regex: *price-name
+          - pattern-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        const {..., $PRICE: $NAME, ...} = $SOURCE;
+                        ...
+                    - pattern: |
+                        const {..., $PRICE = $NAME, ...} = $SOURCE;
+                        ...
+                - metavariable-regex:
+                    metavariable: $SOURCE
+                    regex: (?is)^(.*\b_?(req|request|nextRequest)\.json\(\).*|body|payload)$
+                - metavariable-regex: *price-name
           - pattern: $USE
           - metavariable-comparison:
               comparison: str($USE) == str($NAME) or str($USE) == str($PRICE)
@@ -133,17 +142,19 @@ rules:
       # Conversions and schema.parse(...) pass the client's value on.
       - patterns:
           - pattern: $TO
-          - pattern: $CALL($FROM, ...)
-          - metavariable-regex:
-              metavariable: $CALL
-              regex: (?is)^(Number|String|parseInt|parseFloat|Math\.\w+|Number\.parse\w+|JSON\.parse|Object\.fromEntries|\w*cents\w*|.*\.(safe)?parse(Async)?)$
+          - patterns:
+              - pattern: $CALL($FROM, ...)
+              - metavariable-regex:
+                  metavariable: $CALL
+                  regex: (?is)^(Number|String|parseInt|parseFloat|Math\.\w+|Number\.parse\w+|JSON\.parse|Object\.fromEntries|\w*cents\w*|.*\.(safe)?parse(Async)?)$
         from: $FROM
         to: $TO
       - patterns:
           - pattern: $TO
-          - pattern: $FROM.$METHOD(...)
-          # Not map() or reduce(): that would also mark everything inside their brackets.
-          - metavariable-regex: { metavariable: $METHOD, regex: ^(get|toFixed|toString|trim|replace|filter|slice)$ }
+          - patterns:
+              - pattern: $FROM.$METHOD(...)
+              # Not map() or reduce(): that would also mark everything inside their brackets.
+              - metavariable-regex: { metavariable: $METHOD, regex: ^(get|toFixed|toString|trim|replace|filter|slice)$ }
         from: $FROM
         to: $TO
       - patterns:
@@ -167,8 +178,9 @@ rules:
       # 1. A Stripe price made on the spot.
       - requires: PRICE
         patterns:
-          - pattern: "({..., $KEY: $VALUE, ...})"
-          - metavariable-regex: { metavariable: $KEY, regex: ^unit_amount(_decimal)?$ }
+          - patterns:
+              - pattern: "({..., $KEY: $VALUE, ...})"
+              - metavariable-regex: { metavariable: $KEY, regex: ^unit_amount(_decimal)?$ }
           # Adding a product to the shop is not a payment.
           - pattern-not-inside: $STRIPE.prices.create(...)
           - pattern-not-inside: $STRIPE.products.create(...)
@@ -190,8 +202,9 @@ rules:
       # 2. Another payment call. `price` is not in the list: in Stripe it is a price's id.
       - requires: PRICE
         patterns:
-          - pattern: "({..., $KEY: $VALUE, ...})"
-          - metavariable-regex: { metavariable: $KEY, regex: ^(amount|value|custom_price)$ }
+          - patterns:
+              - pattern: "({..., $KEY: $VALUE, ...})"
+              - metavariable-regex: { metavariable: $KEY, regex: ^(amount|value|custom_price)$ }
           - pattern-inside: $STRIPE.$API.$METHOD(...)
           - metavariable-regex: { metavariable: $API, regex: ^(.*\.)?(paymentIntents|charges|sessions|orders|payments)$ }
           - metavariable-regex: { metavariable: $METHOD, regex: ^(create|update)$ }
@@ -221,8 +234,9 @@ rules:
         patterns:
           - &saved-price
             patterns:
-              - pattern: "({..., $KEY: $VALUE, ...})"
-              - metavariable-regex: { metavariable: $KEY, regex: (?i)\w*(price|amount|total|discount|cost|currency) }
+              - patterns:
+                  - pattern: "({..., $KEY: $VALUE, ...})"
+                  - metavariable-regex: { metavariable: $KEY, regex: (?i)\w*(price|amount|total|discount|cost|currency) }
               - &saved
                 pattern-either: # Supabase, Prisma, Drizzle
                   - pattern-inside: $DB.from("$TABLE").$WRITE(...)
@@ -341,16 +355,18 @@ rules:
       - { pattern: "$FROM.map(({..., $TO, ...}) => $BODY)", from: $FROM, to: $TO }
       - patterns:
           - pattern: $TO
-          - pattern: $CALL($FROM, ...)
-          - metavariable-regex:
-              metavariable: $CALL
-              regex: (?is)^(Number|String|parseInt|parseFloat|Math\.\w+|Number\.parse\w+|JSON\.parse|Object\.fromEntries|.*\.(safe)?parse(Async)?)$
+          - patterns:
+              - pattern: $CALL($FROM, ...)
+              - metavariable-regex:
+                  metavariable: $CALL
+                  regex: (?is)^(Number|String|parseInt|parseFloat|Math\.\w+|Number\.parse\w+|JSON\.parse|Object\.fromEntries|.*\.(safe)?parse(Async)?)$
         from: $FROM
         to: $TO
       - patterns:
           - pattern: $TO
-          - pattern: $FROM.$METHOD(...)
-          - metavariable-regex: { metavariable: $METHOD, regex: ^(get|toFixed|toString|trim|replace|filter|slice)$ }
+          - patterns:
+              - pattern: $FROM.$METHOD(...)
+              - metavariable-regex: { metavariable: $METHOD, regex: ^(get|toFixed|toString|trim|replace|filter|slice)$ }
         from: $FROM
         to: $TO
       - patterns:
@@ -438,9 +454,12 @@ rules:
           - pattern-not: JSON.parse(...)
     pattern-sinks:
       - patterns:
-          - pattern-either:
-              - pattern: $PRICE * $QUANTITY
-              - pattern: $QUANTITY * $PRICE
+          - patterns:
+              - pattern-either:
+                  - pattern: $PRICE * $QUANTITY
+                  - pattern: $QUANTITY * $PRICE
+              - metavariable-regex: { metavariable: $PRICE, regex: &money '(?is).*(price|cost|amount|cents|fee|(hourly|daily|nightly|weekly|monthly)_?rate|rate_?per_?\w+|per_?(night|day|hour|seat|ticket|unit|item|person))\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\)|\s{0,3}\*\s{0,3}100\))?\W*$' }
+              - metavariable-regex: { metavariable: $QUANTITY, regex: '(?is)^(?!.{0,300}(price|cost|amount|cents|discount|percent|rate|tax))' }
           # Refused if the total is too low: if (cost <= 0) return
           - pattern-not-inside:
               patterns:
@@ -456,8 +475,6 @@ rules:
                         if (<... $TOTAL <= $LOW ...>) $STOP
                         ...
                 - metavariable-regex: { metavariable: $LOW, regex: '(?i)^([01]|[\w.]*min[\w.]*)$' }
-          - metavariable-regex: { metavariable: $PRICE, regex: &money '(?is).*(price|cost|amount|cents|fee|(hourly|daily|nightly|weekly|monthly)_?rate|rate_?per_?\w+|per_?(night|day|hour|seat|ticket|unit|item|person))\w{0,20}(\[[^\[\]]{0,80}\]|\([^()]{0,80}\)|\s{0,3}\*\s{0,3}100\))?\W*$' }
-          - metavariable-regex: { metavariable: $QUANTITY, regex: '(?is)^(?!.{0,300}(price|cost|amount|cents|discount|percent|rate|tax))' }
           - focus-metavariable: $QUANTITY
       # Handed to a price calculation: calculateTotal(product.price, quantity)
       - patterns:
@@ -492,8 +509,9 @@ rules:
           - metavariable-regex: { metavariable: $FUNCTION, regex: '(?i)^(?!get|search|list|count|find)\w*(order|purchase|checkout|booking|book|reserv|cart|buy|spend|redeem|deduct|consume)' }
           - focus-metavariable: $VALUE
       - patterns:
-          - pattern: "({..., $KEY: $VALUE, ...})"
-          - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
+          - patterns:
+              - pattern: "({..., $KEY: $VALUE, ...})"
+              - metavariable-regex: { metavariable: $KEY, regex: *quantity-name }
           - *saved
           - metavariable-regex: { metavariable: $WRITE, regex: ^(insert|update|upsert|create|createMany|updateMany|set|values)$ }
           - metavariable-regex: { metavariable: $TABLE, regex: (?i)\w*(order|purchase|booking|reservation|sale|cart|basket|ticket|registration|rental|rsvp) }
