@@ -68,6 +68,13 @@ def functions(tree: ast.Module) -> list[Function]:
     return [node for node in everything(tree) if isinstance(node, Function)]
 
 
+def script(tree: ast.Module) -> Function:
+    """The code outside all functions, as one function. A Streamlit page is such a script."""
+    made = ast.parse("def script(): pass").body[0]
+    made.body = [n for n in tree.body if not isinstance(n, Function | ast.ClassDef)] or made.body
+    return made
+
+
 def walk(root: ast.AST) -> tuple[ast.AST, ...]:
     """Like ast.walk, but not into functions defined inside: each of those is looked at by itself.
     So every line is read once, and a hostile file with 90 nested functions stays quick."""
@@ -93,7 +100,7 @@ _walk_function = lru_cache(maxsize=512)(_walk)  # several checks read the same f
 def dotted(node: ast.AST) -> str:
     """`app.route("/x")` -> "app.route", `User.query.get` -> "User.query.get"."""
     parts = []
-    while isinstance(node, ast.Attribute | ast.Call | ast.Subscript):
+    while isinstance(node, ast.Attribute | ast.Call | ast.Subscript | ast.Await):
         if isinstance(node, ast.Attribute):
             parts.append(node.attr)
         node = node.func if isinstance(node, ast.Call) else node.value
@@ -115,6 +122,19 @@ def names(node: ast.AST) -> set[str]:
         elif isinstance(child, ast.arg):
             found.add(child.arg)
     return found
+
+
+def last_name(node: ast.AST | None) -> str:
+    """The field that is read: line.bags, line["bags"], int(form.get("bags")) -> "bags"."""
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "get" and node.args:
+            return text_of(node.args[0])
+        return last_name(node.args[0]) if node.args and isinstance(node.func, ast.Name) else ""
+    if isinstance(node, ast.Subscript):
+        return text_of(node.slice)
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
 
 
 def text_of(node: ast.AST | None) -> str:
@@ -192,15 +212,31 @@ def passes_on(value: ast.expr, tainted: set[str]) -> bool:
 
 
 # A chain that reads rows from the database: User.objects.get(..), db.query(X).first().
-DATABASE = re.compile(
-    r"(^|\.)(query|objects|execute|scalars?)(\.|$)|get_object_or_404|get_or_404"
+_DATABASE = re.compile(
+    r"(^|\.)(query|objects|execute|exec|scalars?)(\.|$)|get_object_or_404|get_or_404"
     r"|\.(first|one|one_or_none|scalar_one|scalar_one_or_none|fetchone|fetchall)$|^db\.get$"
+    r"|\.find_one\w{0,20}$|^db\.\w{1,60}\.find(\.|$)"  # MongoDB
 )
+
+
+def reads_database(node: ast.AST) -> bool:
+    node = node.value if isinstance(node, ast.Await) else node
+    name = dotted(node)
+    # session.get(Order, 5) reads a row. session.get("user_id") is Flask's cookie.
+    if isinstance(node, ast.Call) and name.endswith("session.get") and len(node.args) > 1:
+        return dotted(node.args[0]).split(".")[-1][:1].isupper()
+    return bool(_DATABASE.search(name))
+
+
+def view_arguments(function: Function) -> list[str]:
+    """The names of a function's parameters, without the `self` of a class view's method."""
+    found = [a.arg for a in function.args.args]
+    return found[1:] if found[:1] == ["self"] else found
 
 
 def is_view(function: Function) -> bool:
     """A Flask or FastAPI route, or a Django view: def page(request, ...)."""
-    return bool(routes(function)) or [a.arg for a in function.args.args[:1]] == ["request"]
+    return bool(routes(function)) or view_arguments(function)[:1] == ["request"]
 
 
 def finding(

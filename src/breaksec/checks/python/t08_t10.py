@@ -6,6 +6,7 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
+from breaksec.checks.python._app import App, arguments
 from breaksec.models import Finding, Repo
 
 _RIGHTS = re.compile(r"(?i)^(is_admin|is_staff|is_superuser|role|roles|is_premium|credits)$")
@@ -16,7 +17,18 @@ _MODEL_CALL = re.compile(
 _RUNS = {"eval", "exec", "os.system", "os.popen"}
 
 
-def _role_models(trees: list) -> dict[str, set[str]]:
+_POWERFUL = re.compile(r"(?i)admin|staff|super|moderator|manager|owner|root")
+
+
+def _harmless_choice(item: ast.AnnAssign, powerful: set[str]) -> bool:
+    """role: Literal["student", "tutor"]: only roles that anybody may pick."""
+    choices = {t.text_of(n) for n in ast.walk(item.annotation)} - {""}
+    if "Literal" not in t.names(item.annotation) or not choices:
+        return False
+    return not any(_POWERFUL.search(c) or c.lower() in powerful for c in choices)
+
+
+def _role_models(trees: list, powerful: set[str]) -> dict[str, set[str]]:
     """Classes (pydantic models) that let the sender set a role or admin flag: their fields."""
     found = {}
     for _, _, tree in trees:
@@ -24,24 +36,25 @@ def _role_models(trees: list) -> dict[str, set[str]]:
             if isinstance(node, ast.ClassDef) and any(
                 t.dotted(b).endswith("BaseModel") for b in node.bases
             ):
-                fields = [t.dotted(i.target) for i in node.body if isinstance(i, ast.AnnAssign)]
+                fields = [
+                    t.dotted(i.target)
+                    for i in node.body
+                    if isinstance(i, ast.AnnAssign) and not _harmless_choice(i, powerful)
+                ]
                 if rights := {f for f in fields if _RIGHTS.match(f)}:
                     found[node.name] = rights
     return found
 
 
-def _sent(function: t.Function) -> set[str]:
+def _sent(function: t.Function, app: App) -> set[str]:
     """Variables that hold something the sender chose."""
     sent: set[str] = set()
     # In a route, every plain value is from the sender. Depends(...) values are not.
     if t.routes(function):
-        args = function.args
-        defaults = [None] * (len(args.args) - len(args.defaults)) + list(args.defaults)
-        for arg, default in zip(args.args, defaults, strict=True):
+        given = {parameter for parameter, _ in app.dependencies(function, [])} | {"self", "db"}
+        for arg in [*function.args.args, *function.args.kwonlyargs]:
             made = t.names(arg.annotation) if arg.annotation else set()
-            depends = isinstance(default, ast.Call) and t.dotted(default).endswith("Depends")
-            injected = made & {"Depends", "Session", "Request"} or arg.arg in ("self", "db")
-            if not depends and not injected and "int" not in made:
+            if arg.arg not in given and not made & {"Depends", "Session", "Request", "int"}:
                 sent.add(arg.arg)
     for targets, value in t.assignments(function):
         asks = any(
@@ -102,6 +115,13 @@ def _mass_assignment(function: t.Function, sent: set[str], role_models: dict, co
         is_field = isinstance(value, ast.Subscript)
         return not is_field and t.reads_request(value, sent)
 
+    def chosen(value: ast.expr) -> bool:
+        """A role that the sender picked. A model that only offers harmless roles is fine."""
+        if isinstance(value, ast.Attribute) and (model := typed.get(t.dotted(value.value))):
+            if model in columns:
+                return value.attr in role_models.get(model, set())
+        return t.reads_request(value, sent)
+
     for node in t.walk(function):
         if isinstance(node, ast.Call):
             name = t.dotted(node.func)
@@ -117,7 +137,7 @@ def _mass_assignment(function: t.Function, sent: set[str], role_models: dict, co
                 yield node.lineno
             for k in node.keywords:
                 if k.arg and _RIGHTS.match(k.arg) and _USER.search(name):
-                    if t.reads_request(k.value, sent):
+                    if chosen(k.value):
                         yield k.value.lineno
             if name == "setattr" and len(node.args) == 3 and _USER.search(t.dotted(node.args[0])):
                 key = node.args[1]
@@ -128,12 +148,27 @@ def _mass_assignment(function: t.Function, sent: set[str], role_models: dict, co
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Attribute) and _RIGHTS.match(target.attr):
-                    if _USER.search(t.dotted(target)) and t.reads_request(node.value, sent):
+                    if _USER.search(t.dotted(target)) and chosen(node.value):
                         yield node.lineno
         # for key, value in data.items(): setattr(...) is covered above.
 
 
-def _system_prompt(function: t.Function, sent: set[str]):
+def _prompt_helpers(app: App, trees: list) -> dict[int, set[str]]:
+    """Functions such as ask(instructions, question): the parameters that end up in the system
+    prompt. The mistake is then in the code that calls it."""
+    found = {}
+    for _, text, tree in trees:
+        if not re.search(r"(?i)system|instructions|developer", text):
+            continue
+        for function in t.functions(tree):
+            if not t.routes(function):
+                names = t.view_arguments(function)[:10]
+                if inside := {n for n in names if any(_system_prompt(function, {n}, {}, app))}:
+                    found[id(function)] = inside
+    return found
+
+
+def _system_prompt(function: t.Function, sent: set[str], helpers: dict, app: App):
     """Lines where the sender's text becomes part of the AI's instructions."""
 
     def uses_sent(value: ast.expr) -> bool:
@@ -145,6 +180,21 @@ def _system_prompt(function: t.Function, sent: set[str]):
         for name in targets
         if re.search(r"(?i)system|instruction", name) and uses_sent(value)
     }
+    built = {  # prompt = f"... {goal}": there the text goes in
+        name: value.lineno
+        for targets, value in t.assignments(function)
+        for name in targets
+        if uses_sent(value) and any(isinstance(n, ast.JoinedStr | ast.Add) for n in ast.walk(value))
+    }
+
+    def place(value: ast.expr) -> int:
+        return built.get(t.dotted(value), value.lineno)
+
+    for call, _, helper in app.helpers(function) if helpers else ():
+        if wanted := helpers.get(id(helper)):
+            for name, value in arguments(call, helper):
+                if name in wanted and uses_sent(value):
+                    yield place(value)
     for node in t.walk(function):
         if isinstance(node, ast.Dict):
             pairs = {t.text_of(k): v for k, v in zip(node.keys, node.values, strict=True) if k}
@@ -152,29 +202,48 @@ def _system_prompt(function: t.Function, sent: set[str]):
             if t.text_of(pairs.get("role")) in ("system", "developer") and content:
                 names = {n.id for n in ast.walk(content) if isinstance(n, ast.Name)}
                 if uses_sent(content) or names & system_variables:
-                    yield content.lineno
+                    yield place(content)
         elif isinstance(node, ast.Call):
             for k in node.keywords:
                 if k.arg in ("system", "system_instruction", "instructions"):
                     names = {n.id for n in ast.walk(k.value) if isinstance(n, ast.Name)}
                     if uses_sent(k.value) or names & system_variables:
-                        yield k.value.lineno
+                        yield place(k.value)
 
 
-def _runs_answer(function: t.Function):
-    """Lines where the AI's answer is run as code, a command or SQL."""
+def _answer_helpers(trees: list) -> set[str]:
+    """Functions such as ask() that return what the AI wrote."""
+    found: set[str] = set()
+    for _, _, tree in trees:
+        for function in t.functions(tree):
+            from_model = _from_model(function, set())
+            if any(isinstance(n, ast.Return) and n.value and from_model(n.value)
+                   for n in t.walk(function)):  # fmt: skip
+                found.add(function.name)
+    return found
+
+
+def _from_model(function: t.Function, helpers: set[str]):
+    """A test: does this value hold the AI's answer?"""
     answers: set[str] = set()
 
     def from_model(value: ast.expr) -> bool:
         return any(
             (isinstance(n, ast.Name) and n.id in answers)
             or (isinstance(n, ast.Call) and _MODEL_CALL.search(t.dotted(n.func)))
+            or (isinstance(n, ast.Call) and t.dotted(n.func).split(".")[-1] in helpers)
             for n in ast.walk(value)
         )
 
     for targets, value in t.assignments(function):
         if from_model(value):
             answers.update(targets)
+    return from_model
+
+
+def _runs_answer(function: t.Function, helpers: set[str]):
+    """Lines where the AI's answer is run as code, a command or SQL."""
+    from_model = _from_model(function, helpers)
     for node in t.walk(function):
         if isinstance(node, ast.Call) and node.args:
             name = t.dotted(node.func)
@@ -187,14 +256,15 @@ def _runs_answer(function: t.Function):
 def check(repo: Repo) -> list[Finding]:
     findings = []
     trees = list(t.trees(repo))
-    role_models = _role_models(trees)
+    app = App(trees)
+    role_models = _role_models(trees, app.role_words())
+    prompting = _prompt_helpers(app, trees)
+    answering = _answer_helpers(trees)
     columns = _columns(trees)
     for path, _, tree in trees:
         functions = t.functions(tree)
-        script = ast.parse("def script(): pass").body[0]  # Streamlit code outside functions
-        script.body = [n for n in tree.body if not isinstance(n, t.Function | ast.ClassDef)]
-        for function in [*functions, script]:
-            sent = _sent(function)
+        for function in [*functions, t.script(tree)]:
+            sent = _sent(function, app)
             for line in sorted(set(_mass_assignment(function, sent, role_models, columns))):
                 findings.append(
                     t.finding(
@@ -209,7 +279,7 @@ def check(repo: Repo) -> list[Finding]:
                         "API3:2023 Broken Object Property Level Authorization",
                     )
                 )  # fmt: skip
-            for line in sorted(set(_system_prompt(function, sent))):
+            for line in sorted(set(_system_prompt(function, sent, prompting, app))):
                 findings.append(
                     t.finding(
                         "t10.python-prompt-injection", path, line,
@@ -221,7 +291,7 @@ def check(repo: Repo) -> list[Finding]:
                         "LLM01:2025 Prompt Injection",
                     )
                 )  # fmt: skip
-            for line in sorted(set(_runs_answer(function))):
+            for line in sorted(set(_runs_answer(function, answering))):
                 findings.append(
                     t.finding(
                         "t10.python-model-output-run", path, line,

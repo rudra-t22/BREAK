@@ -1,0 +1,2 @@
+club/models.py:8 t09
+words.py:5 t09

@@ -13,20 +13,58 @@ import re
 from breaksec.checks.python import _tree as t
 from breaksec.models import Finding, Repo
 
-_SHOP = re.compile(r"(?i)stripe|razorpay|paypal|checkout|purchase|\border")
+_SHOP = re.compile(
+    r"(?i)stripe|razorpay|paypal|checkout|purchase|\border|cart|basket|booking|reserv"
+    r"|price_per|unit_price"
+)
+# The record of something that a visitor buys: its price must never come from the browser.
+_BOUGHT = re.compile(
+    r"(?i)cart|basket|order(?!_?by)|booking|reservation|purchase|rental|\bloan|ticket|line_?item"
+)
+_STAFF = re.compile(r"(?i)admin|staff|seller|vendor|merchant|manager")
+# What a price is multiplied by is a quantity, unless it is one of these.
+_NO_QUANTITY = re.compile(r"(?i)rate|percent|pct|tax|vat|discount|factor|ratio|exchange|scale|100")
 _PRICE = re.compile(r"(?i)(?!.*_id$).*(price|amount|total|cost|cents|fee)")
 _QUANTITY = re.compile(r"(?i)^(\w*_)?(quantity|qty|count|seats|tickets|nights|guests|units)$")
 # Where an amount goes: an argument or dict key of a call, or a variable that holds a total.
 _SINK = re.compile(r"(?i)^(unit_amount(_decimal)?|amount(_total)?|price|total(_price|_amount)?)$")
-_LIMITS = re.compile(r"\b(gt|ge)=|conint|confloat|PositiveInt|PositiveFloat|validator")
+_LIMITS = re.compile(
+    r"\b(gt|ge|min_value)=|conint|confloat|PositiveInt|PositiveFloat|validator|ChoiceField"
+)
+_CONSTRAINT = re.compile(r"CheckConstraint\(([^\n]{0,200})|(\w{1,60}) = models\.Positive")
 
 
+_STORES = {"commit", "save", "create", "add", "insert_one", "update_one", "insert", "execute"}
+_STORES |= {"session"}
 # A donation or a tip: the visitor is meant to choose the amount.
 _GIFT = re.compile(r"(?i:donat|(?<![a-z])tips?(?![a-z]))|Tips?(?![a-z])")
 
 
+def _quantity_words(trees: list) -> set[str]:
+    """The app's own words for "how many": price * line.bags makes "bags" one of them."""
+    words = set()
+    for _, text, tree in trees:
+        if "*" not in text:
+            continue
+        for node in t.everything(tree):
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+                for price, other in ((node.left, node.right), (node.right, node.left)):
+                    word = t.last_name(other)
+                    if _PRICE.match(t.last_name(price)) and not _PRICE.match(word):
+                        if word and not _NO_QUANTITY.search(word):
+                            words.add(word)
+    return words
+
+
+def _limited_in_database(trees: list) -> set[str]:
+    """Columns that the database itself keeps above a minimum."""
+    found = _CONSTRAINT.findall("\n".join(text for _, text, _ in trees))
+    return {word for parts in found for part in parts for word in re.findall(r"\w+", part)}
+
+
 def _models(trees: list) -> tuple[dict[str, set[str]], dict[str, dict]]:
-    """Pydantic models: the fields with a lower limit, and where each number field is."""
+    """Pydantic models and Django forms: the fields with a lower limit, and where each number
+    field of a pydantic model is."""
     models: dict[str, set[str]] = {}
     places: dict[str, dict] = {}
     for path, text, tree in trees:
@@ -35,7 +73,8 @@ def _models(trees: list) -> tuple[dict[str, set[str]], dict[str, dict]]:
             if not isinstance(node, ast.ClassDef):
                 continue
             bases = {t.dotted(b).split(".")[-1] for b in node.bases}
-            if "BaseModel" not in bases and not bases & set(models):
+            is_form = any(b.endswith(("Form", "Serializer")) for b in bases)
+            if not is_form and "BaseModel" not in bases and not bases & set(models):
                 continue
             limited = set()
             numbers = places[node.name] = {}
@@ -46,7 +85,11 @@ def _models(trees: list) -> tuple[dict[str, set[str]], dict[str, dict]]:
                         numbers[item.target.id] = (path, item.lineno)
                     if _LIMITS.search(source):
                         limited.add(item.target.id)
+                elif isinstance(item, ast.Assign):  # seats = forms.IntegerField(min_value=1)
+                    if _LIMITS.search("\n".join(lines[item.lineno - 1 : item.end_lineno])):
+                        limited.add(t.dotted(item.targets[0]))
                 elif isinstance(item, t.Function):  # a validator for some field
+                    limited.add(item.name.removeprefix("clean_").removeprefix("validate_"))
                     for d in item.decorator_list:
                         if isinstance(d, ast.Call) and "validator" in t.dotted(d):
                             limited |= {t.text_of(a) for a in d.args}
@@ -57,7 +100,8 @@ def _models(trees: list) -> tuple[dict[str, set[str]], dict[str, dict]]:
 class _Client:
     """Which values in one function come from the browser, and under which field name."""
 
-    def __init__(self, function: t.Function, models: dict[str, set[str]], places: dict):
+    def __init__(self, function: t.Function, models: dict, places: dict, words: set[str]):
+        self.words = words  # the app's own names for a quantity
         self.where: dict[str, tuple[str, int]] = {}  # field -> its line in the model
         self.data: set[str] = set()  # variables that hold the whole request
         self.fields: dict[str, set[str]] = {}  # variable -> client fields inside it
@@ -70,10 +114,16 @@ class _Client:
                 self.limited |= models[model]
                 self.where.update(places[model])
         for targets, value in t.assignments(function):
+            made = t.dotted(value) if isinstance(value, ast.Call) else ""
+            if made in models:  # form = ReserveForm(request.POST)
+                self.limited |= models[made]
+                continue
             found = self.read(value)
             if found:
                 self.fields.update(dict.fromkeys(targets, found))
-            elif t.DATABASE.search(t.dotted(value)):
+            elif t.dotted(value).endswith(("cleaned_data", "validated_data")):
+                self.data.update(targets)
+            elif t.reads_database(value):
                 continue  # a row that we looked up is ours, not what the browser sent
             elif t.passes_on(value, self.data) and t.reads_request(value, self.data):
                 self.data.update(targets)
@@ -83,25 +133,53 @@ class _Client:
         for node in ast.walk(value):
             if isinstance(node, ast.Name) and node.id in self.fields:
                 found |= self.fields[node.id]
-            elif isinstance(node, ast.Subscript) and t.reads_request(node.value, self.data):
+            elif isinstance(node, ast.Subscript) and self.sent(node.value):
                 found.add(t.text_of(node.slice))
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr == "get" and node.args:
-                    if t.reads_request(node.func.value, self.data):
+                    if self.sent(node.func.value):
                         found.add(t.text_of(node.args[0]))
             elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                 if node.value.id in self.data and node.value.id != "request":
                     found.add(node.attr)
-        return {f for f in found if _PRICE.match(f) or _QUANTITY.match(f)}
+        return set(filter(self.amount, found))
+
+    def amount(self, field: str) -> bool:
+        return bool(_PRICE.match(field)) or self.is_quantity(field)
+
+    def sent(self, value: ast.expr) -> bool:
+        """A checked form still holds the price that the visitor chose."""
+        checked = t.dotted(value).endswith(("cleaned_data", "validated_data"))
+        return checked or t.reads_request(value, self.data)
+
+    def is_quantity(self, field: str) -> bool:
+        return bool(_QUANTITY.match(field)) or field in self.words
 
 
-def _sinks(function: t.Function):
+def _sinks(function: t.Function, words: set[str]):
     """(value, line, is it inside a call) for each place where an amount is used."""
+    bought = set()  # line = CartLine(...) or line = db.get(CartLine, 5)
+    for names, value in t.assignments(function):
+        models = {n for n in t.names(value) if n[:1].isupper()}
+        if any(map(_BOUGHT.search, {t.dotted(value), *models})):
+            bought.update(names)
+
+    def amount(name: str) -> bool:
+        return bool(_PRICE.match(name)) or name == "quantity" or name in words
+
+    by_staff = _STAFF.search(" ".join([function.name, *(r.url for r in t.routes(function))]))
     for node in t.walk(function):
         if isinstance(node, ast.Call):
+            record = not by_staff and _BOUGHT.search(t.dotted(node.func))
             for k in node.keywords:
                 if k.arg and (_SINK.match(k.arg) or k.arg == "quantity"):
-                    yield k.value, k.value.lineno, True
+                    yield (
+                        k.value,
+                        k.value.lineno,
+                        not t.dotted(node.func).endswith("objects.create"),
+                    )
+                elif k.arg and record and amount(k.arg):
+                    yield k.value, k.value.lineno, False
         elif isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
                 name = t.text_of(key)
@@ -110,6 +188,11 @@ def _sinks(function: t.Function):
         elif isinstance(node, ast.Assign):
             if any(_SINK.match(t.dotted(target).split(".")[-1]) for target in node.targets):
                 yield node.value, node.lineno, False
+                continue
+            for target in node.targets:  # line.unit_cents = ..., order["bags"] = ...
+                if isinstance(target, ast.Attribute | ast.Subscript) and not by_staff:
+                    if t.dotted(target.value) in bought and amount(t.last_name(target)):
+                        yield node.value, node.lineno, False
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
             yield node, node.lineno, False
 
@@ -123,12 +206,15 @@ def _compared(function: t.Function, client: _Client) -> set[str]:
             for op in node.ops
         )
         if ordered or (isinstance(node, ast.Call) and t.dotted(node.func) in ("max", "abs")):
-            fields = client.read(node)
+            sides = [node.left, *node.comparators] if isinstance(node, ast.Compare) else [node]
+            # `line.owner_id != me` says nothing about line.bags.
+            sides = [s for s in sides if not isinstance(s, ast.Attribute) or client.amount(s.attr)]
+            fields = {field for side in sides for field in client.read(side)}
             # `amount > 0` still lets the visitor pay 1 cent. Only our own price settles that.
             settles = isinstance(node, ast.Compare) and any(
                 isinstance(op, ast.NotEq | ast.NotIn) for op in node.ops
             )
-            checked |= fields if settles else {f for f in fields if _QUANTITY.match(f)}
+            checked |= fields if settles else {f for f in fields if client.is_quantity(f)}
     return checked
 
 
@@ -170,22 +256,29 @@ def _finding(kind: str, path: str, line: int) -> Finding:
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
     models, places = _models(trees)
+    words = _quantity_words(trees)
+    limited = _limited_in_database(trees)
     found: set[tuple[str, str, int]] = set()  # (threat, file, line)
     for path, text, tree in trees:
         if not _SHOP.search(text):  # an "amount" in an expense tracker is the user's own
             continue
         for function in t.functions(tree):
-            client = _Client(function, models, places)
+            client = _Client(function, models, places, words)
             if not client.data and not client.fields and "request" not in t.names(function):
                 continue
             compared = _compared(function, client)
+            stores = bool(_STORES & t.names(function))
             best: dict[str, tuple[bool, int]] = {}  # threat -> (not in a call, line)
-            for value, line, in_call in _sinks(function):
+            for value, line, in_call in _sinks(function, words):
                 for field in client.read(value) - compared:
-                    if _QUANTITY.match(field):
-                        if field in client.limited:
+                    if client.is_quantity(field):
+                        if field in client.limited | limited:
                             continue
-                        if field in client.where:  # the fix belongs in the model
+                        # A calculator that stores nothing may multiply what it likes.
+                        if not _QUANTITY.match(field) and not stores:
+                            continue
+                        # The fix belongs in the model, if the name alone shows a quantity.
+                        if field in client.where and _QUANTITY.match(field):
                             found.add(("t05", *client.where[field]))
                             continue
                         kind = "t05"

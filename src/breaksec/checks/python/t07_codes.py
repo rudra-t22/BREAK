@@ -11,6 +11,7 @@ import ast
 import re
 
 from breaksec.checks.python import _tree as t
+from breaksec.checks.python._app import App
 from breaksec.models import Finding, Label, Repo
 
 _CODE = re.compile(r"(?i)coupon|voucher|gift|promo|reward|redeem|referral|invite|discount|claim")
@@ -43,6 +44,19 @@ def _unique(trees: list, repo: Repo) -> set[str]:
     return found
 
 
+_MONGO_UPDATE = re.compile(r"\.(update_one|find_one_and_update)$")
+
+
+def _keys(value: ast.expr) -> list[ast.expr]:
+    return [k for n in ast.walk(value) if isinstance(n, ast.Dict) for k in n.keys if k]
+
+
+def _sql(value: ast.expr) -> str:
+    """The SQL in execute("update ..") and execute(text("update .."))."""
+    inside = value.args[0] if isinstance(value, ast.Call) and value.args else value
+    return t.text_of(inside)
+
+
 def _conditional(function: t.Function) -> bool:
     """One statement that changes the row only if it is still unused, and the result is read."""
     read = []  # values that are kept or tested
@@ -59,8 +73,16 @@ def _conditional(function: t.Function) -> bool:
             chain = node.func
             if any(_STATE.search(n) for n in t.names(chain)):
                 return True
+        elif _MONGO_UPDATE.search(name) and node.args:
+            if any(_STATE.search(t.text_of(k)) for k in _keys(node.args[0])):
+                return True
+        elif re.search(r"(^|\.)table\.update\.", name):  # .update(..).eq("used", False)
+            tested = [a for n in ast.walk(node) if t.dotted(n).endswith((".eq", ".is_"))
+                      for a in getattr(n, "args", [])[:1]]  # fmt: skip
+            if any(_STATE.search(t.text_of(a)) for a in tested):
+                return True
         elif name.endswith("execute") and node.args:
-            sql = t.text_of(node.args[0])
+            sql = _sql(node.args[0])
             if _SET_USED.match(sql) and _STATE.search(sql.lower().partition(" where ")[2]):
                 return True
     return False
@@ -70,7 +92,7 @@ def _records(function: t.Function, unique: set[str]):
     """(line) for each write that records that the code was used."""
     rows: set[str] = set()  # variables that hold a row from the database
     for targets, value in t.assignments(function):
-        if t.DATABASE.search(t.dotted(value)):
+        if t.reads_database(value):
             rows.update(targets[:1])
     saves = {}
     for node in t.walk(function):
@@ -89,8 +111,14 @@ def _records(function: t.Function, unique: set[str]):
                         yield node.lineno
                 elif parts[0] in rows and _STATE.search(name):  # card.used_by.add(user)
                     yield node.lineno
+            elif _MONGO_UPDATE.search(name) and len(node.args) > 1:
+                if any(_STATE.search(t.text_of(k)) for k in _keys(node.args[1])):
+                    yield node.lineno
+            elif name.endswith("table.update") and node.args:  # Supabase
+                if any(_STATE.search(t.text_of(k)) for k in _keys(node.args[0])):
+                    yield node.lineno
             elif parts[-1] == "execute" and node.args:
-                sql = t.text_of(node.args[0])
+                sql = _sql(node.args[0])
                 inserted = _USE_TABLE.match(sql)
                 if _SET_USED.match(sql) or (inserted and inserted[1].lower() not in unique):
                     yield node.lineno
@@ -105,14 +133,14 @@ def _looks_first(function: t.Function) -> bool:
     """An `if` that asks what the database says: was this code used already?"""
     rows = set()
     for targets, value in t.assignments(function):
-        if t.DATABASE.search(t.dotted(value)):
+        if t.reads_database(value):
             rows.update(targets)
     for node in t.walk(function):
         if isinstance(node, ast.If):
             test = node.test
             if rows & {n.id for n in ast.walk(test) if isinstance(n, ast.Name)}:
                 return True
-            if any(t.DATABASE.search(t.dotted(n)) for n in ast.walk(test)):
+            if any(t.reads_database(n) for n in ast.walk(test)):
                 return True
     return False
 
@@ -120,13 +148,16 @@ def _looks_first(function: t.Function) -> bool:
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
     unique = _unique(trees, repo)
+    app = App(trees)
+    views = [f for _, _, tree in trees for f in t.functions(tree) if t.is_view(f)]
+    services = {id(helper) for view in views for _, _, helper in app.helpers(view)}
     findings = []
     for path, text, tree in trees:
         if not _CODE.search(text):
             continue
         lines = text.split("\n")
         for function in t.functions(tree):
-            if not t.is_view(function):
+            if not t.is_view(function) and id(function) not in services:
                 continue
             words = [function.name, *(r.url for r in t.routes(function)), *t.names(function)]
             decorators = " ".join(t.dotted(d) for d in function.decorator_list)

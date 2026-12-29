@@ -17,6 +17,9 @@ _TEXT = re.compile(
     r"(?i)title|name|body|text|description|content|bio|note|comment|message|caption|steps|address"
 )
 _TAG = re.compile(r"<[a-zA-Z/]")
+_FILTERS = {"filter", "template_filter", "app_template_filter"}
+_CLEANS = re.compile(r"(?i)escape|clean|sanitize|format_html|urlencode|slugify|^int$|^float$|^len$")
+_NUMBER = re.compile(r"(?i)rating|stars|count|number|score|percent|price|amount|date|size")
 
 
 def _pages(function: t.Function):
@@ -27,6 +30,12 @@ def _pages(function: t.Function):
             value = node.args[0] if node.args else t.keyword(node, "content")
             if value and (not kind or "html" in kind):
                 yield value
+        elif isinstance(node, ast.Call) and node.args:  # Streamlit
+            unsafe = t.keyword(node, "unsafe_allow_html")
+            if (isinstance(unsafe, ast.Constant) and unsafe.value is True) or t.dotted(
+                node.func
+            ) in ("st.html", "components.html"):
+                yield node.args[0]
         elif isinstance(node, ast.Return) and t.routes(function):
             if isinstance(node.value, ast.JoinedStr):  # Flask sends a returned text as a page
                 yield node.value
@@ -38,10 +47,9 @@ def _unescaped(function: t.Function):
     values: dict[str, list[ast.expr]] = {}
     for targets, value in t.assignments(function):
         parts = (n for n in ast.walk(value) if isinstance(n, ast.Call))
-        from_rows = isinstance(value, ast.Name) and value.id in rows
+        from_rows = t.dotted(value).split(".")[0] in rows  # rows, rows.data, row["author"]
         if from_rows or (
-            not isinstance(value, ast.JoinedStr)
-            and any(t.DATABASE.search(t.dotted(n.func)) for n in parts)
+            not isinstance(value, ast.JoinedStr) and any(t.reads_database(n) for n in parts)
         ):
             rows.update(targets)
         for name in targets:
@@ -71,15 +79,37 @@ def _unescaped(function: t.Function):
                     yield node.lineno
 
 
+def _unsafe_filters(function: t.Function):
+    """A template filter, {{ comment|bold }}, that calls its text safe without escaping it."""
+    given = function.args.args[:1]
+    named = {t.dotted(d).split(".")[-1] for d in function.decorator_list}
+    if not given or not named & _FILTERS or _NUMBER.search(given[0].arg + function.name):
+        return
+    if given[0].annotation and {"int", "float"} & t.names(given[0].annotation):
+        return
+    if any(map(_CLEANS.search, t.names(function) - {function.name})):
+        return
+    text = {given[0].arg}
+    for targets, value in t.assignments(function):
+        if text & {n.id for n in ast.walk(value) if isinstance(n, ast.Name)}:
+            text.update(targets)
+    for node in t.walk(function):
+        if isinstance(node, ast.Call) and t.dotted(node.func).split(".")[-1] in _SINKS:
+            if text & {n.id for a in node.args for n in ast.walk(a) if isinstance(n, ast.Name)}:
+                yield node.lineno
+
+
 def check(repo: Repo) -> list[Finding]:
     findings = []
     for path, _, tree in t.trees(repo):
-        lines = {line for function in t.functions(tree) for line in _unescaped(function)}
+        functions = t.functions(tree)
+        lines = {n for f in [*functions, t.script(tree)] for n in _unescaped(f)}
+        lines |= {n for f in functions for n in _unsafe_filters(f)}
         for line in sorted(lines):
             findings.append(
                 t.finding(
                     "t11.python-stored-html", path, line,
-                    "Text from the database is put into the page as real HTML. If a user typed "
+                    "Stored text is put into the page as real HTML. If a user typed "
                     "it, their script runs in other visitors' browsers.",
                     "Show it with a template ({{ text }} escapes by itself), or wrap it: "
                     "django.utils.html.escape(text), markupsafe.escape(text) or "
