@@ -158,10 +158,9 @@ def test_a_semgrep_failure_is_an_error_not_a_clean_result(fixer, app, tmp_path, 
 
 
 def test_one_slow_part_does_not_lose_the_others(fixer, app, monkeypatch, capsys):
-    monkeypatch.setattr(semgrep_runner, "SMALL_REPO_BYTES", 0)
     monkeypatch.setattr(semgrep_runner, "PART_BYTES", 0)  # every file is its own part
     for name in "abc":
-        (app / f"{name}.js").write_text("bad();\n")
+        (app / f"{name}.js").write_text(f"bad(); // {name}\n")  # copies are scanned only once
     run = semgrep_runner._run
 
     def slow_for_b(work, part, deadline):

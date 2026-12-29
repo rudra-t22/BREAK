@@ -3,30 +3,41 @@
 Semgrep never sees the scanned repo. It gets a temporary folder of copies with
 neutral names (f000000.tsx). So the repo's ignore files, odd file names and
 links cannot hide code from Semgrep or attack it.
+
+The work is cut into parts, and several Semgrep processes work on them at the same time. That
+is much faster than one process with many threads. See _parts for how the work is cut.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
 from breaksec.app_code import test_files
 from breaksec.models import Finding, Label, Repo, ScanResult
+from breaksec.processes import run_program
+from breaksec.rule_words import NEEDED
+from breaksec.rule_words import may_have_amounts as may_have_amounts  # a test uses it from here
 from breaksec.safety import (
     CODE_SUFFIXES,
     PAGE_SUFFIXES,
     PYTHON_SUFFIXES,
-    run_program,
     script_of,
 )
 
@@ -40,8 +51,13 @@ BLOCKED = (
 RULES_DIR = Path(__file__).parent / "rules"
 SCAN_TIMEOUT_SECONDS = 300  # for one part of the repo
 TOTAL_TIMEOUT_SECONDS = 1_800  # for all parts together
-PART_BYTES = 4_000_000
-SMALL_REPO_BYTES = 500_000  # not worth splitting: every start of Semgrep takes seconds
+# A part ends when it has this many bytes of code. A file counts once for each rule file that it
+# needs. Small parts keep all processes busy until the end; every start takes half a second.
+PART_BYTES, LARGE_PART_BYTES = 400_000, 4_000_000
+SMALL_PART_BYTES = 25_000  # less is not worth a start
+THREADS = 2  # per process
+GIGABYTES = 2  # what one process may need: see --max-memory
+MAX_RETRIES = 20  # parts that we cut in two after they failed
 # Semgrep gives up on a file if one rule needs longer than this. Large files need more time.
 RULE_SECONDS, LARGE_FILE_RULE_SECONDS = 10, 60
 LARGE_FILE_BYTES = 100_000
@@ -67,49 +83,6 @@ def _semgrep_path() -> str:
     raise SemgrepUnusable(f"Semgrep not found in {folders[0]}. Install BREAK again.")
 
 
-# Two rule files take most of the time, so in a large repo they see only the files in which they
-# can find something. The words below cover everything that those rules look for; a test
-# checks that the findings stay the same. Change the words if you change the rules.
-#
-# Prices and quantities: a request (or a browser that saves data), and also some amount.
-_REQUEST = re.compile(
-    r"(?i)\bjson\s*\(|formData|\bbody\b|\bquery\b|searchParams|use server|\bpayload\b"
-    r"|createServerFn"
-)
-_SAVES = re.compile(r"\.\s*(?:insert|update|upsert|create|createMany|set|values)\s*\(")
-_AMOUNT = re.compile(
-    r"(?i)price|cost|amount|cents|fee|total|discount|currency|(?:hour|dai|night|week|month)ly_?rate"
-    r"|rate_?per|per_?(?:night|day|hour|seat|ticket|unit|item|person)|stock|inventory|balance"
-    r"|credits|points|seats|spots|available|remaining|quantity|qty|tickets|guests|nights|units"
-    r"|attendees|count|days|people"
-)
-
-
-def may_have_amounts(text: str) -> bool:
-    asks = _REQUEST.search(text) or ("use client" in text and _SAVES.search(text))
-    return bool(asks and _AMOUNT.search(text))
-
-
-# AI: a prompt, a model's answer or a tool.
-_AI = re.compile(
-    r"(?i:system|developer|instructions|\bmodel\b|choices|output_text|generateContent"
-    r"|(?:generate|stream)(?:Text|Object)|use(?:Chat|Completion|Object)|\btool\s*\(|openai"
-    r"|anthropic|openrouter|groq|googleapis|mistral)"
-    r"|(?:ask|call|query|run|prompt|get|fetch|generate)\w*?"
-    r"(?:AI|Ai|LLM|Llm|GPT|Gpt|Claude|Gemini|Anthropic|Model)"
-)
-
-
-def may_have_ai(text: str) -> bool:
-    return bool(_AI.search(text))
-
-
-SLOW_RULES = {
-    "t04-t05-request-values.yaml": may_have_amounts,
-    "t10-prompt-injection.yaml": may_have_ai,
-}
-
-
 @dataclass(frozen=True)
 class Part:
     """What one run of Semgrep does."""
@@ -119,33 +92,94 @@ class Part:
     rule_seconds: int = RULE_SECONDS
 
 
+@lru_cache(maxsize=100)
+def _as_json(rules: str) -> tuple[str, frozenset[str]]:
+    """A rule file as JSON, and its languages. Semgrep's quick start can't read YAML's short
+    forms (*name), so we write them out in full."""
+    data = YAML(typ="safe", pure=True).load(rules)
+    languages = {name for rule in data["rules"] for name in rule.get("languages", ())}
+    return json.dumps(data), frozenset(languages)
+
+
+def _read_rules(path: Path) -> tuple[str, frozenset[str]]:
+    try:
+        return _as_json(path.read_text("utf-8"))
+    except (OSError, YAMLError, KeyError, TypeError) as error:
+        raise SemgrepUnusable(f"BREAK's rules in {path.name} could not be read: {error}") from None
+
+
+def _rules_for(path: str, text: str, languages: dict[Path, frozenset[str]]) -> list[Path]:
+    """The rule files that can find something in this file. See rule_words.py."""
+    ours = "python" if path.lower().endswith(".py") else "typescript"
+    return [
+        rule
+        for rule, theirs in languages.items()
+        if (ours in theirs or not theirs) and (rule.name not in NEEDED or NEEDED[rule.name](text))
+    ]
+
+
 def _parts(repo: Repo, code: list[str]) -> list[Part]:
-    """Split the work, so that one slow file can't cost us the results of all others."""
+    """Cut the work into parts.
+
+    Files that need the same rules come together, so that no rule runs for nothing. The files
+    with the slowest rules come first, so that at the end nobody waits for one slow part.
+    """
+    order = list(NEEDED)  # slowest first
+    rules = sorted(
+        RULES_DIR.rglob("*.yaml"),
+        key=lambda rule: (order.index(rule.name) if rule.name in order else len(order), rule),
+    )
+    languages = {rule: _read_rules(rule)[1] for rule in rules}
+    needs = {path: _rules_for(path, repo.files[path], languages) for path in code}
     size = {path: len(repo.files[path]) for path in code}
-    large = [path for path in code if size[path] > LARGE_FILE_BYTES]
-    rules = sorted(RULES_DIR.rglob("*.yaml"))
-    if sum(size.values()) <= SMALL_REPO_BYTES:
-        return [Part(rules, code, LARGE_FILE_RULE_SECONDS if large else RULE_SECONDS)]
-    work = [([rule for rule in rules if rule.name not in SLOW_RULES], code)]
-    for rule in rules:
-        if may_find_something := SLOW_RULES.get(rule.name):
-            work.append(([rule], [p for p in code if may_find_something(repo.files[p])]))
+
+    work = sum(size[path] * len(needs[path]) for path in code)
+    enough = work // (4 * _process_count())  # a few parts for each process
+
+    def slowest_first(path: str) -> tuple[list[bool], int, str]:
+        return [rule not in needs[path] for rule in rules], -size[path], path
+
     parts = []
-    for some_rules, paths in work:
+    for large in (True, False):
+        limit = LARGE_PART_BYTES if large else min(PART_BYTES, max(enough, SMALL_PART_BYTES))
+        seconds = LARGE_FILE_RULE_SECONDS if large else RULE_SECONDS
         batch: list[str] = []
         total = 0
-        for path in paths:
-            if size[path] > LARGE_FILE_BYTES:
-                parts.append(Part(some_rules, [path], LARGE_FILE_RULE_SECONDS))
+        for path in sorted(code, key=slowest_first):
+            if (size[path] > LARGE_FILE_BYTES) != large:
                 continue
             batch.append(path)
-            total += size[path]
-            if total > PART_BYTES:
-                parts.append(Part(some_rules, batch))
+            total += size[path] * len(needs[path])
+            if total > limit:
+                parts.append(_part(batch, needs, rules, seconds))
                 batch, total = [], 0
         if batch:
-            parts.append(Part(some_rules, batch))
+            parts.append(_part(batch, needs, rules, seconds))
     return parts
+
+
+def _part(paths: list[str], needs: dict[str, list[Path]], rules: list[Path], seconds: int) -> Part:
+    return Part([r for r in rules if any(r in needs[p] for p in paths)], paths, seconds)
+
+
+def _memory() -> int:
+    """This computer's memory in gigabytes. 8 if it doesn't say."""
+    try:
+        if sys.platform != "win32":
+            return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9)
+        import ctypes
+
+        kilobytes = ctypes.c_ulonglong()
+        ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(kilobytes))
+        return round(kilobytes.value / 1e6) or 8
+    except (OSError, ValueError, AttributeError):
+        return 8
+
+
+def _process_count() -> int:
+    """How many runs of Semgrep at once. Half of the memory stays free for other programs."""
+    cores = os.process_cpu_count() if sys.version_info >= (3, 13) else os.cpu_count()
+    return max(1, min((cores or 1) // THREADS, _memory() // 2 // GIGABYTES))
 
 
 def _is_page(path: str) -> bool:
@@ -172,35 +206,107 @@ def run_semgrep(
     code = [p for p in code if p not in unparsed]
     if not code:
         return ScanResult([], parse_warnings(unparsed), unparsed)
-    findings: list[Finding] = []
-    problems: list[str] = []
-    parts = _parts(repo, code)
-    failed = 0
-    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
-    for number, part in enumerate(parts, 1):
-        if len(parts) > 1:
-            tell(f"Scanning... part {number} of {len(parts)}")
-        try:
-            result = _run_part(repo, part, deadline)
-        except SemgrepError as error:
-            failed += 1
-            if failed == len(parts) or isinstance(error, SemgrepUnusable):
-                raise
-            problems.append(
-                f"NOT CHECKED: the code rules did not finish for {len(part.paths)} file(s), "
-                f"such as {part.paths[0]}: {error}"
-            )
-            continue
-        findings += result.findings
-        unparsed |= result.unparsed
-        extra = set(result.warnings) - set(parse_warnings(result.unparsed)) - set(problems)
-        problems += sorted(extra)
-    warnings = [*parse_warnings(unparsed), *problems]
+    # Many projects hold copies of one file. Scan it once, and report it for every copy.
+    copies: dict[tuple[str, str], list[str]] = {}
+    for path in sorted(code):
+        copies.setdefault((_neutral_suffix(path), repo.files[path]), []).append(path)
+    same = {paths[0]: paths for paths in copies.values()}
+    results, failed = _run_parts(repo, _parts(repo, list(same)), len(code), tell)
+
+    findings = [replace(f, path=path) for r in results for f in r.findings for path in same[f.path]]
+    findings.sort(key=lambda f: (f.path, f.start, f.end, f.rule_id))
+    unparsed |= {path for r in results for first in r.unparsed for path in same[first]}
+    problems = {w for r in results for w in set(r.warnings) - set(parse_warnings(r.unparsed))}
+    for part, error in failed:
+        paths = sorted(path for first in part.paths for path in same[first])
+        problems.add(
+            f"NOT CHECKED: the code rules did not finish for {len(paths)} file(s), "
+            f"such as {paths[0]}: {error}"
+        )
+    warnings = [*parse_warnings(unparsed), *sorted(problems)]
     return ScanResult(findings, warnings, unparsed, tuple(findings))
 
 
-def _run_part(repo: Repo, part: Part, deadline: float) -> ScanResult:
-    with tempfile.TemporaryDirectory(prefix="breaksec-") as tmp:
+def _run_parts(
+    repo: Repo, parts: list[Part], files: int, tell: Callable[[str], None]
+) -> tuple[list[ScanResult], list[tuple[Part, SemgrepError]]]:
+    """Run all parts, several at once. Returns the results, and the parts that failed."""
+    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    todo: queue.SimpleQueue[Part] = queue.SimpleQueue()
+    done: queue.SimpleQueue[tuple[Part, ScanResult | Exception]] = queue.SimpleQueue()
+    stopped = threading.Event()
+
+    def work(folder: Path) -> None:
+        while not stopped.is_set():
+            try:
+                part = todo.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            try:
+                done.put((part, _run_part(repo, part, deadline, folder)))
+            except Exception as error:  # noqa: BLE001 - the main thread raises or reports it
+                done.put((part, error))
+
+    for part in parts:
+        todo.put(part)
+    waiting = len(parts)
+    bytes_left = total = sum(_bytes(repo, part) for part in parts) or 1
+    retries = 0
+    results: list[ScanResult] = []
+    failed: list[tuple[Part, SemgrepError]] = []
+    with tempfile.TemporaryDirectory(prefix="breaksec-", ignore_cleanup_errors=True) as tmp:
+        # "daemon": after Ctrl+C, BREAK ends without waiting for them, and Semgrep ends with it.
+        threads = [
+            threading.Thread(target=work, args=(Path(tmp),), daemon=True)
+            for _ in range(min(_process_count(), len(parts)))
+        ]
+        try:
+            for thread in threads:
+                thread.start()
+            while waiting:
+                tell(f"Scanning {files:,} files... {100 - 100 * bytes_left // total}%")
+                try:
+                    part, answer = done.get(timeout=0.2)  # without a limit, Ctrl+C has to wait
+                except queue.Empty:
+                    continue
+                waiting -= 1
+                if isinstance(answer, ScanResult):
+                    results.append(answer)
+                elif isinstance(answer, SemgrepUnusable) or not isinstance(answer, SemgrepError):
+                    raise answer
+                elif len(part.paths) > 1 and retries < MAX_RETRIES and time.monotonic() < deadline:
+                    # One bad file must not lose the others: try each half again.
+                    retries += 1
+                    waiting += 2
+                    middle = len(part.paths) // 2
+                    todo.put(replace(part, paths=part.paths[:middle]))
+                    todo.put(replace(part, paths=part.paths[middle:]))
+                    continue
+                else:
+                    failed.append((part, answer))
+                bytes_left -= _bytes(repo, part)
+        finally:
+            stopped.set()
+            # Ctrl+C also reaches Semgrep. Wait a moment, so that the copies can be deleted.
+            patience = time.monotonic() + 3
+            for thread in threads:
+                if thread.is_alive():
+                    thread.join(max(patience - time.monotonic(), 0))
+    if failed and not results:
+        raise failed[0][1]
+    return results, failed
+
+
+def _bytes(repo: Repo, part: Part) -> int:
+    return sum(len(repo.files[path]) for path in part.paths) * len(part.rules)
+
+
+def _neutral_suffix(path: str) -> str:
+    return ".ts" if _is_page(path) else PurePosixPath(path).suffix.lower()
+
+
+def _run_part(repo: Repo, part: Part, deadline: float, folder: Path) -> ScanResult:
+    with tempfile.TemporaryDirectory(dir=folder, ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         src = work / "src"
         src.mkdir()
@@ -208,7 +314,7 @@ def _run_part(repo: Repo, part: Part, deadline: float) -> ScanResult:
         (src / ".semgrepignore").touch()
         real_path = {}
         for i, path in enumerate(part.paths):
-            name = f"f{i:06}{'.ts' if _is_page(path) else PurePosixPath(path).suffix.lower()}"
+            name = f"f{i:06}{_neutral_suffix(path)}"
             (src / name).write_bytes(repo.files[path].encode())
             real_path[name] = path
         return parse_output(_run(work, part, deadline), repo, real_path)
@@ -243,8 +349,12 @@ def _environment(semgrep: str, work: Path) -> dict[str, str]:
 def _run(work: Path, part: Part, deadline: float) -> dict[str, Any]:
     semgrep = _semgrep_path()
     cmd = [semgrep, "scan", "--json", "--quiet", f"--timeout={part.rule_seconds}"]
-    for rules in part.rules:
-        cmd += ["--config", str(rules)]
+    # The new start of Semgrep: half a second instead of three. The engine is the same.
+    cmd += ["--experimental", f"--jobs={THREADS}"]
+    for number, rule in enumerate(part.rules):
+        copy = work / f"{number}-{rule.name}"
+        copy.write_text(_read_rules(rule)[0], "utf-8")
+        cmd += ["--config", str(copy)]
     cmd += ["--metrics=off", "--disable-version-check"]  # no network use
     cmd += ["--disable-nosem"]  # a comment in the repo must not hide a finding
     cmd += ["--no-git-ignore", "--no-rewrite-rule-ids", "--max-target-bytes=0"]
