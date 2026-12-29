@@ -20,12 +20,12 @@ from breaksec.checks.auth import _firestore
 from breaksec.checks.auth._routes import (
     HelperCall,
     Route,
-    Routes,
     definitions,
     helper_calls,
+    routes_of,
     split,
 )
-from breaksec.checks.auth._t01_access import Access, Level
+from breaksec.checks.auth._t01_access import Level
 from breaksec.checks.auth._t01_code import Piece, Source, find_declaration, is_code, parse
 from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES
@@ -383,7 +383,7 @@ class Function:
 
 
 def functions(repo: Repo) -> Iterator[Function]:
-    routes, tests = Routes(Access(repo)), test_files(repo)
+    routes, tests = routes_of(repo), test_files(repo)
 
     def for_admins(route: Route) -> bool:
         return route.is_admin or routes.guard_level(route) is Level.ADMIN

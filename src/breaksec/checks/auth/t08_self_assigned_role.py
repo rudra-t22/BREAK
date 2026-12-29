@@ -4,6 +4,7 @@
 2. The role itself comes from the request: `role: body.role`, `updates.role = body.role`.
 3. A sign-up form chooses the role in Supabase's user metadata.
 4. Server code passes a role from the request to Supabase's or Clerk's user administration.
+5. The database itself allows it: see _t08_sql.py.
 """
 
 from __future__ import annotations
@@ -11,21 +12,28 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from functools import partial
+from itertools import chain
 
 from breaksec.checks.auth._app_kind import app_of, is_admin_file, runs_in_browser
+from breaksec.checks.auth._firestore import calls, firestore_rules
 from breaksec.checks.auth._policies import Rules, Who, rules_for
-from breaksec.checks.auth._routes import Route, Routes, helper_calls
+from breaksec.checks.auth._routes import Route, Routes, helper_calls, routes_of
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import bound_names, find_declaration, is_code, parse
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import entries, queries
 from breaksec.checks.auth._t02_sql import sql_queries
+from breaksec.checks.auth._t08_sql import USERS as _USERS
+from breaksec.checks.auth._t08_sql import copied_role, own_role
+from breaksec.checks.secrets.t14_public_database import uses_supabase
 from breaksec.models import Finding, Label, Repo
 
-_USERS = re.compile(r"(?i)(?:user|profile|account|member|membership|employee|staff|admin|role)s?$")
 _ROLE = re.compile(
     r"(?i)^(?:(?:user|account|member)_?)?(?:roles?|role_?id|permissions?|access_?level)$"
     r"|^(?:is_?)?(?:super_?)?(?:admin|superuser|staff|moderator)$"
+)
+_ROLE_IN_SQL = re.compile(
+    r"(?i)\b(?:is_?)?(?:\w{1,20}_)?(?:roles?|admin|staff|moderator|superuser)\b"
 )
 _FIRST_WORD = re.compile(r"[\s\[]*(\w{0,80})")
 _SPREAD = re.compile(r"\.\.\.\s*")
@@ -71,6 +79,15 @@ _MESSAGES = {
     "role-in-user-metadata": (
         "The sign-up form decides this role. A visitor can change the form's values, and also "
         "their own user_metadata later, so they can choose any role."
+    ),
+    "role-copied-by-trigger": (
+        "This trigger copies the role from the sign-up data into the database. Anyone can send "
+        "any sign-up data to Supabase, also if your form has no field for a role, so they can "
+        "choose it themselves."
+    ),
+    "own-role-policy": (
+        "This policy lets people update their own row, and the same row holds their role. The "
+        "public key is enough to send such an update, so they can give themselves another role."
     ),
 }
 _GUIDANCE = (
@@ -187,9 +204,10 @@ def _check_piece(
     in_sql = []
     if is_route:
         stored += _stored_by_helpers(access.repo, path, start, end)
-        for query in sql_queries(source, start, end):
-            if _USERS.search(query.table):
-                in_sql += [at for column, at in query.sets if _ROLE.match(column)]
+    names_role = not source.is_client and _ROLE_IN_SQL.search(code, start, end)
+    for query in sql_queries(source, start, end) if names_role else ():
+        if _USERS.search(query.table):
+            in_sql += [at for column, at in query.sets if _ROLE.match(column)]
     if (
         not (stored or sign_ups or updates or in_sql)
         or access.level(path, start, end) is Level.ADMIN
@@ -214,6 +232,8 @@ def _check_piece(
         word = _PLAIN_VALUE.match(code, at)
         if request.has(at) and not (word and word[1] in harmless):
             yield at, "role-from-request"
+        elif copied := _merged(request, at):
+            yield copied, "request-copied-into-user"
     for position in updates:  # position - 1 is the call's "("
         for block in _METADATA.finditer(code, position, source.pairs.get(position - 1, position)):
             yield from _check_object(request, block.end(), harmless)
@@ -260,21 +280,65 @@ def _check_browser(
                 yield position, kind, label
 
 
+def _check_firestore(repo: Repo, path: str, start: int, end: int) -> Iterator[tuple]:
+    """setDoc(doc(db, "users", uid), { role: form.role }): firestore.rules have to refuse it."""
+    source = parse(repo.files[path])
+    writes = [c for c in calls(source, start, end) if c.data and _USERS.search(c.table)]
+    request = Request(source, start, end) if writes else None
+    for call in writes:
+        who = firestore_rules(repo, app_of(repo, path)[0]).who(call)
+        # The rules file has its own finding for a role that is fixed in the code.
+        if call.in_chain or call.command == "delete" or who in (Who.ADMIN, Who.RULE):
+            continue
+        if source.code[call.data] == "{":
+            harmless = _harmless(request, start, end)
+            label = Label.MANUAL_CHECK if who is Who.UNKNOWN else Label.DETECT_ONLY
+            for name, role, value in entries(source, call.data):
+                plain = _PLAIN_VALUE.match(source.code, value)
+                fixed = _CONSTANT.match(source.code, value) or (plain and plain[1] in harmless)
+                if _ROLE.match(name) and plain and not fixed:
+                    yield role, "role-set-in-browser", label
+
+
+def _merged(request: Request, at: int) -> int:
+    """`next.role` after `const next = { ...user, ...body }`: where the request is copied in."""
+    code = request.source.code
+    name = _FIRST_WORD.match(code, at)[1]
+    value = request.values.get(name, 0)
+    if request.has(at) or code[value : value + 1] != "{":
+        return 0
+    copied = _check_object(request, value, set())
+    return next((spot for spot, bug in copied if bug == "request-copied-into-user"), 0)
+
+
+def _check_sql(repo: Repo, folder: str, rules: Rules, bugs: set[str]) -> Iterator[Finding]:
+    """What the SQL files allow, unless a finding in the code already says it."""
+    files = list(rules.files)
+    if "role-in-user-metadata" not in bugs:
+        for place, certain in copied_role(files, rules):
+            label = Label.DETECT_ONLY if certain else Label.MANUAL_CHECK
+            yield _finding(place.path, place.line, "role-copied-by-trigger", label)
+    if "role-set-in-browser" not in bugs:
+        code = (t for p, t in repo.files.items() if is_code(p) and p.startswith(folder))
+        for place in own_role(files, rules, code):
+            yield _finding(place.path, place.line, "own-role-policy", Label.DETECT_ONLY)
+
+
 def _is_guarded(routes: Routes, handles: tuple[Route, ...]) -> bool:
     """Is this handler only for admins, or below /admin, where threat 1 looks?"""
     return all(r.is_admin or routes.guard_level(r) is Level.ADMIN for r in handles)
 
 
 def check(repo: Repo) -> list[Finding]:
-    access = Access(repo)
-    routes = Routes(access)
+    routes = routes_of(repo)
+    access = routes.access
     findings = {}
     rules: dict[str, Rules] = {}  # app folder -> what its database allows
-    cwe = "CWE-915: Mass Assignment"
-    owasp = "API3:2023 Broken Object Property Level Authorization"
+    known: dict[str, set[str]] = {}  # app folder -> the kinds of mistakes in its code
     for path in filter(is_code, repo.files):
         folder, kind = app_of(repo, path)
         source = parse(repo.files[path])
+        known.setdefault(folder, set())
         for piece, handles in routes.pieces(path):
             place = path, piece.start, piece.end
             if handles:
@@ -290,9 +354,24 @@ def check(repo: Repo) -> list[Finding]:
                 continue
             else:
                 found = ((*bug, Label.DETECT_ONLY) for bug in _check_piece(access, *place))
+            in_browser = source.is_client or runs_in_browser(
+                kind, path, source.bare[piece.start : piece.end]
+            )
+            if in_browser and "firebase" in repo.files[path]:
+                found = chain(found, _check_firestore(repo, *place))
             for position, bug, label in found:
-                rule, line, message = f"breaksec.t08.{bug}", source.line(position), _MESSAGES[bug]
-                findings[path, line] = Finding(
-                    rule, path, line, message, _GUIDANCE, label, cwe, owasp
-                )
+                line = source.line(position)
+                findings[path, line] = _finding(path, line, bug, label)
+                known[folder].add(bug)
+    if uses_supabase(repo):
+        for folder, bugs in (known or {"": set()}).items():
+            for finding in _check_sql(repo, folder, rules_for(repo, folder), bugs):
+                findings[finding.path, finding.line] = finding
     return list(findings.values())
+
+
+def _finding(path: str, line: int, bug: str, label: Label) -> Finding:
+    cwe = "CWE-915: Mass Assignment"
+    owasp = "API3:2023 Broken Object Property Level Authorization"
+    rule = f"breaksec.t08.{bug}"
+    return Finding(rule, path, line, _MESSAGES[bug], _GUIDANCE, label, cwe, owasp)

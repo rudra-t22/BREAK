@@ -56,7 +56,7 @@ def _any(text: str, words: str) -> bool:
 
 
 def may_have_codes(text: str) -> bool:
-    return _any(text.lower(), "random nanoid date.now")
+    return _any(text.lower(), "random nanoid date.now insertid lastinsertrowid lastid")
 
 
 def may_have_quantity_schema(text: str) -> bool:

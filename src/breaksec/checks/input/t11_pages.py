@@ -1,4 +1,4 @@
-"""Threat 11 in Vue, Svelte, Astro and Python templates: text that a page shows as HTML.
+"""Threat 11 in Vue, Svelte, Astro, EJS and Python templates: text that a page shows as HTML.
 
 These frameworks have one special word each for "don't escape this", so a search for that word
 is enough. The code inside <script> is checked by the Semgrep rules.
@@ -18,6 +18,8 @@ _AS_HTML = {
     ".svelte": re.compile(r"\{@html\s{1,9}([^}\n]{1,300})\}"),
     ".astro": re.compile(r"\bset:html\s{0,9}=\s{0,9}\{([^}\n]{1,300})\}"),
     ".html": re.compile(r"\{\{\s{0,9}([^}\n]{1,300}?)\s{0,9}\|\s{0,9}safe\s{0,9}(?:\||\}\})"),
+    # Express views. include(...) shows another page of the app.
+    ".ejs": re.compile(r"<%-(?!\s{0,9}(?:include|body|content|layout)\b)([^%\n]{1,300})%>"),
 }
 # Cleaned first, a fixed text, a constant, or made by the site itself
 _FINE = re.compile(
@@ -49,8 +51,9 @@ def _finding(path: str, line: int) -> Finding:
         ),
         guidance=(
             "Show it as text instead: {{ value }} in Vue and in Python templates (without "
-            "|safe), and {value} in Svelte and Astro. If it has to be HTML, clean it first, for "
-            "example with DOMPurify. You can ignore this if only you write this text."
+            "|safe), {value} in Svelte and Astro, and <%= value %> in EJS. If it has to be HTML, "
+            "clean it first, for example with DOMPurify. You can ignore this if only you write "
+            "this text."
         ),
         label=Label.MANUAL_CHECK,
         cwe="CWE-79: Cross-site Scripting",

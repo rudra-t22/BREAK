@@ -38,6 +38,25 @@ _ADMIN_WORD = re.compile(
     r"(?i:admin|permission|superuser|is_?staff|is_?owner|moderator)"
     r"|(?i:\ballow(?:ed)?_?(?:emails?|users?|ids?)\b)|\bcan[A-Z]|\bhas\(\{"
     r"|\.(?:user_?)?[rR]oles?\b|\b[rR]ole\s?[!=]==?|\.email\s?[!=]==?"
+    r"|\.get\(\s?[\"'](?:user_?)?[rR]oles?[\"']|\[[\"'](?:user_?)?[rR]oles?[\"']\]"
+)
+# Apps have their own words for staff: `!me.isVet`, `me.baker !== true`, `me.kind !== "ranger"`.
+# Each asks for more than a login, so it counts if `me` is the signed-in visitor...
+_SPECIAL = re.compile(
+    r"[?!]?\.((?:is|has|can)(?:_|(?=[A-Z]))\w{1,40})\b(?!\s?[?!]?\.|\()"
+    r"|[?!]?\.(\w{1,40})\s?[!=]==?\s?(?:true|false)\b"
+    r"|[?!]?\.((?:\w{1,20}_?)?(?:[kK]ind|[tT]ype|[gG]roup|[pP]osition|[rR]ank))\s?[!=]==?\s?[\"'`]"
+)
+# ...unless everybody can get there: is_active, isVerified, hasPaid, account_type.
+_FOR_EVERYONE = re.compile(
+    r"(?i)active|verif|confirm|logged|signed|auth|anonym|valid|enabled|disabled|member|paid|plan"
+    r"|subscri|premium|_?pro$|onboard|complete|expired|banned|blocked|suspend|delet|loading|empty"
+    r"|error|success|ok$|accept|agree|token|grant|provider|content|file|mime|event|media"
+)
+# The database compares the role: .eq("role", "agent"), where: { role: "agent" }, role = 'agent'
+_ROLE_FILTER = re.compile(
+    r"\.(?:eq|in|where)\(\s*[\"'](?:user_?)?role[\"']\s*,"
+    r"|\bwhere\b[^;]{0,200}\b(?:user_?)?role[\"]?\s?(?::|=|\bin\b)\s?[(\[]?\s?[\"'{]"
 )
 # `const ok = user.role === "admin"` or `const s = await getAdminSession()`
 _COMPARES = re.compile(r"[!=]==|\.includes\(|\bhas\(|\b(?!create)\w{0,30}Admin\w{0,30}\(")
@@ -72,6 +91,8 @@ _GUARD_NAME = re.compile(
     r"|(?:require|ensure|with|protect|enforce|assert|verify)"
     r"(?:Auth|User|Session|Login|SignedIn|LoggedIn)"
 )
+# Firebase, JWT libraries: these only show who the visitor is.
+_WHO_NAME = re.compile(r"verify(?:SessionCookie|IdToken|Session|Token|Jwt|JWT)$")
 _ADMIN_WRAPPER = re.compile(
     r"\badmin(?:Only|Action|ActionClient|Procedure|Route|Guard)\b\s?[.(]"
     r"|\bprotect\((?!\s?\))"  # Clerk's auth.protect({ role })
@@ -132,8 +153,7 @@ class Access:
                 for name in _NAME.findall(used[1]):
                     found = max(found, self.helper(path, start, name, depth))
         judge = _Judge(self, path, start, end, depth)
-        use_answers = depth and found is Level.NONE
-        for pattern in (_CHOOSES, _AUTHORIZED, *([_ANSWERS] if use_answers else [])):
+        for pattern in (_CHOOSES, _AUTHORIZED, *([_ANSWERS] if depth else [])):
             for match in pattern.finditer(source.code, start, end):
                 found = max(found, judge.condition(match.start(1), match.end(1)))
         for match in _IF.finditer(source.bare, start, end):
@@ -150,6 +170,8 @@ class Access:
                 return level  # its own name
             if not parse(self.repo.files[file]).is_client:
                 level = self.level(file, piece.start, piece.end, depth + 1)
+        if level is Level.NONE and _WHO_NAME.match(name):
+            return Level.SIGNED_IN
         return Level.ADMIN if level is Level.NONE and _GUARD_NAME.match(name) else level
 
 
@@ -219,4 +241,15 @@ class _Judge:
             return found
         if _ADMIN_WORD.search(text) and (not steps or _COMPARES.search(text)):
             return Level.ADMIN
-        return max(found, Level.SIGNED_IN if _SIGN_IN.search(text) else Level.NONE)
+        if steps and _ROLE_FILTER.search(text):
+            return Level.ADMIN
+        found = max(found, Level.SIGNED_IN if _SIGN_IN.search(text) else Level.NONE)
+        if Level.UNCLEAR <= found <= Level.SIGNED_IN and _asks_for_more(text):
+            return Level.ADMIN
+        return found
+
+
+def _asks_for_more(text: str) -> bool:
+    """Does this condition want a special kind of user, not just any?"""
+    names = (next(filter(None, match.groups())) for match in _SPECIAL.finditer(text))
+    return any(not _FOR_EVERYONE.search(name) for name in names)

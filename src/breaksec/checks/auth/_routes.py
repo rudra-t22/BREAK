@@ -19,7 +19,7 @@ from itertools import chain, islice
 from typing import NamedTuple
 
 from breaksec.app_code import test_files
-from breaksec.checks.auth._app_kind import is_admin_path, packages_in
+from breaksec.checks.auth._app_kind import is_admin_path, is_staff_area, packages_in
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import (
     Piece,
@@ -119,6 +119,7 @@ class Route(NamedTuple):
     in_start: bool = False  # TanStack Start
     handler: Span = (0, 0)  # the code that names the handler
     address_known: bool = True
+    for_staff: bool = False  # below /staff, in an app that knows this role
 
     @property
     def is_admin(self) -> bool:
@@ -604,6 +605,7 @@ class Routes:
             tuple(handlers[:5]),
             handler=handler,
             address_known=address_known,
+            for_staff=is_staff_area(self.repo, url),
         )
 
     def _required(self, path: str, handler: Span) -> list[tuple[str, Piece]]:
@@ -620,3 +622,13 @@ class Routes:
             (file, Piece("", *place, True, True))
             for place in default_export(parse(self.repo.files[file]))[:1]
         ]
+
+
+_last: list[Routes] = []
+
+
+def routes_of(repo: Repo) -> Routes:
+    """The routes of this repo. Several checks need them, so they are found only once."""
+    if not _last or _last[0].repo is not repo:
+        _last[:] = [Routes(Access(repo))]
+    return _last[0]

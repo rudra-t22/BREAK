@@ -113,7 +113,37 @@ _OWN_NEW_DATA = re.compile(
 _OLD_DATA = re.compile(r"(?<!request\.)\bresource\.data|get\(|exists\(|auth\.token\.(?!email)")
 
 
-def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict):
+# These hold more than a public list, whatever the rules for writing say.
+_SOUNDS_PRIVATE = re.compile(
+    r"private|secret|medical|patient|student|employee|staff|salar|payroll|invite|token|ticket"
+    r"|contract|document|application|submission|report|log|transaction|wallet|note|journal"
+)
+
+
+def _written_by_visitors(allows: list[rules.Allow]) -> set[tuple[str, ...]]:
+    """The places where people who are not admins may write. Each rule is judged only once."""
+    budget, places = [rules.BUDGET], set()
+    for allow in allows:
+        if allow.operations & _WRITES and allow.scope.segments not in places:
+            wildcards = {s[1:-1] for s in allow.scope.segments if s.startswith("{")}
+            verdict = rules.judge(allow.condition, allow.scope, wildcards, budget)
+            if verdict.level != rules.NEVER and "admin" not in verdict.words.lower():
+                places.add(allow.scope.segments)
+    return places
+
+
+def _only_we_write(allow: rules.Allow, written: set[tuple[str, ...]]) -> bool:
+    """Can visitors only read here? Then the app's makers put everything there, to be read."""
+    place = allow.scope.segments
+    for path in written:
+        covers_all = any("=**" in s for s in path[-1:]) and place[: len(path) - 1] == path[:-1]
+        if path[: len(place)] == place or covers_all:
+            return False
+    # Without any rule for writing, nobody may write.
+    return not _SOUNDS_PRIVATE.search(_place(allow.scope)[0])
+
+
+def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict, only_we_write: bool):
     """What is wrong with who gets through: (rule id, message, label), or None."""
     read = bool(allow.operations & {"read", "get", "list"})
     write = bool(allow.operations & _WRITES)
@@ -123,6 +153,9 @@ def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict):
     level = verdict.level
     if level >= rules.SIGNED_IN and not write and not everything and name in _PUBLIC_NAMES:
         return None  # meant to be seen
+    if level >= rules.SIGNED_IN and not write and name and only_we_write and kind != "storage":
+        if name not in _PERSONAL_NAMES | _FORMS and level != rules.TEST_MODE:
+            return None
     changes = allow.operations & {"update", "write"}
     if level == rules.RULE and changes and not verdict.owner:
         if _OWN_NEW_DATA.search(verdict.words) and not _OLD_DATA.search(verdict.words):
@@ -184,12 +217,17 @@ def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict):
 
 def _check_file(kind: str, path: str, allows: list[rules.Allow], has_roles: bool):
     budget = [rules.BUDGET]
+    written = None
     for allow in allows:
         wildcards = {s[1:-1] for s in allow.scope.segments if s.startswith("{")}
         verdict = rules.judge(allow.condition, allow.scope, wildcards, budget)
         if not allow.operations & (_WRITES | {"read", "get", "list"}):
             continue
-        problem = _judge_allow(kind, allow, verdict)
+        reads_only = not allow.operations & _WRITES and verdict.level >= rules.SIGNED_IN
+        if reads_only and written is None:
+            written = _written_by_visitors(allows)
+        only_we_write = reads_only and _only_we_write(allow, written)
+        problem = _judge_allow(kind, allow, verdict, only_we_write)
         if problem:
             rule_id, message, label = problem
             yield _finding(rule_id, path, allow.line, message, _OWNER_ONLY[kind], label)

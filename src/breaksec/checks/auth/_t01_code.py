@@ -167,7 +167,7 @@ def _imports(code: str) -> dict[str, tuple[str, str]]:
     return names
 
 
-@lru_cache(maxsize=500)
+@lru_cache(maxsize=5_000)  # every check reads the same files again
 def parse(text: str) -> Source:
     return Source(text)
 
