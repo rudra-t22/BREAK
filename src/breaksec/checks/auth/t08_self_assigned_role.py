@@ -17,7 +17,7 @@ from itertools import chain
 from breaksec.checks.auth._app_kind import app_of, is_admin_file, runs_in_browser
 from breaksec.checks.auth._firestore import calls, firestore_rules
 from breaksec.checks.auth._policies import Rules, Who, rules_for
-from breaksec.checks.auth._routes import Route, Routes, helper_calls
+from breaksec.checks.auth._routes import Route, Routes, helper_calls, routes_of
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import bound_names, find_declaration, is_code, parse
 from breaksec.checks.auth._t01_request import Request
@@ -330,8 +330,8 @@ def _is_guarded(routes: Routes, handles: tuple[Route, ...]) -> bool:
 
 
 def check(repo: Repo) -> list[Finding]:
-    access = Access(repo)
-    routes = Routes(access)
+    routes = routes_of(repo)
+    access = routes.access
     findings = {}
     rules: dict[str, Rules] = {}  # app folder -> what its database allows
     known: dict[str, set[str]] = {}  # app folder -> the kinds of mistakes in its code

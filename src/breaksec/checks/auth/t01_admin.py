@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 
 from breaksec.checks.auth import _browser_pages
 from breaksec.checks.auth._app_kind import ROUTE, Kind, app_of, is_admin_path, is_staff_area
-from breaksec.checks.auth._routes import Route, Routes
+from breaksec.checks.auth._routes import Route, Routes, routes_of
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import INLINE_ACTION, Source, default_export, is_code, parse
 from breaksec.checks.auth._t01_middleware import middleware_level
@@ -187,7 +187,7 @@ def _check_route(routes: Routes, route: Route) -> Finding | None:
 
 def not_checked(repo: Repo) -> list[str]:
     """Warnings about routes of Express, Hono or Fastify that BREAK can't follow."""
-    lost = Routes(Access(repo)).not_followed()
+    lost = routes_of(repo).not_followed()
     warnings = [
         f"ONLY PARTLY CHECKED: {count} route(s) in {path}: BREAK can't work out their address or "
         "find their code. Check yourself who may use them"
@@ -206,13 +206,13 @@ def _is_target(repo: Repo, path: str) -> bool:
 
 
 def check(repo: Repo) -> list[Finding]:
-    access = Access(repo)
+    routes = routes_of(repo)
+    access = routes.access
     kinds = {path: app_of(repo, path)[1] for path in repo.files if is_code(path)}
     paths = [path for path in kinds if kinds[path] is Kind.OTHER and _is_target(repo, path)]
     findings = [finding for path in paths for finding in _check_file(access, path)]
     server_code = _browser_pages.admin_server_code(repo)
     findings += filter(None, (_check_server_code(access, *place) for place in server_code))
-    routes = Routes(access)
     findings += filter(
         None,
         (

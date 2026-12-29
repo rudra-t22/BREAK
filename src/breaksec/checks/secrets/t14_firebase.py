@@ -120,17 +120,25 @@ _SOUNDS_PRIVATE = re.compile(
 )
 
 
-def _only_we_write(allow: rules.Allow, allows: list[rules.Allow]) -> bool:
-    """Can visitors only read here? Then the app's makers put everything there, to be read."""
-    place, budget = allow.scope.segments, [rules.BUDGET]
-    for other in allows:
-        path = other.scope.segments
-        covers_all = any("=**" in s for s in path[-1:]) and place[: len(path) - 1] == path[:-1]
-        if other.operations & _WRITES and (path[: len(place)] == place or covers_all):
-            wildcards = {s[1:-1] for s in other.scope.segments if s.startswith("{")}
-            verdict = rules.judge(other.condition, other.scope, wildcards, budget)
+def _written_by_visitors(allows: list[rules.Allow]) -> set[tuple[str, ...]]:
+    """The places where people who are not admins may write. Each rule is judged only once."""
+    budget, places = [rules.BUDGET], set()
+    for allow in allows:
+        if allow.operations & _WRITES and allow.scope.segments not in places:
+            wildcards = {s[1:-1] for s in allow.scope.segments if s.startswith("{")}
+            verdict = rules.judge(allow.condition, allow.scope, wildcards, budget)
             if verdict.level != rules.NEVER and "admin" not in verdict.words.lower():
-                return False
+                places.add(allow.scope.segments)
+    return places
+
+
+def _only_we_write(allow: rules.Allow, written: set[tuple[str, ...]]) -> bool:
+    """Can visitors only read here? Then the app's makers put everything there, to be read."""
+    place = allow.scope.segments
+    for path in written:
+        covers_all = any("=**" in s for s in path[-1:]) and place[: len(path) - 1] == path[:-1]
+        if path[: len(place)] == place or covers_all:
+            return False
     # Without any rule for writing, nobody may write.
     return not _SOUNDS_PRIVATE.search(_place(allow.scope)[0])
 
@@ -209,13 +217,16 @@ def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict, only_we_
 
 def _check_file(kind: str, path: str, allows: list[rules.Allow], has_roles: bool):
     budget = [rules.BUDGET]
+    written = None
     for allow in allows:
         wildcards = {s[1:-1] for s in allow.scope.segments if s.startswith("{")}
         verdict = rules.judge(allow.condition, allow.scope, wildcards, budget)
         if not allow.operations & (_WRITES | {"read", "get", "list"}):
             continue
         reads_only = not allow.operations & _WRITES and verdict.level >= rules.SIGNED_IN
-        only_we_write = reads_only and _only_we_write(allow, allows)
+        if reads_only and written is None:
+            written = _written_by_visitors(allows)
+        only_we_write = reads_only and _only_we_write(allow, written)
         problem = _judge_allow(kind, allow, verdict, only_we_write)
         if problem:
             rule_id, message, label = problem

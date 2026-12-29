@@ -24,7 +24,7 @@ from breaksec.checks.auth._app_kind import (
 )
 from breaksec.checks.auth._browser_pages import _shown
 from breaksec.checks.auth._policies import Who, rules_for
-from breaksec.checks.auth._routes import Routes
+from breaksec.checks.auth._routes import Routes, routes_of
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import (
     Piece,
@@ -370,7 +370,7 @@ def _finding(path: str, line: int, message: str) -> Finding:
 
 
 def check(repo: Repo) -> list[Finding]:
-    routes, protected = Routes(Access(repo)), _tables_with_policies(repo)
+    routes, protected = routes_of(repo), _tables_with_policies(repo)
     catalogue = Catalogue(routes)
     paths = [path for path in repo.files if is_code(path)]
     paths = [path for path in paths if not is_admin_file(path, app_of(repo, path)[1])]

@@ -622,3 +622,13 @@ class Routes:
             (file, Piece("", *place, True, True))
             for place in default_export(parse(self.repo.files[file]))[:1]
         ]
+
+
+_last: list[Routes] = []
+
+
+def routes_of(repo: Repo) -> Routes:
+    """The routes of this repo. Several checks need them, so they are found only once."""
+    if not _last or _last[0].repo is not repo:
+        _last[:] = [Routes(Access(repo))]
+    return _last[0]
