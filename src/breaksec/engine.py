@@ -53,7 +53,9 @@ def _add_checks(repo: Repo, code: ScanResult) -> ScanResult:
     if len(findings) > MAX_FINDINGS:
         warnings.append(f"showing the first {MAX_FINDINGS} of {len(findings)} findings")
         findings = findings[:MAX_FINDINGS]
-    return ScanResult(findings, warnings, code.unparsed, code.code_findings, len(tests))
+    return ScanResult(
+        findings, warnings, code.unparsed, code.code_findings, len(tests), repo.skipped
+    )
 
 
 def _without_tests(findings: list[Finding], tests: frozenset[str]) -> list[Finding]:

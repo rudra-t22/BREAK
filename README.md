@@ -114,6 +114,9 @@ breaksec fix       # the changes that BREAK can make itself; it asks before each
 
 After any fix, run your app's own tests. BREAK never runs them.
 
+**Checking somebody else's code on Windows?** Use PowerShell, not the old Command Prompt (cmd). In a folder with a
+fake `breaksec` program, the Command Prompt would start that one.
+
 | Also useful | What it does |
 |---|---|
 | `breaksec scan --all` | Lists every problem. In a terminal it shows at most 5 places for each; `--details` shows every place |

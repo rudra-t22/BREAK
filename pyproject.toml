@@ -103,7 +103,7 @@ Documentation = "https://github.com/rudra-t22/BREAK/blob/main/docs/HOW-IT-WORKS.
 Issues = "https://github.com/rudra-t22/BREAK/issues"
 
 [project.scripts]
-breaksec = "breaksec.cli:main"
+breaksec = "breaksec.start:main"
 
 [tool.hatch.version]
 path = "src/breaksec/__init__.py"

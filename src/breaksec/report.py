@@ -77,11 +77,22 @@ def footer(result: ScanResult) -> str:
     lines.append(f"{count(result)} dismissed.")
     if result.test_files:
         lines.append(about_tests(result))
+    if result.skipped:
+        lines.append(about_skipped(result))
     if result.warnings:
         lines.append("INCOMPLETE: some things were not checked. See the warnings above.")
     new = "new " if isinstance(result, View) and result.since else ""
     lines.append(f"{len(result.findings)} {new}finding(s). {DISCLAIMER}")
     return "\n".join(lines)
+
+
+def about_skipped(result: ScanResult) -> str:
+    names = ", ".join(map(printable_name, result.skipped[:3]))
+    more = f" and {len(result.skipped) - 3} more" if len(result.skipped) > 3 else ""
+    return (
+        f"Not scanned, because they look like a tool's own folders: {names}{more}. "
+        "If one holds your own code, rename it."
+    )
 
 
 def about_tests(result: ScanResult) -> str:
@@ -94,6 +105,7 @@ def as_json(result: ScanResult) -> str:
         "findings": [{**asdict(f), "attack": attack(f)} for f in result.findings],
         "warnings": result.warnings,
         "test_files": result.test_files,
+        "skipped": list(result.skipped),
         "note": DISCLAIMER,
         "dismissed": count(result),
     }

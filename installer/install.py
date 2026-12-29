@@ -220,6 +220,8 @@ def offer_windows_command(folder: Path) -> None:
     if yes(f"Add {folder / 'bin'} to your PATH, so that `breaksec` works in every folder?"):
         change_path(folder / "bin", add=True)
         print("Done. Open a new terminal window, go to a project and type:  breaksec scan")
+        print("For somebody else's code, use PowerShell, not the old Command Prompt (cmd).")
+        print("That one runs programs from the current folder first, also a fake breaksec.")
     else:
         print(f"Start it with:  {folder / 'bin' / LAUNCHER} scan")
 

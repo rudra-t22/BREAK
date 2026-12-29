@@ -7,7 +7,7 @@ from __future__ import annotations
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 
 from breaksec import local_state
 from breaksec.local_state import SavedScan, State, digest
@@ -109,28 +109,19 @@ class View(ScanResult):
 
 def visible(repo: Repo, result: ScanResult, state: State | None) -> View:
     """Without the dismissed findings."""
-    warnings = result.warnings
+    everything = {f.name: getattr(result, f.name) for f in fields(ScanResult)}
     if not result.findings:  # nothing to hide, so damaged data doesn't matter either
-        return View([], warnings, result.unparsed, result.code_findings, result.test_files)
+        return View(**everything)
     if state is None:
-        warnings = [*warnings, local_state.WARNING]
-        kept = result.findings
-    else:
-        codes = fingerprints(repo, result.findings, state.key)
-        ids = short_ids([*codes, *state.records])
-        kept = [
-            Tagged(**asdict(f), id=ids.get(code, ""))
-            for f, code in zip(result.findings, codes, strict=True)
-            if code not in state.records
-        ]
-    return View(
-        kept,
-        warnings,
-        result.unparsed,
-        result.code_findings,
-        result.test_files,
-        len(result.findings) - len(kept),
-    )
+        return View(**everything | {"warnings": [*result.warnings, local_state.WARNING]})
+    codes = fingerprints(repo, result.findings, state.key)
+    ids = short_ids([*codes, *state.records])
+    kept = [
+        Tagged(**asdict(f), id=ids.get(code, ""))
+        for f, code in zip(result.findings, codes, strict=True)
+        if code not in state.records
+    ]
+    return View(**everything | {"findings": kept}, dismissed=len(result.findings) - len(kept))
 
 
 def only_new(repo: Repo, result: ScanResult, state: State | None, earlier: SavedScan | None):

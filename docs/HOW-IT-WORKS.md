@@ -200,7 +200,8 @@ danger itself. So BREAK assumes that the folder wants to harm you:
 | use file names with hidden control characters to fake output | It makes those characters visible |
 | use file names as instructions for your AI tool | `breaksec prompt` leaves out names that look unusual |
 
-What was skipped because of these limits is listed in the result.
+What was skipped because of these limits is listed in the result. BREAK also names folders that it left out
+because they look like a tool's cache or build output, such as `.cache` or `dist`.
 
 ## What it never does
 
