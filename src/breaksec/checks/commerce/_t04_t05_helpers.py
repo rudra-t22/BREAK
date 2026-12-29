@@ -45,34 +45,48 @@ _LIMIT = re.compile(
 )
 MAX_CALLS = 100  # in one function; only matters in hostile files
 MAX_NAMES = 50
+MAX_LENGTH = 20_000  # characters of one helper
+MAX_HELPERS = 3_000
 
 
-def look_into_helpers(repo: Repo, function: Function) -> list[Finding]:
-    """What goes wrong in the helpers that this function calls with a value from the request."""
-    found: dict[tuple[str, int, str], Finding] = {}
-    if is_entry(function) and not function.source.is_client:
-        text = function.text + helper_text(repo, function)
-        _follow(repo, function, request_names(function), not _LIMIT.search(text), found, 0)
-    return list(found.values())
+class Helpers:
+    """Looks into the helpers of one repo, and into each of them once per set of names."""
 
+    def __init__(self, repo: Repo) -> None:
+        self.repo = repo
+        self.seen: set[tuple] = set()
 
-def _follow(repo, function: Function, names: set[str], unlimited: bool, found, depth: int) -> None:
-    """Look into each helper that gets one of these names."""
-    source, piece = function.source, function.piece
-    for call in islice(_CALL.finditer(source.bare, piece.start, piece.end), MAX_CALLS):
-        values = split(source, call.start(2))
-        if not any(_mentions(source.code[slice(*value)], names) for value in values):
-            continue
-        for path, helper in definitions(repo, function.path, call[1])[:3]:
-            inside = Function(path, parse(repo.files[path]), helper)
-            if inside.key == function.key:
+    def look(self, function: Function) -> list[Finding]:
+        """What goes wrong in the helpers that get a value from this function's request."""
+        found: dict[tuple[str, int, str], Finding] = {}
+        if is_entry(function) and not function.source.is_client:
+            text = function.text + helper_text(self.repo, function)
+            names = request_names(function)
+            self._follow(function, names, not _LIMIT.search(text), found, 0)
+        return list(found.values())
+
+    def _follow(self, function: Function, names, unlimited: bool, found, depth: int) -> None:
+        """Look into each helper that gets one of these names."""
+        source, piece = function.source, function.piece
+        for call in islice(_CALL.finditer(source.bare, piece.start, piece.end), MAX_CALLS):
+            values = split(source, call.start(2))
+            if not any(_mentions(source.code[slice(*value)], names) for value in values):
                 continue
-            given = _names_inside(source, values, names, inside.source, helper)
-            if given:
+            for path, helper in definitions(self.repo, function.path, call[1])[:3]:
+                end = min(helper.end, helper.start + MAX_LENGTH)
+                helper = replace(helper, end=end)
+                inside = Function(path, parse(self.repo.files[path]), helper)
+                if is_entry(inside):  # Semgrep judges that by itself
+                    continue
+                given = _names_inside(source, values, names, inside.source, helper)
                 still = unlimited and not _LIMIT.search(inside.text)
+                key = (inside.key, frozenset(given), still)
+                if not given or key in self.seen or len(self.seen) >= MAX_HELPERS:
+                    continue
+                self.seen.add(key)
                 _judge(inside, given, still, found)
                 if depth < 1:
-                    _follow(repo, inside, given, still, found, depth + 1)
+                    self._follow(inside, given, still, found, depth + 1)
 
 
 def _mentions(text: str, names: set[str]) -> bool:

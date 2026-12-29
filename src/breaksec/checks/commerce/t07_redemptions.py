@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from functools import lru_cache
 from itertools import islice
 
 from breaksec.checks.auth._t01_code import parse
@@ -32,7 +33,7 @@ from breaksec.checks.commerce._code import (
     without_comments,
     writes,
 )
-from breaksec.checks.commerce._t04_t05_helpers import look_into_helpers
+from breaksec.checks.commerce._t04_t05_helpers import Helpers
 from breaksec.models import Finding, Label, Repo
 
 # Tables that hold the codes themselves.
@@ -140,10 +141,10 @@ _DRIZZLE_UNIQUE = re.compile(r"\bunique(?:Index)?\s{0,9}\(|\bprimaryKey\(\s{0,99
 
 
 def check(repo: Repo) -> list[Finding]:
-    tables = _tables(repo)
+    tables, helpers = _tables(repo), Helpers(repo)
     findings: dict[tuple[str, int, str], Finding] = {}
     for function in functions(repo):
-        for finding in look_into_helpers(repo, function):  # threats 4 and 5
+        for finding in helpers.look(function):  # threats 4 and 5
             findings[finding.path, finding.line, finding.rule_id] = finding
         if re.search(r"(?:^|/)admin/", function.path) or _LOCKED.search(function.text):
             continue
@@ -229,11 +230,21 @@ def _gives(found: list[Write], but: Write | None = None) -> bool:
     )
 
 
+@lru_cache(maxsize=100)
+def _asked(function: Function) -> dict[str, int]:
+    """Each word in the condition of an `if` -> where it stands for the first time."""
+    words: dict[str, int] = {}
+    code, piece = function.source.code, function.piece
+    for condition in re.finditer(r"\bif\s?\(([^;{}]{1,300})", code[piece.start : piece.end]):
+        for word in re.findall(r"\w{1,80}", condition[1]):
+            words.setdefault(word, piece.start + condition.start())
+    return words
+
+
 def _checked_before(function: Function, write: Write, found: list[Write]) -> bool:
     """`if (crate.openedAt) return`, and then an update of openedAt for that one row."""
     if write.op not in ("update", "upsert") or _NOT_A_REDEMPTION.search(write.condition):
         return False
-    before = function.source.code[function.piece.start : write.start]
     for column, value in write.fields:
         name = column.lower().replace("_", "")
         if value in _OFF or value.startswith(("!", '"', "'")) or "-" in value.split("+")[0]:
@@ -242,7 +253,7 @@ def _checked_before(function: Function, write: Write, found: list[Write]) -> boo
         flag = re.search(r"(?i)^true$|\bDate\b|\bnow\b|TIMESTAMP", value) and _gives(found)
         if not (flag or _HAPPENED.search(name)):
             continue
-        if re.search(rf"\bif\s?\([^;{{}}]{{0,300}}\b{re.escape(column)}\b", before):
+        if _asked(function).get(column, write.start) < write.start:
             return True
     return False
 

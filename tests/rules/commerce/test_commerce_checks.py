@@ -450,3 +450,74 @@ def test_hostile_express_files_stay_fast(code):
     started = time.process_time()
     express_findings(code)
     assert time.process_time() - started < 10
+
+
+# --- Values that go through a helper (threats 4 and 5) ---
+
+HELPER = "export async function reserve(id, count) {{ {} const cost = lamp.price * count; }}\n"
+
+
+def through_helper(call, helper):
+    files = {
+        "app/api/lamps/route.ts": 'import { reserve } from "@/lib/lamps";\n'
+        f"export async function POST(req) {{\n{call}\n}}\n",
+        "lib/lamps.ts": helper,
+    }
+    return [f.rule_id for f in t07_redemptions.check(Repo(Path(), files))]
+
+
+@pytest.mark.parametrize(
+    "call, limit, expected",
+    [
+        ("const { id, count } = await req.json(); return reserve(id, count);", "", 1),
+        ("const body = await req.json(); return reserve(body.id, Number(body.count));", "", 1),
+        ("const { id, count } = await req.json(); return reserve(id, 1);", "", 0),
+        ("const cart = await loadCart(); return reserve(cart.id, cart.count);", "", 0),
+        (
+            "const { id, count } = await req.json(); return reserve(id, count);",
+            "if (count < 1) x();",
+            0,
+        ),
+        (
+            "const { id, count } = await req.json(); checkCount(count > 0); reserve(id, count);",
+            "",
+            0,
+        ),
+    ],
+)
+def test_a_quantity_in_a_helper(call, limit, expected):
+    found = through_helper(call, HELPER.format(limit))
+    assert found == ["breaksec.t05.quantity-through-helper"] * expected
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "export function reserve(a) {" + "for (const b of a) x.price * b.c;" * 20_000 + "}",
+        "export function reserve(a) {" + "reserve(a);" * 20_000 + "}",
+        "export function reserve(a) {" + "a * " * 50_000 + "}",
+        "export function reserve(a) {" + "if (" * 50_000 + "}",
+        "export function reserve(" + "a," * 100_000 + ") {}",
+    ],
+)
+def test_hostile_helpers_are_fast(helper):
+    start = time.process_time()
+    through_helper("const a = await req.json();" + "reserve(a);" * 5_000, helper)
+    assert time.process_time() - start < 10
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "if (x.a) ",
+        'db.ref("a/b").update({ a: 1 });',
+        "ref(",
+        'update(ref(db, "a"), ',
+        "votes: a + 1,",
+    ],
+)
+def test_hostile_flags_and_trees_are_fast(unit):
+    text = "export async function POST(req) {\n" + unit * (200_000 // len(unit)) + "\n}\n"
+    start = time.process_time()
+    t07_redemptions.check(Repo(Path(), {"app/api/x/route.ts": text}))
+    assert time.process_time() - start < 5
