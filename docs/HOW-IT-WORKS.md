@@ -159,6 +159,7 @@ content, and a missing line in `.gitignore`. Each fix is fixed code, not a guess
 1. BREAK makes the change **in memory**. Your file is not touched.
 2. It scans again. It drops the fix if the problem is still there, a new problem appears, or the changed file
    can't be read completely.
+   It checks at most 100 fixes in one run.
 3. It shows you the exact change and asks. Without a yes, nothing happens.
 4. Just before writing, it checks that the file is still the same as the one it scanned.
 
@@ -215,6 +216,11 @@ What was skipped because of these limits is listed in the result.
 
 - **It can't show that an app is secure.** It knows 14 kinds of mistakes, and only some forms of each.
 - **It misses problems,** mostly when code is written in an unusual way or spread over many files.
+  Some examples:
+  - It can take a function that it can't read, such as `order.isCheckoutOpen()`, as proof of payment.
+  - Comparing the type of an uploaded file with any list of words counts as a check.
+  - In SQL files, protection inside a condition that is never true can still count.
+  - Fastify routes that are loaded by folder (`@fastify/autoload`) may be judged by the wrong address.
 - **It gives false alarms.** It can't know, for example, that some data is meant to be public.
 - **It doesn't see your live systems.** It reads the database files in your project, not the settings in the
   Supabase or Firebase dashboard. Check those too.

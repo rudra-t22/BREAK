@@ -32,7 +32,7 @@ And 14 more after these.
 This is real output, without the logo and the tips below it.
 
 - [How it works](https://github.com/rudra-t22/break/blob/main/docs/HOW-IT-WORKS.md): what each problem means, and what BREAK does and can't do
-- [Results](https://github.com/rudra-t22/break/blob/main/docs/RESULTS.md): how much it finds and how often it is wrong, measured
+- [Results](https://github.com/rudra-t22/break/blob/main/docs/RESULTS.md): in 33 test apps that it had never seen, it found 70% of 158 mistakes
 
 > **Status: early.** BREAK knows 14 kinds of mistakes and misses some of those too. A clean result does not
 > mean that your app is secure.
@@ -41,12 +41,12 @@ This is real output, without the logo and the tips below it.
 
 | Made with | Support |
 |---|---|
-| Next.js | Best |
+| Next.js | Good |
 | Vite + React with Supabase | Good |
-| TanStack Start with Supabase | New: misses more |
-| Firebase | New: needs your rules file (such as `firestore.rules`) in the folder |
-| Express, Hono, Fastify | New: misses more |
-| Python: Flask, FastAPI, Django, Streamlit | Common mistakes only |
+| TanStack Start with Supabase | Good |
+| Firebase | Good. Needs your rules file (such as `firestore.rules`) in the folder |
+| Express, Hono, Fastify | Good |
+| Python: Flask, FastAPI, Django, Streamlit | Basic: it misses more than half |
 | Vue, Svelte, Astro | The scripts in each page, and unsafe HTML |
 
 If BREAK can't judge a part of your app, it says so. For Python, Vue, Svelte and Astro apps it always does.
@@ -187,7 +187,7 @@ it offers:
 
 ## Limits
 
-- **It misses problems.** It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/break/blob/main/docs/RESULTS.md).
+- **It misses problems,** 3 in 10 in our last test. It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/break/blob/main/docs/RESULTS.md).
 - **It raises false alarms.** Read the code before you act on a finding.
 - **A checked fix can still break something.** BREAK checks that the problem is gone, not that your app works.
 - **It doesn't read Git history.** Replace every key that was ever committed. A tool such as
