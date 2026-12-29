@@ -200,6 +200,16 @@ def _open_uses(
 
 
 def check_pages(repo: Repo) -> list[Finding]:
+    return [finding for finding, _ in _judge_pages(repo)]
+
+
+def open_tables(repo: Repo) -> set[str]:
+    """The tables that an admin page uses although everyone can."""
+    return {name for _, names in _judge_pages(repo) for name in names}
+
+
+def _judge_pages(repo: Repo) -> list[tuple[Finding, set[str]]]:
+    """(the finding, the tables that it is about)"""
     findings = []
     for (folder, kind), paths in _apps(repo).items():
         pages, rules = _Pages(repo), rules_for(repo, folder)
@@ -230,7 +240,8 @@ def check_pages(repo: Repo) -> list[Finding]:
                 label = Label.DETECT_ONLY if writes else Label.MANUAL_CHECK
                 rule = "breaksec.t01.admin-data-open"
                 guidance = _FIREBASE_GUIDANCE if call else _GUIDANCE
-                findings.append(_finding(repo, page, rule, message, label, guidance))
+                finding = _finding(repo, page, rule, message, label, guidance)
+                findings.append((finding, {use.name for use in opened}))
         if unclear:
             names = ", ".join(_shown(name) for name in sorted(unclear)[:5])
             more = f" and {len(unclear) - 5} more" if len(unclear) > 5 else ""
@@ -240,7 +251,7 @@ def check_pages(repo: Repo) -> list[Finding]:
             )
             page = next(iter(unclear.values()))
             rule = "breaksec.t01.admin-policies-not-seen"
-            findings.append(_finding(repo, page, rule, message, Label.MANUAL_CHECK))
+            findings.append((_finding(repo, page, rule, message, Label.MANUAL_CHECK), set()))
     return findings
 
 

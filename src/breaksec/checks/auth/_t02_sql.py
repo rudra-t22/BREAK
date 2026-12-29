@@ -20,7 +20,10 @@ _EQUALS = re.compile(rf"\b(\w{{1,80}})\"?\s{{0,9}}=\s{{0,9}}{_VALUE}")
 _ANY_VALUE = re.compile(_VALUE)
 _COLUMNS = re.compile(r"\(([^()]{1,2000})\)\s{0,99}values\s{0,99}\(", re.IGNORECASE)
 _SAVED_AS = re.compile(r"\b(?:const|let|var)\s{1,9}(\w{1,60})\s{0,9}=\s{0,9}$")
-_LIST = re.compile(r"[\"'`]\s{0,99}(?:,\s{0,99}(?=\[)|\)\s{0,99}\.\s?(?:get|run|all|bind)(?=\())")
+# After the SQL: `, [id]`, `, args: [id]` or `).get(id)`
+_LIST = re.compile(
+    r"[\"'`]\s{0,99}(?:,\s{0,99}(?:(?:args|values|params)\s?:\s?)?(?=\[)|\)\s{0,99}\.\s?(?:get|run|all|bind)(?=\())"
+)
 
 
 def _values_later(source: Source, text: re.Match[str], closing: int, end: int) -> list:

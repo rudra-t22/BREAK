@@ -118,6 +118,12 @@ def _passes(words: list[str]) -> str:
     return ""
 
 
+# Forms that visitors fill in without an account
+_FORM = re.compile(
+    r"contact|feedback|inquir|enquir|newsletter|wait_?list|subscriber|leads?$|rsvp|requests?$"
+)
+
+
 def _policy_problem(policy: Policy) -> tuple[str, str]:
     """What is wrong with this policy, and which part to change. Empty if it looks fine."""
     clauses = policy.clauses
@@ -150,12 +156,14 @@ def _policy_problem(policy: Policy) -> tuple[str, str]:
 
 def _report(db: Database) -> Iterator[Finding]:
     loops = set()
-    tables = [(schema, t) for schema, named in db.schemas.items() for t in named.values()]
-    for schema, table in tables:
+    tables = [(schema, *item) for schema, named in db.schemas.items() for item in named.items()]
+    for schema, name, table in tables:
         # Visitors also reach storage.objects, through Supabase's file storage.
         if schema in db.exposed | {"storage"}:
             for policy in table.policies.values():
                 problem, clause = _policy_problem(policy)
+                if clause == "with check" and _FORM.search(name) and schema != "storage":
+                    continue
                 if problem:
                     guidance = _TIGHTEN.format(clause) + _FILES_ONLY
                     yield _finding(OPEN_POLICY, policy.place, problem, guidance)

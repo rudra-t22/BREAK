@@ -12,8 +12,8 @@ from collections.abc import Iterator
 from pathlib import PurePosixPath
 
 from breaksec.checks.auth import _browser_pages
-from breaksec.checks.auth._app_kind import ROUTE, Kind, app_of, is_admin_path
-from breaksec.checks.auth._routes import Route, Routes
+from breaksec.checks.auth._app_kind import ROUTE, Kind, app_of, is_admin_path, is_staff_area
+from breaksec.checks.auth._routes import Route, Routes, routes_of
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import INLINE_ACTION, Source, default_export, is_code, parse
 from breaksec.checks.auth._t01_middleware import middleware_level
@@ -61,6 +61,11 @@ _NO_CHECK_IN_ROUTE = (
     "Anyone can call this admin {kind}: BREAK found no check of who is asking in its handler, its "
     "middleware or its router. Hiding the page or the button in the browser doesn't stop anyone."
 )
+_STAFF_RULE = "breaksec.t01.staff-area-without-check"
+_STAFF_MESSAGE = (
+    "The address of this {kind} says that it is for your staff, and your code knows that role, but "
+    "here BREAK found {found}. Check whether other people may use it."
+)
 # A route that only sends the page itself: res.sendFile("admin.html")
 _ONLY_SENDS_PAGE = re.compile(
     r"(?:async\s?)?\(?[\w\s,:.]{0,100}\)?\s?=>\s?\{?\s*(?:return\s)?\w{1,20}\.(?:sendFile|redirect)\([^;{}]*\)?;?\s*\}?\s*"
@@ -96,6 +101,17 @@ def _targets(path: str, source: Source) -> Iterator[tuple[str, list[tuple[int, i
             yield "route" if is_api else "page", places
 
 
+def _staff_finding(level: Level, kind: str, path: str, line: int) -> list[Finding]:
+    """The word in the address is a weaker sign than "admin", so this asks the owner to check."""
+    if level not in (Level.NONE, Level.SIGNED_IN):
+        return []
+    found = "no check of who is asking" if level is Level.NONE else "only a check for a login"
+    message = _STAFF_MESSAGE.format(kind=kind, found=found)
+    cwe, owasp = "CWE-862: Missing Authorization", "API5:2023 Broken Function Level Authorization"
+    label = Label.MANUAL_CHECK
+    return [Finding(_STAFF_RULE, path, line, message, _GUIDANCE, label, cwe, owasp)]
+
+
 def _layout_level(access: Access, path: str) -> Level:
     """The strictest check in the layouts above a page in app/."""
     found = [Level.NONE]
@@ -121,9 +137,13 @@ def _check_file(access: Access, path: str) -> Iterator[Finding]:
             level = max(level, middleware_level(access, route[1], route[3]))
         if kind == "page" and route[2] == "app":
             level = max(level, _layout_level(access, path))
-        if level in _RESULTS:
+        line = source.line(places[0][0])
+        if not is_admin_path(path):
+            # /staff itself, open to everyone, usually shows the team
+            shows_team = kind == "page" and level is Level.NONE and route[3].count("/") < 2
+            yield from [] if shows_team else _staff_finding(level, kind, path, line)
+        elif level in _RESULTS:
             rule, message = _RESULTS[level]
-            line = source.line(places[0][0])
             cwe = "CWE-862: Missing Authorization"
             owasp = "API5:2023 Broken Function Level Authorization"
             message = message.format(kind=kind)
@@ -154,6 +174,9 @@ def _check_route(routes: Routes, route: Route) -> Finding | None:
     level = max(inside + [routes.guard_level(route)])
     if level not in _RESULTS or not route.handlers:  # we can't judge a handler we can't find
         return None
+    if not route.is_admin:
+        line = parse(files[route.path]).line(route.start)
+        return next(iter(_staff_finding(level, "route", route.path, line)), None)
     rule, message = _RESULTS[level]
     message = _NO_CHECK_IN_ROUTE if level is Level.NONE else message
     cwe, owasp = "CWE-862: Missing Authorization", "API5:2023 Broken Function Level Authorization"
@@ -164,7 +187,7 @@ def _check_route(routes: Routes, route: Route) -> Finding | None:
 
 def not_checked(repo: Repo) -> list[str]:
     """Warnings about routes of Express, Hono or Fastify that BREAK can't follow."""
-    lost = Routes(Access(repo)).not_followed()
+    lost = routes_of(repo).not_followed()
     warnings = [
         f"ONLY PARTLY CHECKED: {count} route(s) in {path}: BREAK can't work out their address or "
         "find their code. Check yourself who may use them"
@@ -177,15 +200,25 @@ def not_checked(repo: Repo) -> list[str]:
     return warnings
 
 
+def _is_target(repo: Repo, path: str) -> bool:
+    route = ROUTE.match(path)
+    return is_admin_path(path) or bool(route and is_staff_area(repo, route[3]))
+
+
 def check(repo: Repo) -> list[Finding]:
-    access = Access(repo)
+    routes = routes_of(repo)
+    access = routes.access
     kinds = {path: app_of(repo, path)[1] for path in repo.files if is_code(path)}
-    paths = [path for path in kinds if kinds[path] is Kind.OTHER and is_admin_path(path)]
+    paths = [path for path in kinds if kinds[path] is Kind.OTHER and _is_target(repo, path)]
     findings = [finding for path in paths for finding in _check_file(access, path)]
     server_code = _browser_pages.admin_server_code(repo)
     findings += filter(None, (_check_server_code(access, *place) for place in server_code))
-    routes = Routes(access)
     findings += filter(
-        None, (_check_route(routes, r) for r in routes.all if r.is_admin and not r.in_start)
+        None,
+        (
+            _check_route(routes, route)
+            for route in routes.all
+            if (route.is_admin or route.for_staff) and not route.in_start
+        ),
     )
     return findings + _browser_pages.check_pages(repo)

@@ -11,7 +11,7 @@ from enum import IntEnum
 from functools import lru_cache
 
 from breaksec.checks.secrets._sql import Unclosed, statements
-from breaksec.checks.secrets._t14_replay import VISITORS, Database, Policy
+from breaksec.checks.secrets._t14_replay import VISITORS, Database, Place, Policy
 from breaksec.checks.secrets.t14_public_database import (
     _NOT_REPLAYED,
     MAX_SQL_CHARS,
@@ -100,6 +100,7 @@ class Rules:
     """The answers for one database."""
 
     def __init__(self, files: tuple[tuple[str, str], ...]) -> None:
+        self.files = files
         self.db = Database()
         self.functions: dict[str, str] = {}  # name -> its text
         self.triggers: list[tuple[str, str]] = []  # (table, function)
@@ -184,6 +185,22 @@ class Rules:
         updates = [p for p in found.policies.values() if _applies(p, "update")] if found else []
         checks = [" ".join(p.clauses.get("with", [])) for p in updates]
         return bool(checks) and all(map(_ROLE_COLUMN.search, checks))
+
+    def everyone_reads(self, table: str) -> bool:
+        """Does a policy say so: `for select using (true)`? Without RLS, nobody decided that."""
+        found = self.db.schemas.get("public", {}).get(table)
+        return bool(found and found.has_rls) and any(
+            _applies(policy, "select") and _passes(_condition(policy, "select")) == "everyone"
+            for policy in found.policies.values()
+        )
+
+    def own_update(self, table: str) -> Place | None:
+        """The policy that lets people change their own row."""
+        found = self.db.schemas.get("public", {}).get(table)
+        for policy in found.policies.values() if found else ():
+            if _applies(policy, "update") and _judge(_condition(policy, "update")) is Who.OWNER:
+                return policy.place
+        return None
 
     def sign_up_role(self) -> str:
         """What the database does with a role from the sign-up form: copied, tested, ignored."""
