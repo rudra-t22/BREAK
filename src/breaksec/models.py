@@ -24,6 +24,7 @@ class Repo:
     warnings: tuple[str, ...] = ()  # anything we did not read, and why
     languages: Mapping[str, int] = field(default_factory=dict)  # other than JavaScript -> files
     language_apps: frozenset[str] = frozenset()  # those that have their own app, not just scripts
+    skipped: tuple[str, ...] = ()  # folders with code that look like a tool's own cache or output
 
     def with_file(self, path: str, text: str) -> Repo:
         """A copy of this repo with one file changed. The disk is not touched."""
@@ -62,3 +63,4 @@ class ScanResult:
     unparsed: frozenset[str] = frozenset()  # files Semgrep could not fully parse
     code_findings: tuple[Finding, ...] = ()  # the part that came from Semgrep
     test_files: int = 0  # searched for secret keys only, because visitors never run them
+    skipped: tuple[str, ...] = ()  # see Repo

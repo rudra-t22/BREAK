@@ -8,6 +8,7 @@ gets its findings back.
 
 from __future__ import annotations
 
+import gc
 import multiprocessing
 import os
 import time
@@ -93,6 +94,8 @@ def _short(name: str) -> str:
 
 
 def _work(repo: Repo, connection: Connection) -> None:
+    # Python's search for unused memory takes a third of the time here, and this process ends soon.
+    gc.disable()
     while True:
         try:
             name = connection.recv()

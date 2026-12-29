@@ -16,7 +16,6 @@ import tempfile
 import unicodedata
 from collections import Counter
 from collections.abc import Iterator
-from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from breaksec.languages import LANGUAGES, MANIFESTS
@@ -90,10 +89,12 @@ def _is_link(entry: os.DirEntry[str] | Path) -> bool:
 
 
 def _walk(
-    root: Path, tracked: frozenset[str] | None, warnings: list[str]
+    root: Path, tracked: frozenset[str] | None, warnings: list[str], skipped: list[str]
 ) -> Iterator[tuple[str, os.DirEntry[str]]]:
-    parents = {str(p) for path in tracked or () for p in PurePosixPath(path).parents}
+    # In lower case: Windows makes one folder of Git's SRC/ and src/. This way we rather read more.
+    parents = {str(p).lower() for path in tracked or () for p in PurePosixPath(path).parents}
     folders = [root]
+    seen = 0
     while folders:
         folder = folders.pop()
         try:
@@ -104,6 +105,13 @@ def _walk(
             continue
         for entry in entries:
             rel = Path(entry.path).relative_to(root).as_posix()
+            seen += 1
+            if seen > MAX_ENTRIES:
+                warnings.append("repo has too many files: the remaining ones were not scanned")
+                return
+            if entry.name == ".git" and folder != root:
+                inner = printable_name(folder.relative_to(root).as_posix())
+                warnings.append(f"{inner} is a Git repo of its own. Scan it separately as well")
             if any(unicodedata.category(c) in {"Cc", "Cs"} for c in entry.name):
                 # A line break in a name could add lines to a patch file.
                 warnings.append(f"skipped, unsafe characters in name: {rel}")
@@ -114,8 +122,12 @@ def _walk(
                 # Below app/ or pages/, a folder called build is a page, even if untracked.
                 generated = generated and not {"app", "pages"} & set(rel.split("/"))
                 generated = generated or _is_cache(entry, bool(tracked))
-                if entry.name not in SKIP_DIRS and not (generated and rel not in parents):
+                if entry.name in SKIP_DIRS:
+                    continue  # everybody knows that these hold no code of the project
+                if not generated or rel.lower() in parents:
                     folders.append(Path(entry.path))
+                elif _holds_code(Path(entry.path)):
+                    skipped.append(rel)
             elif entry.is_file(follow_symlinks=False):
                 yield rel, entry
 
@@ -125,10 +137,32 @@ def _is_cache(folder: os.DirEntry[str], has_git: bool) -> bool:
     name = folder.name
     if name in CACHE_DIRS or _VITE_CACHE.fullmatch(name):
         return True
-    if name == "deps" and os.path.isfile(os.path.join(folder.path, "_metadata.json")):
+    vite = Path(folder.path, "_metadata.json")
+    if name == "deps" and not _is_link(vite) and vite.is_file():
         return True  # Vite's copies of the packages that the app uses
     # Without Git we can't tell a cache from real code that somebody hides in .code/.
     return name.startswith(".") and has_git
+
+
+def _holds_code(folder: Path) -> bool:
+    """Is there code in it? Looks at the first files only: a cache can have thousands."""
+    folders, looked = [folder], 0
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as scan:
+                for entry in scan:
+                    looked += 1
+                    if looked > 500:
+                        return True  # we don't know, so rather mention it
+                    if _is_link(entry):
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(Path(entry.path))
+                    elif Path(entry.name).suffix.lower() in TEXT_SUFFIXES:
+                        return True
+        except OSError:
+            return True
+    return False
 
 
 def _wanted(name: str) -> bool:
@@ -142,8 +176,9 @@ def _wanted(name: str) -> bool:
 
 
 def _is_skipped_code(path: str) -> bool:
-    parts = PurePosixPath(path)
-    return parts.suffix.lower() in CODE_SUFFIXES and not SKIP_DIRS.isdisjoint(parts.parts)
+    *folders, name = path.lower().split("/")
+    is_code = _wanted(name) and name not in {".gitignore", "package.json"}
+    return is_code and not SKIP_DIRS.isdisjoint(folders)
 
 
 _SERVER_FOLDER = re.compile(r"(?:^|/)(?:api|server|backend|functions)/")
@@ -200,10 +235,8 @@ def load_repo(path: Path) -> Repo:
     too_large = []
     languages: Counter[str] = Counter()
     language_apps = set()
-    entries = list(islice(_walk(root, tracked, warnings), MAX_ENTRIES + 1))
-    if len(entries) > MAX_ENTRIES:
-        entries.pop()
-        warnings.append("repo has too many files: the remaining ones were not scanned")
+    skipped: list[str] = []
+    entries = list(_walk(root, tracked, warnings, skipped))
     if tracked:  # the project's own files first, in case the limits stop us
         entries.sort(key=lambda item: item[0] not in tracked)
     for rel, entry in entries:
@@ -234,7 +267,8 @@ def load_repo(path: Path) -> Repo:
     if too_large:
         names = ", ".join(too_large[:3]) + (", ..." if len(too_large) > 3 else "")
         warnings.append(f"skipped {len(too_large)} very large or compressed file(s): {names}")
-    return Repo(root, files, tracked, tuple(warnings), languages, frozenset(language_apps))
+    apps = frozenset(language_apps)
+    return Repo(root, files, tracked, tuple(warnings), languages, apps, tuple(skipped))
 
 
 def write_file(repo: Repo, path: str, new_text: str) -> None:
@@ -307,6 +341,8 @@ def git_tracked_files(root: Path) -> frozenset[str] | None:
         return None
     if not index.is_file():
         heads = dot_git / "refs" / "heads"
+        if any(map(_is_link, [dot_git / "refs", heads, dot_git / "packed-refs"])):
+            return None
         has_commits = (dot_git / "packed-refs").exists() or any(heads.rglob("*"))
         return None if has_commits else frozenset()  # empty: a new repo, nothing added yet
     try:

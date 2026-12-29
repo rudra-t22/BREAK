@@ -3,6 +3,8 @@ name: CI
 # Every action is pinned to a full commit, because a tag can be moved to other code.
 # The jobs get no secrets and may only read this repo.
 # Not on every push: in a private repo, macOS uses up the free minutes ten times as fast.
+# While the repo is private, the jobs only run if somebody starts them by hand (Actions > CI > Run
+# workflow), because the free minutes run out quickly. In a public repo they are free, and run always.
 on:
   push:
     branches: [main]
@@ -22,6 +24,7 @@ defaults:
 jobs:
   test:
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
@@ -89,6 +92,7 @@ jobs:
 
   demo:
     name: Demo app, before and after the fixes
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -120,6 +124,7 @@ jobs:
 
   action:
     name: The GitHub Action, on ${{ matrix.os }}
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     permissions:

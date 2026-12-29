@@ -98,12 +98,12 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/rudra-t22/break"
-Documentation = "https://github.com/rudra-t22/break/blob/main/docs/HOW-IT-WORKS.md"
-Issues = "https://github.com/rudra-t22/break/issues"
+Homepage = "https://github.com/rudra-t22/BREAK"
+Documentation = "https://github.com/rudra-t22/BREAK/blob/main/docs/HOW-IT-WORKS.md"
+Issues = "https://github.com/rudra-t22/BREAK/issues"
 
 [project.scripts]
-breaksec = "breaksec.cli:main"
+breaksec = "breaksec.start:main"
 
 [tool.hatch.version]
 path = "src/breaksec/__init__.py"

@@ -358,7 +358,7 @@ def test_readme_links_also_work_on_pypi():
     """PyPI shows the README without the rest of the repo, so a link needs the full address."""
     links = re.findall(r"\]\(([^)#][^)]*)\)", _read("README.md"))
     assert links and [link for link in links if not link.startswith("https://")] == []
-    ours = "https://github.com/rudra-t22/break/blob/main/"
+    ours = "https://github.com/rudra-t22/BREAK/blob/main/"
     for link in links:
         if link.startswith(ours):
             assert (ROOT / link.removeprefix(ours).split("#")[0]).exists(), link
@@ -370,3 +370,23 @@ def test_version(capsys):
     with pytest.raises(SystemExit) as stopped:
         cli.main(["--version"])
     assert stopped.value.code == 0 and __version__ in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("path", [".", "{x};", ";{x}", "{x};{here}"])
+def test_the_command_of_pip_ignores_the_current_folder(tmp_path, path):
+    """Finding 6-M1: pip and uvx start us without -I, and PYTHONPATH may name this folder."""
+    marker = tmp_path / "ran"
+    for name in ("argparse.py", "json.py", "rich.py"):
+        (tmp_path / name).write_text(f"open({str(marker)!r}, 'w').close()")
+    source = ROOT / "src"
+    given = path.format(x=tmp_path / "x", here=tmp_path).replace(";", os.pathsep)
+    # As in the script that pip makes: first the package, then its start function.
+    code = f"import sys; sys.path.append({str(source)!r}); from breaksec.start import main; main()"
+    result = subprocess.run(
+        [sys.executable, "-P", "-c", code, "--version"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": given},
+        capture_output=True,
+        text=True,
+    )
+    assert "BREAK" in result.stdout and not marker.exists()

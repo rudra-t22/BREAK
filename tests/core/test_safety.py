@@ -322,6 +322,46 @@ def test_caches_are_skipped_but_never_code_that_git_tracks(repo_dir):
     assert "web/.vite/deps/react.js" in load_repo(repo_dir).files
 
 
+def test_two_spellings_of_one_folder_hide_nothing(repo_dir, monkeypatch):
+    """Finding 6-H2: Windows makes one folder of Git's SRC/ok.ts and src/build/admin.ts."""
+    _add(repo_dir, "SRC/ok.ts", "SRC/build/admin.ts", "SRC/.api/b.ts")
+    tracked = frozenset({"SRC/ok.ts", "src/build/admin.ts", "src/.api/b.ts"})
+    monkeypatch.setattr(safety, "git_tracked_files", lambda _: tracked)
+    assert {"SRC/build/admin.ts", "SRC/.api/b.ts"} <= set(load_repo(repo_dir).files)
+
+
+def test_skipped_folders_with_code_are_named(repo_dir):
+    """Finding 6-H3: a hostile project can call its own code a cache."""
+    _add(repo_dir, "a.ts", "server/deps/_metadata.json", "server/deps/admin.ts", ".cache/x.png")
+    assert load_repo(repo_dir).skipped == ("server/deps",)
+    git(repo_dir, "init")
+    git(repo_dir, "add", "a.ts")
+    _add(repo_dir, ".server/admin.ts", "node_modules/x/a.js", ".venv/lib/a.py")
+    assert set(load_repo(repo_dir).skipped) == {"server/deps", ".server"}
+
+
+def test_a_repo_inside_the_repo_is_named(repo_dir):
+    _add(repo_dir, "a.ts", "api/b.ts")
+    git(repo_dir / "api", "init")
+    assert any("api is a Git repo of its own" in w for w in load_repo(repo_dir).warnings)
+
+
+@pytest.mark.parametrize("name", ["app.py", "x.sql", "p.vue", ".env", "a.js"])
+def test_tracked_files_in_a_skipped_folder_give_a_warning(repo_dir, name):
+    """Finding 6-M5: only JavaScript and TypeScript counted."""
+    _add(repo_dir, f"node_modules/{name}")
+    git(repo_dir, "init")
+    git(repo_dir, "add", "-f", ".")
+    assert any("Git tracks code in a folder" in w for w in load_repo(repo_dir).warnings)
+
+
+def test_empty_folders_count_too(repo_dir, monkeypatch):
+    monkeypatch.setattr(safety, "MAX_ENTRIES", 5)
+    for number in range(9):
+        (repo_dir / f"d{number}").mkdir()
+    assert any("too many files" in w for w in load_repo(repo_dir).warnings)
+
+
 def test_without_git_only_known_caches_are_skipped(repo_dir):
     _add(
         repo_dir, ".hidden/a.ts", "deps/b.ts", ".vite/c.js", "x/deps/d.js", "x/deps/_metadata.json"

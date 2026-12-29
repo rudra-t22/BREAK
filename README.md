@@ -32,8 +32,8 @@ And 14 more after these.
 This is real output from one computer, shortened: the logo, the line about the scan and everything below the
 list are left out. The IDs are different on every computer.
 
-- [How it works](https://github.com/rudra-t22/break/blob/main/docs/HOW-IT-WORKS.md): what each problem means, and what BREAK does and can't do
-- [Results](https://github.com/rudra-t22/break/blob/main/docs/RESULTS.md): in 33 test apps that it had never seen, it found 70% of 158 mistakes
+- [How it works](https://github.com/rudra-t22/BREAK/blob/main/docs/HOW-IT-WORKS.md): what each problem means, and what BREAK does and can't do
+- [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md): in 33 test apps that it had never seen, it found 70% of 158 mistakes
 
 > **Status: early.** BREAK knows 14 kinds of mistakes and misses some of those too. A clean result does not
 > mean that your app is secure.
@@ -79,8 +79,8 @@ If BREAK is less sure than usual, it asks you to check instead.
 You need [Git](https://git-scm.com), [Python](https://www.python.org/downloads/) 3.12, 3.13 or 3.14, and an
 internet connection for the installation.
 
-1. Get BREAK: `git clone https://github.com/rudra-t22/break.git`
-2. **Windows:** open the `break` folder and double-click `install.cmd`.
+1. Get BREAK: `git clone https://github.com/rudra-t22/BREAK.git`
+2. **Windows:** open the `BREAK` folder and double-click `install.cmd`.
    **macOS and Linux:** run `./install.sh` in that folder.
 3. Answer `y` when it asks to add the `breaksec` command, and open a new terminal window.
 
@@ -91,9 +91,9 @@ differs from the one BREAK was tested with.
 as Ubuntu 22.04 or Debian 12). It can't run on Intel Macs, because Semgrep, the scanner inside BREAK, has no
 version for them.
 
-**Update:** run `git pull` in the `break` folder, then the installer again.
+**Update:** run `git pull` in the `BREAK` folder, then the installer again.
 
-**Uninstall:** in the `break` folder, run `.\install.cmd --uninstall` (Windows PowerShell) or
+**Uninstall:** in the `BREAK` folder, run `.\install.cmd --uninstall` (Windows PowerShell) or
 `./install.sh --uninstall` (macOS and Linux). The problems you dismissed stay
 saved in `%LOCALAPPDATA%\breaksec-data` (Windows) or `~/.local/state/breaksec`. Delete that folder too if you
 don't need them.
@@ -113,6 +113,9 @@ breaksec fix       # the changes that BREAK can make itself; it asks before each
 ```
 
 After any fix, run your app's own tests. BREAK never runs them.
+
+**Checking somebody else's code on Windows?** Use PowerShell, not the old Command Prompt (cmd). In a folder with a
+fake `breaksec` program, the Command Prompt would start that one.
 
 | Also useful | What it does |
 |---|---|
@@ -157,7 +160,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: rudra-t22/break@COMMIT
+      - uses: rudra-t22/BREAK@COMMIT
         with:
           path: .             # the folder to scan
           fail-on: findings   # or "never", to only report
@@ -169,11 +172,11 @@ With `findings`, the job also fails if BREAK could not check everything.
 ### In your AI coding tool
 
 An agent skill tells your tool when to run BREAK and what to do with the results. See
-[integrations](https://github.com/rudra-t22/break/blob/main/integrations/README.md).
+[integrations](https://github.com/rudra-t22/BREAK/blob/main/integrations/README.md).
 
 ## Try it on the demo app
 
-`demo/` is a small app with all 14 mistakes. Never put it online. In the `break` folder:
+`demo/` is a small app with all 14 mistakes. Never put it online. In the `BREAK` folder:
 
 ```
 breaksec scan demo
@@ -190,14 +193,14 @@ it offers:
 
 ## Limits
 
-- **It misses problems,** 3 in 10 in our last test. It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/break/blob/main/docs/RESULTS.md).
+- **It misses problems,** 3 in 10 in our last test. It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md).
 - **It raises false alarms.** Read the code before you act on a finding.
 - **A checked fix can still break something.** BREAK checks that the problem is gone, not that your app works.
 - **It doesn't read Git history.** Replace every key that was ever committed. A tool such as
   [gitleaks](https://github.com/gitleaks/gitleaks) can search the history.
 - **It only sees files,** not your live database or its settings.
 - **Two packages that Semgrep requires have known vulnerabilities:** `mcp` 1.29.0 and `wcmatch` 8.5.2. BREAK
-  doesn't use the affected parts. [More about this](https://github.com/rudra-t22/break/blob/main/docs/HOW-IT-WORKS.md#two-packages-with-known-vulnerabilities)
+  doesn't use the affected parts. [More about this](https://github.com/rudra-t22/BREAK/blob/main/docs/HOW-IT-WORKS.md#two-packages-with-known-vulnerabilities)
 
 ## Development
 
@@ -219,5 +222,5 @@ BREAK was built with AI coding agents under the owner's direction.
 
 ## License
 
-[MIT](https://github.com/rudra-t22/break/blob/main/LICENSE). BREAK runs Semgrep as a separate program with its own license (LGPL-2.1). All detection rules
+[MIT](https://github.com/rudra-t22/BREAK/blob/main/LICENSE). BREAK runs Semgrep as a separate program with its own license (LGPL-2.1). All detection rules
 here were written for this project.

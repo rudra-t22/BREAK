@@ -10,7 +10,7 @@ from rich.console import Console
 from breaksec.dismissals import View
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.priority import URGENCY
-from breaksec.report import TITLES
+from breaksec.report import TITLES, as_json, as_text
 from breaksec.ui import LOGO, Screen
 
 COLOUR = re.compile(r"\x1b\[[\d;]*m")
@@ -234,3 +234,12 @@ def test_no_new_problems_never_looks_like_no_problems():
     s.result(View([], ["b.js was not read"], changed=True, since=1, older=4), "app", 1, 0.1)
     text = COLOUR.sub("", shown(s))
     assert "BREAK can't tell" in text and "4 older" in text
+
+
+def test_skipped_folders_are_shown_in_every_output():
+    result = View([], skipped=("server/deps\x1b[2J", "b", "c", "d"))
+    s = screen()
+    s.result(result, "app", 1, 0.1)
+    text = COLOUR.sub("", shown(s))
+    assert "server/deps\\x1b[2J, b, c and 1 more" in " ".join(text.split())
+    assert "Not scanned" in as_text(result) and '"skipped"' in as_json(result)
