@@ -4,10 +4,12 @@ The code reads a code or a flag, sees that it is unused, and then writes. Two re
 same moment both pass the check. Only the database can stop that: a unique rule, a condition
 inside the update, or a lock. So each write is judged by what stops a second one.
 
-It is found in three forms:
+It is found in four forms:
   1. an update that marks something as used, without requiring that it was unused,
-  2. a new "redemption" row, in a table with no unique rule,
-  3. a reward for a code, with no record of the use at all.
+  2. a new "redemption" row, in a table with no unique rule (also a vote),
+  3. a reward for a code, with no record of the use at all,
+  4. `if (row.opened) return`, and later a write that sets the same column. Then the names matter
+     less: the code itself says that this may happen only once.
 
 This is a check in Python and not a Semgrep rule, because the unique rule is in the SQL,
 Prisma or Drizzle files. BREAK can't see the real database, so it only gives a hint.
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from functools import lru_cache
 from itertools import islice
 
 from breaksec.checks.auth._t01_code import parse
@@ -30,6 +33,7 @@ from breaksec.checks.commerce._code import (
     without_comments,
     writes,
 )
+from breaksec.checks.commerce._t04_t05_helpers import Helpers
 from breaksec.models import Finding, Label, Repo
 
 # Tables that hold the codes themselves.
@@ -46,8 +50,15 @@ _USES = re.compile(
 )
 # These too, if the code first looks in the same table: "have you claimed this perk already?"
 _CLAIMS = re.compile(r"(?<!insurance)(?<!warranty)(?<!expense)(?<!damage)claim$")
+# One row per person, but only if the code looks first, or if we see that the table has no rule.
+_ONE_EACH = re.compile(
+    r"(?:vote|ballot|reward|bonus|bonuse|raffleentry|giveawayentry|contestentry|spin)$"
+)
+# In a function that also gives something, a look first is enough for these too.
+_MAYBE_ONE_EACH = re.compile(r"(?:credit|grant|signup|unlock|completion|use|usage|code)$")
+_VOTES = re.compile(r"(?:up)?votes?(?:count)?|votes?total")
 _READ_TABLE = re.compile(
-    r"""(?:from\(\s{0,9}["'`]?|collection\(\s{0,9}["'`]|\bfrom\s{1,9}|\bprisma\.)(\w{1,80})
+    r"""(?:from\(\s{0,9}["'`]?|collection\(\s{0,9}["'`]|\b(?i:from)\s{1,9}|\bprisma\.)(\w{1,80})
       |\b([A-Z]\w{0,60})\.(?:find|exists|count)""",
     re.VERBOSE,
 )
@@ -65,6 +76,11 @@ _HAD_IT = re.compile(
 )
 # A filter on the shop's owner or on the expiry date: housekeeping, not a redemption.
 _NOT_A_REDEMPTION = re.compile(r"owner|created_?by|merchant|seller|shop_?id", re.IGNORECASE)
+# Names for "this happened". They only count if the code looks at the same column first.
+_HAPPENED = re.compile(
+    r"taken|claimed|redeemed|collected|voted|granted|rewarded|(?<!pa)(?<!un)(?<!foc)(?<!ca)used"
+    r"|^uses$|usecount|usagecount|^referredby|^(?:free)?trial(?:start|used|activ)"
+)
 _OFF = {"false", "null", "undefined", "0"}
 # What a reward adds, and functions that add it.
 _BALANCE = re.compile(
@@ -74,7 +90,8 @@ _REWARD_COLUMN = re.compile(
     r"trialend\w{0,10}|plan|tier|(?:is)?(?:pro|premium)(?:until)?|(?:pro|premium)(?:until|expiresat)"
 )
 _REWARD_RPC = re.compile(
-    r"(?:add|increment|grant|award|give|top_?up)\w{0,20}(?:credit|token|coin|point|balance|bonus|reward)"
+    r"(?:add|increment|grant|award|give|top_?up)\w{0,20}(?:credit|token|coin|point|balance|bonus|reward"
+    r"|gem|chip|xp|premium|month|free)"
 )
 _LEDGER = re.compile(
     r"(?:credit|point|coin|token|wallet)(?:transaction|ledger|grant|entry|history)"
@@ -86,8 +103,10 @@ _ABOUT = re.compile(
 )
 # The database can't be raced: a lock, the strictest transaction, or a "set if not there".
 _LOCKED = re.compile(
-    r"""(?i:for\s{1,9}update\b)|isolationLevel[^\n]{0,60}(?i:serializable)|pg_advisory
-      | \brunTransaction\(  # Firestore starts again if somebody else changed the document
+    r"""(?i:for\s{1,9}update\b)|\.for\(\s?["']update|isolationLevel[^\n]{0,60}(?i:serializable)|pg_advisory
+      # Firebase starts a transaction again if somebody else changed the data
+      | \brunTransaction\(
+      | (?:\.ref\([^()\n]{0,200}\)|\b\w{0,40}[rR]ef)\s{0,99}\.transaction\(
       | \bnx\s{0,9}:\s{0,9}true | ["']NX["'] | \.setnx\( | \bacquireLock\( | \bredlock\b""",
     re.VERBOSE,
 )
@@ -122,15 +141,17 @@ _DRIZZLE_UNIQUE = re.compile(r"\bunique(?:Index)?\s{0,9}\(|\bprimaryKey\(\s{0,99
 
 
 def check(repo: Repo) -> list[Finding]:
-    tables = _tables(repo)
-    findings: dict[tuple[str, int], Finding] = {}
+    tables, helpers = _tables(repo), Helpers(repo)
+    findings: dict[tuple[str, int, str], Finding] = {}
     for function in functions(repo):
+        for finding in helpers.look(function):  # threats 4 and 5
+            findings[finding.path, finding.line, finding.rule_id] = finding
         if re.search(r"(?:^|/)admin/", function.path) or _LOCKED.search(function.text):
             continue
         for write in _unguarded(repo, function, tables):
             line = function.source.line(write.start)
-            findings[function.path, line] = _finding(function.path, line)
-    findings |= {(f.path, f.line): f for f in _sql_functions(repo)}
+            findings[function.path, line, "t07"] = _finding(function.path, line)
+    findings |= {(f.path, f.line, "t07"): f for f in _sql_functions(repo, tables)}
     return list(findings.values())
 
 
@@ -148,7 +169,7 @@ def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[
             )
         elif write.op == "update" and _requires_old_value(write, columns):
             guarded = True  # .update({ used: true }).eq("used", false)
-        elif _marks_used(write, columns):
+        elif _marks_used(write, columns) or _checked_before(function, write, found):
             if (
                 not guarded
                 and not _in_blind_transaction(function, write)
@@ -164,10 +185,10 @@ def _unguarded(repo: Repo, function: Function, tables: dict[str, bool]) -> list[
             # that handles the database's refusal.
             unique = tables.get(write.table, bool(_EXPECTS_REFUSAL.search(text))) or write.once
             is_use = _USES.search(write.table) or (
-                _CLAIMS.search(write.table) and _looks_first(function, write)
+                not guarded and _is_one_each(function, write, found, tables)
             )
             # An order with a unique Stripe id says nothing about the coupon.
-            kinds = (_USES, _CLAIMS, _CODES, _LEDGER)
+            kinds = (_USES, _CLAIMS, _CODES, _LEDGER, _ONE_EACH)
             about_codes = any(kind.search(write.table) for kind in kinds)
             if unique and about_codes:
                 guarded = True
@@ -185,6 +206,56 @@ def _looks_first(function: Function, write: Write) -> bool:
     """Does the function read this table before it adds a row?"""
     before = _READ_TABLE.finditer(function.source.code, function.piece.start, write.start)
     return any(plain(read[1] or read[2]) == write.table for read in before)
+
+
+def _is_one_each(function: Function, write: Write, found: list[Write], tables) -> bool:
+    if write.table.endswith(("vote", "ballot")) and write.table in tables:
+        return True
+    names = [_CLAIMS, _ONE_EACH] + ([_MAYBE_ONE_EACH] if _gives(found) else [])
+    return any(n.search(write.table) for n in names) and _looks_first(function, write)
+
+
+def _gives(found: list[Write], but: Write | None = None) -> bool:
+    """Does one of these writes add something to somebody's credits, points or gems?"""
+    return any(
+        _REWARD_RPC.search(write.table)
+        if write.op == "rpc"
+        else write.op in ("update", "upsert")
+        and any(
+            re.search(r"\+|\bincrement\b", value) and not re.search(r"(?i)use|count", column)
+            for column, value in write.fields
+        )
+        for write in found
+        if write is not but
+    )
+
+
+@lru_cache(maxsize=100)
+def _asked(function: Function) -> dict[str, int]:
+    """Each word in the condition of an `if` -> where it stands for the first time."""
+    words: dict[str, int] = {}
+    code, piece = function.source.code, function.piece
+    for condition in re.finditer(r"\bif\s?\(([^;{}]{1,300})", code[piece.start : piece.end]):
+        for word in re.findall(r"\w{1,80}", condition[1]):
+            words.setdefault(word, piece.start + condition.start())
+    return words
+
+
+def _checked_before(function: Function, write: Write, found: list[Write]) -> bool:
+    """`if (crate.openedAt) return`, and then an update of openedAt for that one row."""
+    if write.op not in ("update", "upsert") or _NOT_A_REDEMPTION.search(write.condition):
+        return False
+    for column, value in write.fields:
+        name = column.lower().replace("_", "")
+        if value in _OFF or value.startswith(("!", '"', "'")) or "-" in value.split("+")[0]:
+            continue
+        # Any column will do if the function gives something, but not the points themselves.
+        flag = re.search(r"(?i)^true$|\bDate\b|\bnow\b|TIMESTAMP", value) and _gives(found)
+        if not (flag or _HAPPENED.search(name)):
+            continue
+        if _asked(function).get(column, write.start) < write.start:
+            return True
+    return False
 
 
 def _requires_old_value(write: Write, columns: dict[str, str]) -> bool:
@@ -236,6 +307,12 @@ def _in_blind_transaction(function: Function, write: Write) -> bool:
 def _rewards_without_record(repo: Repo, function: Function, found: list[Write]) -> list[Write]:
     """A reward for a code, when nothing writes down that it was used."""
     text = function.text
+    for write in found:  # votes: song.votes + 1, and nobody writes down who voted
+        for column, value in write.fields if write.op == "update" else ():
+            if _VOTES.fullmatch(column.lower().replace("_", "")) and re.search(
+                r"\+\s{0,9}1\b|\bincrement\b\D{0,9}1\b", value
+            ):
+                return [write]
     if not found or not (
         _ABOUT.search(function.piece.name)
         or _ABOUT.search(function.path)
@@ -352,9 +429,12 @@ _SQL_BODY = re.compile(r"(\$\w{0,30}\$)((?:(?!\1).){0,5000})\1", re.DOTALL)
 _SQL_UPDATE = re.compile(
     r"\bupdate\s{1,9}(?:public\.)?(\w{1,80})\s{1,9}set\s([^;]{1,400});", re.IGNORECASE
 )
+_SQL_INSERT = re.compile(
+    r"\binsert\s{1,9}into\s{1,9}(?:public\.)?(\w{1,80})\b([^;]{1,600});", re.IGNORECASE
+)
 
 
-def _sql_functions(repo: Repo) -> list[Finding]:
+def _sql_functions(repo: Repo, tables: dict[str, bool]) -> list[Finding]:
     """A function that reads "unused", then marks it used, with no lock and no condition."""
     found = []
     for path, text in repo.files.items():
@@ -364,6 +444,13 @@ def _sql_functions(repo: Repo) -> list[Finding]:
         for body in _SQL_BODY.finditer(code):
             if _LOCKED.search(body[2]) or not re.search(r"\bselect\b", body[2], re.I):
                 continue
+            for insert in _SQL_INSERT.finditer(body[2]):
+                table = plain(insert[1])
+                looks = re.search(rf"(?i)\bfrom\s{{1,9}}(?:public\.)?{insert[1]}\b", body[2])
+                once = tables.get(table) or re.search(r"(?i)on\s{1,9}conflict", insert[2])
+                used = _USES.search(table) and "claim" not in table
+                if not once and (used or (looks and re.search(r"claim|vote|reward|bonus", table))):
+                    found.append(_finding(path, line_of(code, body.start(2) + insert.start())))
             for update in _SQL_UPDATE.finditer(body[2]):
                 table = plain(update[1])
                 sets, _, where = re.sub(r"(?i)\bwhere\b", "where", update[2]).partition("where")

@@ -50,6 +50,17 @@ rules:
               - pattern: data
               - pattern-inside: "$SERVER_FN.handler(async ({..., data, ...}) => { ... })"
               - metavariable-regex: { metavariable: $SERVER_FN, regex: ^createServerFn }
+          # Firebase: anyone can call an onCall() function, with any data.
+          - patterns:
+              - pattern: $REQUEST.data
+              - pattern-either:
+                  - pattern-inside: "onCall(..., async ($REQUEST) => { ... })"
+                  - pattern-inside: "$FUNCTIONS.onCall(..., async ($REQUEST) => { ... })"
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: "onCall(..., async ($DATA, $CONTEXT) => { ... })"
+                  - pattern-inside: "$FUNCTIONS.onCall(..., async ($DATA, $CONTEXT) => { ... })"
+              - focus-metavariable: $DATA
           # The arguments of a server action come from the browser.
           - patterns:
               - pattern-inside: |
@@ -84,7 +95,13 @@ rules:
               - pattern: $RECORD.$FIELD
               - metavariable-regex:
                   metavariable: $FIELD
-                  regex: (?i)^(bio|about|notes?|comments?|reviews?|feedback|(custom_?)?instructions|preferences)$
+                  regex: (?i)^(\w*(bio|notes?|comments?|reviews?|feedback|instructions|preferences|allergies|transcript)|about|\w*(customer|user|guest|client)_?(name|message|question))$
+          # A message in the database. But error.message and choices[0].message are not from a user.
+          - patterns:
+              - pattern: $RECORD.message
+              - metavariable-regex:
+                  metavariable: $RECORD
+                  regex: (?i)^\w*(ticket|request|enquiry|inquiry|lead|contact|review|feedback|submission|conversation|email|complaint|order|booking)$
       # Checked against a fixed list: if (!TONES.includes(tone)) return ...
       - label: CHECKED
         requires: USER or MAYBE
@@ -159,6 +176,12 @@ rules:
                       - pattern: new SystemMessage($PROMPT)
                       # LangChain also takes a pair: ["system", `...`].
                       - pattern: '["system", $PROMPT]'
+                      # A list of lines: ["You are...", `The user is ${name}`].join("\n")
+                      - pattern: "({..., role: 'system', content: [..., $PROMPT, ...].join(...), ...})"
+                      - pattern: "({..., model: $MODEL, system: [..., $PROMPT, ...].join(...), ...})"
+                      - patterns:
+                          - pattern: $NAME = [..., $PROMPT, ...].join(...)
+                          - metavariable-regex: *prompt-name
                       # The prompt gets a name first: const systemPrompt = `...`.
                       - patterns:
                           - pattern-either:
@@ -170,7 +193,10 @@ rules:
                   - metavariable-pattern:
                       metavariable: $PROMPT
                       patterns:
-                        - pattern: "`...${$TEXT}...`"
+                        - pattern-either:
+                            - pattern: "`...${$TEXT}...`"
+                            - pattern: "$START + `...${$TEXT}...`"
+                            - pattern: "`...${$TEXT}...` + $END"
                         # In ${tone ? `Tone: ${tone}` : ""}, the inner template is a piece of its own.
                         - metavariable-regex: { metavariable: $TEXT, regex: "^[^`]" }
                   - focus-metavariable: $TEXT
@@ -337,6 +363,13 @@ rules:
               - patterns:
                   - pattern: $DB.rpc($NAME, $SQL)
                   - metavariable-regex: { metavariable: $NAME, regex: "(?i).{0,40}(sql|query)" }
+              # ... also if only the names around the answer say that it is SQL.
+              - patterns:
+                  - pattern: "$DB.rpc($NAME, {..., $KEY: $SQL, ...})"
+                  - metavariable-regex: { metavariable: $KEY, regex: "(?i).{0,40}sql" }
+              - patterns:
+                  - pattern: "$DB.rpc($NAME, {..., $KEY: $SQL, ...})"
+                  - metavariable-regex: { metavariable: $SQL, regex: '(?i)^\w{0,40}sql(_?query)?$' }
           - focus-metavariable: $SQL
 
   - id: breaksec.t10.model-output-as-html

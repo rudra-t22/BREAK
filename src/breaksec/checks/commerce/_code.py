@@ -98,6 +98,17 @@ _DOCUMENT = re.compile(
 _SAVE = re.compile(r"(?<![\w$.])(\w{1,60})\.save(\()")  # order.status = "paid"; order.save()
 _MONGO_OPERATOR = re.compile(r"[\"']?\$(\w{1,20})[\"']?\s?:\s?(?=\{)")
 _INCREMENT = re.compile(r"(?:\w{1,40}\.){0,3}increment\((.{0,200})\)", re.DOTALL)
+# Realtime Database: db.ref("vouchers/x").update({...}), or update(ref(db, "vouchers/x"), {...})
+_TREE = (
+    r"""ref\((?:\s{0,9}\w{1,40}(?:\(\))?,)?\s{0,9}["'`]/?(\w{1,60})([^"'`\n]{0,200})["'`]\s?\)"""
+)
+_TREE_SAVED = re.compile(
+    rf"\b(?:const|let)\s{{1,9}}(\w{{1,60}})\s?=\s?[\w.()]{{0,60}}?\b{_TREE}\s?[;\n]"
+)
+_TREE_WRITE = re.compile(
+    rf"\b(?:[\w.()]{{1,60}}\.{_TREE}|(\w{{1,60}}))\s{{0,99}}\.\s?(update|set|push|remove)(\()"
+    rf"|(?<![\w.$])(update|set|push|remove)(\()\s{{0,99}}(?:{_TREE}|(\w{{1,60}}))(?=\s?[,)])"
+)
 _RPC = re.compile(r"""\.rpc\(\s{0,99}["'`](\w{1,80})["'`]""")
 _CHAINED = re.compile(r"\s{0,99}\.\s{0,99}(\w{1,40})\s{0,9}\(")
 _RECEIVER = re.compile(r"[A-Za-z_$][\w$]{0,60}(?:\(\s{0,9}\))?\s{0,99}$")
@@ -176,7 +187,8 @@ def writes(source: Source, start: int, end: int) -> list[Write]:
         fields = re.findall(r"(\w{1,60})\s{0,9}=\s{0,9}([^,\n]{1,120})", sets) if match[1] else []
         op = "update" if match[1] else "insert"
         table = plain(match[2] or match[4])
-        found.append(Write(table, op, match.start(), match.end(), fields, condition))
+        once = op == "insert" and bool(re.search(r"(?i)\bon\s{1,9}conflict\b", text))
+        found.append(Write(table, op, match.start(), match.end(), fields, condition, once))
     for match in _RPC.finditer(code, start, end):
         if len(found) >= MAX_WRITES:
             break
@@ -187,6 +199,7 @@ def writes(source: Source, start: int, end: int) -> list[Write]:
         write.fields = _object_at(source, comma.end(), start) if comma else []
         found.append(write)
     found += [*_document_writes(source, start, end), *_saves(source, start, end)]
+    found += _tree_writes(source, start, end)
     for call in _firestore.calls(source, start, end):
         if call.command != "select":
             write = Write(plain(call.table), call.command, call.start, call.end, call=call)
@@ -195,6 +208,29 @@ def writes(source: Source, start: int, end: int) -> list[Write]:
             write.once = call.name == "create"
             found.append(write)
     return sorted(found, key=lambda w: w.start)[:MAX_WRITES]
+
+
+def _tree_writes(source: Source, start: int, end: int) -> Iterator[Write]:
+    """Firebase Realtime Database: one big tree, so a place is a path and not a table."""
+    code = source.code
+    if "ref(" not in code[start:end]:
+        return
+    saved = {m[1]: (m[2], m[3]) for m in islice(_TREE_SAVED.finditer(code, start, end), 100)}
+    for match in islice(_TREE_WRITE.finditer(code, start, end), MAX_WRITES):
+        chained = bool(match[4])
+        table, rest, name = match.group(1, 2, 3) if chained else match.group(8, 9, 10)
+        table, rest = (table, rest) if table else saved.get(name, ("", ""))
+        parts = split(source, match.start(5 if chained else 7))[0 if chained else 1 :]
+        if not table:
+            continue
+        op = match[4 if chained else 6].replace("push", "insert").replace("remove", "delete")
+        write = Write(plain(table), op.replace("set", "upsert"), match.start(), match.end())
+        if parts:
+            write.fields = _object_at(source, parts[0][0], start)
+            steps = re.sub(r"\$\{[^{}]{0,200}\}", "*", rest).strip("/").split("/")
+            if not write.fields and re.fullmatch(r"\w{1,60}", steps[-1]):  # guests/ann/drinks
+                write.fields = [(steps[-1], code[slice(*parts[0])])]
+        yield write
 
 
 def _document_writes(source: Source, start: int, end: int) -> Iterator[Write]:

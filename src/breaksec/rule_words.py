@@ -17,14 +17,17 @@ from collections.abc import Callable
 # Prices and quantities: a request (or a browser that saves data), and also some amount.
 _REQUEST = re.compile(
     r"(?i)\bjson\s*\(|formData|\bbody\b|\bquery\b|searchParams|use server|\bpayload\b"
-    r"|createServerFn"
+    r"|createServerFn|onCall"
 )
-_SAVES = re.compile(r"\.\s*(?:insert|update|upsert|create|createMany|set|values)\s*\(")
+_SAVES = re.compile(
+    r"\.\s*(?:insert|update|upsert|create|createMany|set|values|add|insertOne)\s*\(|\baddDoc\s*\("
+)
 _AMOUNT = re.compile(
     r"(?i)price|cost|amount|cents|fee|total|discount|currency|(?:hour|dai|night|week|month)ly_?rate"
     r"|rate_?per|per_?(?:night|day|hour|seat|ticket|unit|item|person)|stock|inventory|balance"
     r"|credits|points|seats|spots|available|remaining|quantity|qty|tickets|guests|nights|units"
-    r"|attendees|count|days|people"
+    r"|attendees|count|days|people|fare|surcharge|percent_?off|increment|\$inc\b"
+    r"|\bupdate\s+\S{1,60}\s+set\b"
 )
 
 
@@ -61,7 +64,12 @@ def may_have_quantity_schema(text: str) -> bool:
     # z.number(), Type.Integer() or { "type": "number" }
     number = """number( int( int32( integer "number" 'number'"""
     names = "quantity qty seats tickets guests nights attendees count days hours weeks units"
-    return _any(text, number) and _any(text, f"{names} people persons adults children copies")
+    names += " people persons adults children copies pieces boxes bottles cups jars packs bags"
+    names += " portions servings slices spots places slots rooms many"
+    shop = (
+        "cart basket checkout purchase booking reservation quote orders order_ orderitem orderline"
+    )
+    return _any(text, number) and _any(text, f"{names} {shop}")
 
 
 _HTML = (

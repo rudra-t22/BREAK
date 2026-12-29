@@ -239,7 +239,7 @@ rules:
       JSON.stringify does not escape "<", so a value containing "</script>" ends the
       script tag early and can add its own HTML to the page.
     metadata:
-      label: detect-only
+      label: manual-check # often it is the owner's own data, such as products
       cwe: *cwe
       owasp: *owasp
       guidance: >-
@@ -561,6 +561,12 @@ rules:
           - pattern: $REST
           - focus-metavariable: $REST
       - pattern: encodeURIComponent(...)
+      # createUrl(pathname, params): the first value decides how the address starts.
+      - patterns:
+          - pattern-either:
+              - pattern: $CREATE($START, ..., $REST, ...)
+              - pattern: new URL($START, $REST)
+          - focus-metavariable: $REST
       - pattern: $URL.pathname
       - pattern: "$LINK?.startsWith(...) ? $LINK : $OTHER" # Semgrep loses the label at "?."
       - patterns:

@@ -83,7 +83,7 @@ _GIVES_FORM = re.compile(r"\bFormData\b")
 _GIVES_FILE = re.compile(r"\binstanceof\s(?:File|Blob)\b|\bas\s(?:File|Blob)\b|z\.file\(")
 # Where a file comes from, or the name of a variable that may hold one.
 _ATOM = re.compile(
-    r"(?P<form>[\w$.]{1,60}\.formData\(\))"
+    r"(?P<form>[\w$.]{1,60}\.(?:formData\(\)|parseBody\([^()]{0,60}\)))"  # parseBody: Hono
     r"|(?P<library>\b(?:req|request)\.(?:files?|parts|saveRequestFiles)\b|\bparse\(\s{0,9}(?:req|request)\b(?!\.))"
     r"|(?P<list>\b(?:target|currentTarget|dataTransfer|current)[?!]?\.files\b)"
     r"|(?P<file>\b(?:req|request)\.(?:(?:arrayBuffer|blob)\(\)|body\b(?!\??\.))"
@@ -143,7 +143,7 @@ def _checked(source: Source, part: str, start: int, end: int) -> str:
     before, after = _CHECKED[part]
     if part == TYPE and _OTHER_TYPE.match(source.code, end):
         return ""
-    if not part and not re.search(r"data:|image/|0x|[\"']hex[\"']", source.code):
+    if not part and not re.search(r"data:|image/|0x|[\"']hex[\"']|\.equals\(", source.code):
         return ""
     if re.compile(after).match(source.bare, end) or re.search(
         rf"(?:{before})\s{{0,9}}\Z", source.bare[max(0, start - 80) : start]
@@ -304,6 +304,8 @@ class Flow:
                 if atom["library"] and source.bare.startswith("(", atom.end()):  # Fastify
                     options = limits.written_limits("library", source.code[atom.end() :])
                     known = self.scan.multipart | options
+                if atom["form"] and "bodyLimit(" in self.source.code:  # Hono's limit for a request
+                    known = {SIZE}
                 self.sources[atom[0]] = Value(atom.lastgroup, known=frozenset(known))
             value = self.names.get(atom[0]) if atom["name"] else self.sources[atom[0]]
             if not value:
