@@ -4,6 +4,11 @@
 # trusts the model's answer.
 #
 # User text in an ordinary user message is normal, so the rules stay quiet about it.
+#
+# Speed: the sinks start with a list of words (*prompt-words or *answer-words). It matches the
+# whole file, so it changes no finding, but Semgrep skips a file at once if it has none of the
+# words. *prompt-words must cover every sink of the first two rules, and *answer-words every
+# ANSWER source. Why each list is searched twice: see commerce/t04-t05-request-values.yaml.
 rules:
   - id: breaksec.t10.user-text-in-system-prompt
     languages: [javascript, typescript]
@@ -136,42 +141,47 @@ rules:
           - metavariable-regex: { metavariable: $LIST, regex: "^[A-Z][A-Z0-9_]*$" }
     pattern-sinks:
       - requires: USER and not CHECKED and not REPORTED
-        pattern-either: &system-prompt
-          # Each piece of a template: `You are ${persona}`.
-          - patterns:
-              - &prompt-place
-                pattern-either:
-                  - pattern: "({..., role: 'system', content: $PROMPT, ...})"
-                  - pattern: "({..., role: 'developer', content: $PROMPT, ...})"
-                  - pattern: "({..., model: $MODEL, system: $PROMPT, ...})"
-                  - pattern: "({..., model: $MODEL, instructions: $PROMPT, ...})"
-                  - pattern: "({..., systemInstruction: $PROMPT, ...})"
-                  - pattern: new SystemMessage($PROMPT)
-                  # LangChain also takes a pair: ["system", `...`].
-                  - pattern: '["system", $PROMPT]'
-                  # The prompt gets a name first: const systemPrompt = `...`.
-                  - patterns:
-                      - pattern-either:
-                          - pattern: $NAME = $PROMPT
-                          - pattern: $NAME += $PROMPT
-                          - pattern: "function $NAME(...) { ... return $PROMPT; }"
-                          - pattern: $NAME = (...) => $PROMPT
-                      - metavariable-regex: *prompt-name
-              - metavariable-pattern:
-                  metavariable: $PROMPT
-                  patterns:
-                    - pattern: "`...${$TEXT}...`"
-                    # In ${tone ? `Tone: ${tone}` : ""}, the inner template is a piece of its own.
-                    - metavariable-regex: { metavariable: $TEXT, regex: "^[^`]" }
-              - focus-metavariable: $TEXT
-          # A prompt without a template, as a whole. (A prompt from a function such as
-          # buildSystemPrompt() is reported inside that function.)
-          - patterns:
-              - *prompt-place
-              - metavariable-regex:
-                  metavariable: $PROMPT
-                  regex: (?i)^(?!\w*(system_?prompt|instructions)\()[^`]*+$
-              - focus-metavariable: $PROMPT
+        patterns:
+          - &prompt-words
+            pattern-either:
+              - pattern-regex: '(?is)\A.*?(system|developer|instructions).*\z'
+              - pattern-regex: '(?is)\A.*(system|developer|instructions).*\z'
+          - pattern-either: &system-prompt
+              # Each piece of a template: `You are ${persona}`.
+              - patterns:
+                  - &prompt-place
+                    pattern-either:
+                      - pattern: "({..., role: 'system', content: $PROMPT, ...})"
+                      - pattern: "({..., role: 'developer', content: $PROMPT, ...})"
+                      - pattern: "({..., model: $MODEL, system: $PROMPT, ...})"
+                      - pattern: "({..., model: $MODEL, instructions: $PROMPT, ...})"
+                      - pattern: "({..., systemInstruction: $PROMPT, ...})"
+                      - pattern: new SystemMessage($PROMPT)
+                      # LangChain also takes a pair: ["system", `...`].
+                      - pattern: '["system", $PROMPT]'
+                      # The prompt gets a name first: const systemPrompt = `...`.
+                      - patterns:
+                          - pattern-either:
+                              - pattern: $NAME = $PROMPT
+                              - pattern: $NAME += $PROMPT
+                              - pattern: "function $NAME(...) { ... return $PROMPT; }"
+                              - pattern: $NAME = (...) => $PROMPT
+                          - metavariable-regex: *prompt-name
+                  - metavariable-pattern:
+                      metavariable: $PROMPT
+                      patterns:
+                        - pattern: "`...${$TEXT}...`"
+                        # In ${tone ? `Tone: ${tone}` : ""}, the inner template is a piece of its own.
+                        - metavariable-regex: { metavariable: $TEXT, regex: "^[^`]" }
+                  - focus-metavariable: $TEXT
+              # A prompt without a template, as a whole. (A prompt from a function such as
+              # buildSystemPrompt() is reported inside that function.)
+              - patterns:
+                  - *prompt-place
+                  - metavariable-regex:
+                      metavariable: $PROMPT
+                      regex: (?i)^(?!\w*(system_?prompt|instructions)\()[^`]*+$
+                  - focus-metavariable: $PROMPT
 
   - id: breaksec.t10.unknown-text-in-system-prompt
     languages: [javascript, typescript]
@@ -185,7 +195,9 @@ rules:
     pattern-sanitizers: *prompt-sanitizers
     pattern-sinks:
       - requires: MAYBE and not USER and not CHECKED and not REPORTED
-        pattern-either: *system-prompt
+        patterns:
+          - *prompt-words
+          - pattern-either: *system-prompt
 
   # The next three rules follow the model's answer to code that acts on it.
   - id: breaksec.t10.model-output-run-as-code
@@ -251,21 +263,26 @@ rules:
           - metavariable-regex: { metavariable: $LIST, regex: "^[A-Z][A-Z0-9_]*$" }
     pattern-sinks:
       - requires: ANSWER and not CHECKED
-        pattern-either:
-          - pattern: eval(...)
-          - pattern: new Function(...)
-          - pattern: Function(...)
-          - patterns:
-              - pattern: $VM.$RUN(...)
-              - metavariable-regex: { metavariable: $RUN, regex: ^(runInNewContext|runInThisContext|runInContext)$ }
-          - pattern: new vm.Script(...)
-          - patterns:
-              - pattern: $RUN(...)
-              - metavariable-regex: { metavariable: $RUN, regex: ^(exec|execSync|execAsync|execPromise|spawn|spawnSync)$ }
-          # Not every exec: /[0-9]+/.exec(answer) only searches the text.
-          - patterns:
-              - pattern: $PROCESS.$RUN(...)
-              - metavariable-regex: { metavariable: $PROCESS, regex: ^(cp|child_process|childProcess)$ }
+        patterns:
+          - &answer-words
+            pattern-either:
+              - pattern-regex: '(?s)\A.*?((?i:choices|output_text|(generate|stream)(Text|Object)|use(Chat|Completion|Object)|\bmodel\b|generateContent|openai|anthropic|openrouter|groq|googleapis|mistral)|AI|Ai|LLM|Llm|GPT|Gpt|Claude|Gemini|Anthropic|Model).*\z'
+              - pattern-regex: '(?s)\A.*((?i:choices|output_text|(generate|stream)(Text|Object)|use(Chat|Completion|Object)|\bmodel\b|generateContent|openai|anthropic|openrouter|groq|googleapis|mistral)|AI|Ai|LLM|Llm|GPT|Gpt|Claude|Gemini|Anthropic|Model).*\z'
+          - pattern-either:
+              - pattern: eval(...)
+              - pattern: new Function(...)
+              - pattern: Function(...)
+              - patterns:
+                  - pattern: $VM.$RUN(...)
+                  - metavariable-regex: { metavariable: $RUN, regex: ^(runInNewContext|runInThisContext|runInContext)$ }
+              - pattern: new vm.Script(...)
+              - patterns:
+                  - pattern: $RUN(...)
+                  - metavariable-regex: { metavariable: $RUN, regex: ^(exec|execSync|execAsync|execPromise|spawn|spawnSync)$ }
+              # Not every exec: /[0-9]+/.exec(answer) only searches the text.
+              - patterns:
+                  - pattern: $PROCESS.$RUN(...)
+                  - metavariable-regex: { metavariable: $PROCESS, regex: ^(cp|child_process|childProcess)$ }
 
   - id: breaksec.t10.model-output-as-sql
     languages: [javascript, typescript]
@@ -298,11 +315,13 @@ rules:
       # sql.raw puts text into the SQL as it is, also inside sql`...`.
       - requires: ANSWER and not CHECKED
         patterns:
+          - *answer-words
           - pattern: sql.raw($SQL)
           - focus-metavariable: $SQL
       # Only the SQL text itself. Values passed next to it are safe.
       - requires: ANSWER and not CHECKED
         patterns:
+          - *answer-words
           - pattern-either:
               - pattern: $DB.query($SQL, ...)
               - pattern: $DB.execute($SQL, ...)
@@ -349,18 +368,20 @@ rules:
         to: $ITEM
     pattern-sinks:
       - requires: ANSWER
-        pattern-either:
-          - pattern: "({..., __html: $HTML, ...})"
-          - patterns:
-              - pattern-either:
-                  - pattern: $ELEMENT.innerHTML = $HTML
-                  - pattern: $ELEMENT.outerHTML = $HTML
-              - focus-metavariable: $HTML
-          - pattern: $ELEMENT.insertAdjacentHTML(...)
-          - pattern: document.write(...)
-          - patterns:
-              - pattern: "new $RESPONSE($HTML, {..., headers: $HEADERS, ...})"
-              - metavariable-regex: { metavariable: $HEADERS, regex: "(?is).*text/html" }
+        patterns:
+          - *answer-words
+          - pattern-either:
+              - pattern: "({..., __html: $HTML, ...})"
+              - patterns:
+                  - pattern-either:
+                      - pattern: $ELEMENT.innerHTML = $HTML
+                      - pattern: $ELEMENT.outerHTML = $HTML
+                  - focus-metavariable: $HTML
+              - pattern: $ELEMENT.insertAdjacentHTML(...)
+              - pattern: document.write(...)
+              - patterns:
+                  - pattern: "new $RESPONSE($HTML, {..., headers: $HEADERS, ...})"
+                  - metavariable-regex: { metavariable: $HEADERS, regex: "(?is).*text/html" }
 
   - id: breaksec.t10.tool-acts-without-asking
     languages: [javascript, typescript]
