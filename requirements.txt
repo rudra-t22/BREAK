@@ -835,7 +835,9 @@ rpds-py==2026.12.2 \
     #   referencing
 ruamel-yaml==0.19.1 \
     --hash=sha256:27592957fedf6e0b62f281e96effd28043345e0e66001f97683aa9a40c667c93
-    # via semgrep
+    # via
+    #   -r requirements.in
+    #   semgrep
 semantic-version==2.10.0 \
     --hash=sha256:de78a3b8e0feda74cabc54aab2da702113e33ac9d9eb9d2389bcf1f58b7d9177
     # via semgrep

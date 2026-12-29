@@ -6,5 +6,7 @@
 semgrep==1.189.0
 # The terminal look. Semgrep needs it too, so it adds nothing new.
 rich==15.0.0
+# Reads our own rule files. Semgrep needs it too, so it adds nothing new.
+ruamel-yaml==0.19.1
 # Semgrep needs this on Windows only. It is named here so that the lock file says so too.
 pywin32==312 ; sys_platform == "win32"
