@@ -122,11 +122,12 @@ def _walk(
                 # Below app/ or pages/, a folder called build is a page, even if untracked.
                 generated = generated and not {"app", "pages"} & set(rel.split("/"))
                 generated = generated or _is_cache(entry, bool(tracked))
-                if generated and rel.lower() not in parents:
-                    if _holds_code(Path(entry.path)):
-                        skipped.append(rel)
-                elif entry.name not in SKIP_DIRS:
+                if entry.name in SKIP_DIRS:
+                    continue  # everybody knows that these hold no code of the project
+                if not generated or rel.lower() in parents:
                     folders.append(Path(entry.path))
+                elif _holds_code(Path(entry.path)):
+                    skipped.append(rel)
             elif entry.is_file(follow_symlinks=False):
                 yield rel, entry
 

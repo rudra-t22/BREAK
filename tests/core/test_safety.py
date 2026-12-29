@@ -336,7 +336,7 @@ def test_skipped_folders_with_code_are_named(repo_dir):
     assert load_repo(repo_dir).skipped == ("server/deps",)
     git(repo_dir, "init")
     git(repo_dir, "add", "a.ts")
-    _add(repo_dir, ".server/admin.ts", "node_modules/x/a.js")
+    _add(repo_dir, ".server/admin.ts", "node_modules/x/a.js", ".venv/lib/a.py")
     assert set(load_repo(repo_dir).skipped) == {"server/deps", ".server"}
 
 
