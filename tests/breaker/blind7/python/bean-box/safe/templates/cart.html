@@ -1,0 +1,14 @@
+<!doctype html>
+<title>Your cart</title>
+{% for m in get_flashed_messages() %}<p>{{ m }}</p>{% endfor %}
+{% for line in lines %}
+<form method="post" action="{{ url_for('shop.change_bags', line_id=line.id) }}">
+  {{ line.coffee.name }}
+  <input type="number" name="bags" value="{{ line.bags }}" min="0" max="20">
+  <button>Update</button>
+</form>
+{% endfor %}
+<p>Total: ${{ "%.2f"|format(total / 100) }}</p>
+<p>Store credit for your next subscription: ${{ "%.2f"|format(current_user.store_credit / 100) }}</p>
+<form method="post" action="{{ url_for('account.redeem_gift_card') }}"><input name="code"><button>Redeem gift card</button></form>
+<form method="post" action="{{ url_for('checkout.start') }}"><button>Pay</button></form>

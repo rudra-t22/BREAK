@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Kiln &amp; Co</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<nav>
+  <a href="/classes">Classes</a>
+  <% if (user) { %><a href="/classes/mine">My bookings</a> Hi <%= user.name %><% } else { %><a href="/login">Log in</a><% } %>
+</nav>

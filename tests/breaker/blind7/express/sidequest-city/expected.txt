@@ -1,0 +1,5 @@
+.env:1 t13
+supabase/migrations/20241101_tables.sql:26 t14
+supabase/migrations/20241102_policies.sql:18 t14
+src/routes/hints.ts:22 t10
+src/routes/rewards.ts:21 t07

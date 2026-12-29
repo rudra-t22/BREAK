@@ -1,0 +1,8 @@
+<!doctype html>
+<title>Door list</title>
+<h1>{{ evening.title }}: door list</h1>
+<table>
+  {% for r in guests %}
+    <tr><td>{{ r.guest.get_full_name }}</td><td>{{ r.guest.email }}</td><td>{{ r.seats }}</td></tr>
+  {% endfor %}
+</table>

@@ -1,0 +1,14 @@
+<%- include('partials/head') %>
+<% if (error) { %><p class="error"><%= error %></p><% } %>
+<form method="post" action="/login">
+  <input name="email" type="email" required>
+  <input name="password" type="password" required>
+  <button>Log in</button>
+</form>
+<h2>New here?</h2>
+<form method="post" action="/register">
+  <input name="name" placeholder="Your name" required>
+  <input name="email" type="email" required>
+  <input name="password" type="password" minlength="10" required>
+  <button>Create account</button>
+</form>

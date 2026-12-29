@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<table>
+  {% for item in items %}
+    <tr><td>{{ item.title }}</td><td>{{ item.place }}</td><td>{{ item.status }}</td><td>{{ item.created_at }}</td></tr>
+  {% endfor %}
+</table>
+<form method="post" action="{{ url_for('clear_old') }}"><button>Remove items older than 60 days</button></form>
+{% endblock %}

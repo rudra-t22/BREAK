@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Fan {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  resetCode    String?
+  resetExpires DateTime?
+  orders       Order[]
+}
+
+model Show {
+  id         String  @id @default(cuid())
+  artist     String
+  venue      String
+  priceCents Int
+  orders     Order[]
+}
+
+model Order {
+  id       String   @id @default(cuid())
+  fanId    String
+  showId   String
+  quantity Int
+  status   String   @default("pending")
+  created  DateTime @default(now())
+  fan      Fan      @relation(fields: [fanId], references: [id])
+  show     Show     @relation(fields: [showId], references: [id])
+}
+
+model PromoCode {
+  code       String @id
+  percentOff Int
+  usesLeft   Int
+}

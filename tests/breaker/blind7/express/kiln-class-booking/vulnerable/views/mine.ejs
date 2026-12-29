@@ -1,0 +1,8 @@
+<%- include('partials/head') %>
+<h1>My bookings</h1>
+<% bookings.forEach((b) => { %>
+  <form method="post" action="/classes/bookings/<%= b.id %>/cancel">
+    <%= b.title %> (<%= b.starts_at %>), <%= b.seats %> seat(s), <%= b.status %>
+    <% if (b.status === 'booked') { %><button>Cancel</button><% } %>
+  </form>
+<% }) %>

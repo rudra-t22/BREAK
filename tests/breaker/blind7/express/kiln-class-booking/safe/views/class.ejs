@@ -1,0 +1,18 @@
+<%- include('partials/head') %>
+<h1><%= pottery.title %></h1>
+<p><%= pottery.starts_at %>, $<%= (pottery.price_cents / 100).toFixed(2) %> per seat</p>
+<form method="post" action="/classes/<%= pottery.id %>/book">
+  <input type="number" name="seats" value="1" min="1" max="6">
+  <button>Book with studio credit</button>
+</form>
+<h2>Reviews</h2>
+<% reviews.forEach((review) => { %>
+  <article>
+    <strong><%= review.name %></strong>
+    <div class="review" style="white-space: pre-line"><%= review.body %></div>
+  </article>
+<% }) %>
+<form method="post" action="/classes/<%= pottery.id %>/reviews">
+  <textarea name="body" maxlength="2000"></textarea>
+  <button>Post review</button>
+</form>

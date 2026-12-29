@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<ul>
+  {% for item in items %}
+    <li><a href="{{ url_for('item', item_id=item.id) }}">{{ item.title }}</a>, {{ item.place }}</li>
+  {% else %}
+    <li>Nothing here right now.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

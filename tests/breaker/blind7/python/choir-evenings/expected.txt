@@ -1,0 +1,5 @@
+evenings/models.py:8 t09
+evenings/templatetags/choir_text.py:17 t11
+evenings/views.py:39 t04
+evenings/views.py:62 t06
+evenings/views.py:83 t01

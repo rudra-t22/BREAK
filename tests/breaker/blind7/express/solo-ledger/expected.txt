@@ -1,0 +1,5 @@
+lib/codes.js:5 t09
+routes/invoices.js:39 t02
+routes/invoices.js:54 t12
+routes/pay.js:34 t06
+routes/operator.js:7 t01
