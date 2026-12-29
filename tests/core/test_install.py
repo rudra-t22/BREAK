@@ -358,7 +358,7 @@ def test_readme_links_also_work_on_pypi():
     """PyPI shows the README without the rest of the repo, so a link needs the full address."""
     links = re.findall(r"\]\(([^)#][^)]*)\)", _read("README.md"))
     assert links and [link for link in links if not link.startswith("https://")] == []
-    ours = "https://github.com/rudra-t22/break/blob/main/"
+    ours = "https://github.com/rudra-t22/BREAK/blob/main/"
     for link in links:
         if link.startswith(ours):
             assert (ROOT / link.removeprefix(ours).split("#")[0]).exists(), link
