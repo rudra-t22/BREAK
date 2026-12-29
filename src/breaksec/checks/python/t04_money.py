@@ -24,8 +24,10 @@ _BOUGHT = re.compile(
 # People who may set prices: in a function's name or address, or as a folder.
 _STAFF = re.compile(r"(?i)admin|staff|seller|vendor|merchant|manager")
 _STAFF_FOLDER = re.compile(
-    r"(?i)(^|/)(admin|staff|control|dashboard|back_?office|management|seller|vendor)s?(/|\.py$)"
+    r"(?i)(^|/)(admin|staff|control|back_?office|management|seller|vendor)s?(/|\.py$)"
 )
+# For staff in a shop system, but in a small app often the page of every customer.
+_DASHBOARD = re.compile(r"(?i)(^|/)dashboards?(/|\.py$)")
 # order.payments.filter(amount=5) looks for a price; it doesn't set one.
 _SEARCHES = re.compile(r"(^|\.)(filter|filter_by|exclude|get|where|annotate|aggregate)$")
 # Only files with one of these can matter: a shop, a form or model, or a price times something.
@@ -311,6 +313,7 @@ def check(repo: Repo) -> list[Finding]:
                     sure = (
                         sure and not client.forms and (_QUANTITY.match(field) or field not in words)
                     )
+                    sure = sure and not _DASHBOARD.search(path)
                     label = Label.DETECT_ONLY if sure else Label.MANUAL_CHECK
                     rank = (kind == "t04" and not in_call, line, label)
                     best[kind] = min(best.get(kind, rank), rank)
