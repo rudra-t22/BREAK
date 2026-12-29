@@ -229,8 +229,10 @@ def test_findings_are_the_same_in_every_order():
     assert first == second
 
 
-def test_several_check_processes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cores", [1, 8])
+def test_several_check_processes(tmp_path, monkeypatch, cores):
     """Large repos use several. Their answers keep one order, and a crash loses one check."""
+    monkeypatch.setattr(check_runner.os, "cpu_count", lambda: cores)
     note = "def not_checked(repo):\n    return [__name__]\n"
     code = {"one": "time.sleep(1)", "two": "os._exit(0)", "three": "pass", "four": "pass"}
     for name, line in code.items():

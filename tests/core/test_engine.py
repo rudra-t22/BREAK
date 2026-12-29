@@ -232,7 +232,7 @@ def test_a_broken_semgrep_is_explained(fixer, app, monkeypatch, capsys, answer, 
 
 def test_a_timeout_is_an_error_not_a_clean_result(fixer, app, monkeypatch, capsys):
     (app / "a.js").write_text("bad();\n")
-    monkeypatch.setattr(semgrep_runner, "SCAN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(semgrep_runner, "SCAN_TIMEOUT_SECONDS", 0.001)  # it is quick
     assert cli.main(["scan", str(app)]) == 2
     assert "stopped after" in capsys.readouterr().out
 

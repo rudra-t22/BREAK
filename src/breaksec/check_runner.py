@@ -42,14 +42,18 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
     busy: dict[Connection, str] = {}  # our end of each process's pipe, and what it works on
     workers = []
     problem = "the checks ended too early"
+
+    def start_process() -> None:
+        ours, theirs = _PROCESSES.Pipe()
+        worker = _PROCESSES.Process(target=_work, args=(repo, theirs), daemon=True)
+        worker.start()
+        workers.append(worker)
+        theirs.close()  # the process has its own copy; now we notice when it dies
+        busy[ours] = _give(ours, todo)
+
     try:
         for _ in range(min(count, len(names))):
-            ours, theirs = _PROCESSES.Pipe()
-            worker = _PROCESSES.Process(target=_work, args=(repo, theirs), daemon=True)
-            worker.start()
-            workers.append(worker)
-            theirs.close()  # the process has its own copy; now we notice when it dies
-            busy[ours] = _give(ours, todo)
+            start_process()
         deadline = time.monotonic() + limit
         while busy:
             ready = wait(list(busy), max(deadline - time.monotonic(), 0))
@@ -60,7 +64,9 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
                 name = busy.pop(ours)
                 try:
                     found, notes, error = ours.recv()
-                except (EOFError, OSError):  # it died, so it gets no more work
+                except (EOFError, OSError):  # it died: only this check is lost
+                    if todo:
+                        start_process()
                     continue
                 if error:
                     notes = [f"NOT CHECKED: {_short(name)} crashed ({error})"]
