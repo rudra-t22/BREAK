@@ -1,7 +1,7 @@
-"""Everything that touches the scanned repo's files or runs a program.
+"""Everything that touches the scanned repo's files or finds a program to run.
 
 The scanned repo is treated as hostile. Keeping these operations in one module
-means there is one place to audit.
+means there is one place to audit. processes.py runs the programs.
 """
 
 from __future__ import annotations
@@ -10,19 +10,18 @@ import hashlib
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Iterator
 from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from breaksec.languages import LANGUAGES, MANIFESTS
 from breaksec.models import Repo
+from breaksec.processes import run_program
 
 MAX_FILE_BYTES = 1_000_000
 # Above this size, a file with very long lines is a library or a build result that a program
@@ -285,39 +284,6 @@ def find_program(name: str, forbidden: Path) -> str | None:
         if candidate.is_file() and os.access(candidate, os.X_OK) and not inside:
             return str(candidate)
     return None
-
-
-def run_program(
-    cmd: Sequence[str], cwd: Path, timeout: float, env: Mapping[str, str] | None = None
-) -> tuple[int, bytes, bytes]:
-    """Run a trusted program. On timeout, stop it and everything it started."""
-    proc = subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=sys.platform != "win32",
-    )
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except BaseException:  # a timeout, or the user pressing Ctrl+C
-        _kill_tree(proc)
-        proc.communicate()
-        raise
-    return proc.returncode, out, err
-
-
-def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
-    # Semgrep starts a second program, so stopping only the first is not enough.
-    if sys.platform == "win32":
-        taskkill = Path(os.environ["SYSTEMROOT"]) / "System32" / "taskkill.exe"
-        subprocess.run([str(taskkill), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-        proc.kill()
-    else:
-        with suppress(ProcessLookupError):  # it can end by itself at this very moment
-            os.killpg(proc.pid, signal.SIGKILL)
 
 
 def git_tracked_files(root: Path) -> frozenset[str] | None:
