@@ -1,0 +1,50 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  MEMBER
+  TRAINER
+  ADMIN
+}
+
+model User {
+  id       String    @id @default(cuid())
+  clerkId  String    @unique
+  name     String
+  role     Role      @default(MEMBER)
+  credits  Int       @default(0)
+  bookings Booking[]
+  passes   Pass[]
+}
+
+model GymClass {
+  id         String    @id @default(cuid())
+  title      String
+  startsAt   DateTime
+  creditCost Int
+  spotsLeft  Int
+  bookings   Booking[]
+}
+
+model Booking {
+  id         String   @id @default(cuid())
+  user       User     @relation(fields: [userId], references: [id])
+  userId     String
+  gymClass   GymClass @relation(fields: [gymClassId], references: [id])
+  gymClassId String
+  spots      Int
+  paid       Int
+}
+
+model Pass {
+  code     String  @id
+  credits  Int
+  usedBy   User?   @relation(fields: [usedById], references: [id])
+  usedById String?
+}

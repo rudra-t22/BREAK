@@ -1,0 +1,49 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model Owner {
+  id       Int       @id @default(autoincrement())
+  email    String    @unique
+  password String
+  isVet    Boolean   @default(false)
+  pets     Pet[]
+  invoices Invoice[]
+}
+
+model Pet {
+  id           Int           @id @default(autoincrement())
+  name         String
+  owner        Owner         @relation(fields: [ownerId], references: [id])
+  ownerId      Int
+  appointments Appointment[]
+  documents    Document[]
+}
+
+model Appointment {
+  id     Int      @id @default(autoincrement())
+  pet    Pet      @relation(fields: [petId], references: [id])
+  petId  Int
+  when   DateTime
+  reason String
+}
+
+model Document {
+  id    Int    @id @default(autoincrement())
+  pet   Pet    @relation(fields: [petId], references: [id])
+  petId Int
+  file  String
+}
+
+model Invoice {
+  id          Int     @id @default(autoincrement())
+  owner       Owner   @relation(fields: [ownerId], references: [id])
+  ownerId     Int
+  amountCents Int
+  paid        Boolean @default(false)
+}
