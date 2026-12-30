@@ -13,6 +13,7 @@ from enum import Enum
 from functools import lru_cache
 from pathlib import PurePosixPath
 
+from breaksec.checks.secrets._per_repo import once_per_repo
 from breaksec.models import Repo
 
 
@@ -105,6 +106,7 @@ def packages_in(text: str) -> frozenset[str]:
     return frozenset(name for found in lists if isinstance(found, dict) for name in found)
 
 
+@once_per_repo
 def app_of(repo: Repo, path: str) -> tuple[str, Kind]:
     """(the app's folder, its kind), judged by the nearest package.json."""
     for parent in list(PurePosixPath(path).parents)[:30]:

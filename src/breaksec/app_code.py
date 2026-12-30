@@ -120,7 +120,8 @@ def _served(repo: Repo, tests: set[str]) -> set[str]:
             continue
         # e2e/pages/ is not the app's own folder
         places = [match[1] or "" for pattern in patterns if (match := pattern.match(path))]
-        in_api = any(path.startswith(api + "/") for api in apis)
+        # Its few parent folders are looked up: an app can have thousands of api/ folders.
+        in_api = not apis.isdisjoint(str(folder) for folder in PurePosixPath(path).parents)
         if in_api or _PAGE_NAME.search(path) or any(not is_test_code(p) for p in places):
             served.add(path)
     return served

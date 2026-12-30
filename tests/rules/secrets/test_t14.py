@@ -81,7 +81,8 @@ def test_line_numbers():
         ("create policy p on a for all to authenticated using (true);", ["public-write-policy 1"]),
         ("create policy p on a for insert to authenticated with check (true);", []),
         ("create policy p on a for all using (x) with check (true);", ["public-write-policy 1"]),
-        ("create policy p on a using (true or (x for update));", []),
+        # The "for select" in the brackets is not the policy's command, so writing is judged.
+        ("create policy p on a using (true or (x for select));", ["public-write-policy 1"]),
         ("create policy p on private.a using (true);", []),
         ("create policy p on a using (true); alter table a rename to b; drop policy p on b;", []),
         ("create policy p on a using (true); alter policy p on a rename to q;"

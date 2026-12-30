@@ -57,7 +57,7 @@ def own_role(files: list[tuple[str, str]], rules: Rules, code: Iterator[str]) ->
         for name, table in sorted(rules.db.schemas.get("public", {}).items())
         if USERS.search(name)
         and any(map(_ROLE_COLUMN.fullmatch, table.columns))
-        and rules.who(name, "update") is Who.OWNER
+        and rules.who(name, "update") in (Who.OWNER, Who.OPEN)
         and not rules.protects_role(name)
     ]
     # A role that nothing looks at gives nobody any rights.

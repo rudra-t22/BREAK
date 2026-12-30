@@ -15,6 +15,7 @@ from itertools import islice
 from pathlib import PurePosixPath
 from posixpath import dirname, join, normpath
 
+from breaksec.checks.secrets._per_repo import once_per_repo
 from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES
 
@@ -291,7 +292,10 @@ def _imports(code: str) -> dict[str, tuple[str, str]]:
     return names
 
 
-@lru_cache(maxsize=5_000)  # every check reads the same files again
+# Every check reads the same files again, so this holds as many as BREAK reads at all
+# (safety.MAX_FILES): with fewer, each check of a larger app reads them all anew. The memory is
+# bounded by the size of the code (safety.MAX_TOTAL_BYTES), not by this number.
+@lru_cache(maxsize=50_000)
 def parse(text: str) -> Source:
     return Source(text)
 
@@ -300,6 +304,7 @@ def is_code(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in CODE_SUFFIXES
 
 
+@once_per_repo  # the same imports are followed again and again
 def imported_file(repo: Repo, path: str, source: str) -> str | None:
     """The file in this repo that `from "source"` means, if any."""
     if source.startswith("."):
