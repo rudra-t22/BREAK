@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -266,3 +267,22 @@ def test_fix_with_everything_dismissed_gives_1_as_scan_does(app, capsys):
     code = json.loads(capsys.readouterr().out)["findings"][0]["id"]
     assert cli.main(["dismiss", code, root]) == 0
     assert cli.main(["fix", root]) == 1
+
+
+def test_a_key_left_empty_by_a_killed_run_is_made_again(app):
+    home = local_state.folder()
+    home.mkdir(parents=True)
+    (home / "key").write_bytes(b"")
+    state = local_state.load(app.root)
+    assert len(state.key) == 32
+    assert local_state.load(app.root).key == state.key
+
+
+def test_first_runs_at_the_same_time_share_one_key(app):
+    local_state.load(app.root)  # makes the folder
+    (local_state.folder() / "key").unlink()
+    with ThreadPoolExecutor(8) as pool:
+        for _ in range(20):
+            (local_state.folder() / "key").unlink(missing_ok=True)
+            keys = list(pool.map(lambda _: local_state.load(app.root).key, range(8)))
+            assert len(set(keys)) == 1
