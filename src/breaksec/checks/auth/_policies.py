@@ -10,6 +10,7 @@ import re
 from enum import IntEnum
 from functools import lru_cache
 
+from breaksec.checks.secrets._per_repo import once_per_repo
 from breaksec.checks.secrets._sql import Unclosed, statements
 from breaksec.checks.secrets._t14_replay import VISITORS, Database, Place, Policy
 from breaksec.checks.secrets.t14_public_database import (
@@ -206,14 +207,20 @@ def _name(words: list[str], position: int) -> str:
     return words[position] if position < len(words) else ""
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=100)  # a repo with many apps has many databases
 def _rules(files: tuple[tuple[str, str], ...]) -> Rules:
     return Rules(files)
 
 
+@once_per_repo
+def _grouped(repo: Repo) -> dict[str, list[str]]:
+    return _projects(repo.files)
+
+
+@once_per_repo
 def rules_for(repo: Repo, app: str) -> Rules:
     """The database of the app in this folder. A repo can have several."""
-    projects = _projects(repo.files)
+    projects = _grouped(repo)
     roots = [root for root in projects if app.startswith(root)]
     if len(projects) == 1:
         roots = list(projects)
