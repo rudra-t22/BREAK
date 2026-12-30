@@ -1,5 +1,6 @@
 """Programs that BREAK starts must end together with BREAK, also when it is killed."""
 
+import ctypes
 import os
 import signal
 import subprocess
@@ -89,6 +90,78 @@ def test_programs_end_when_break_is_killed(tmp_path, how):
             parent.kill()
         parent.wait(10)
     assert wait_until(lambda: all_stopped(beats), 5)
+
+
+def alive(pid: int) -> bool:
+    if sys.platform != "win32":  # not on Windows, where os.kill ends the process
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # may only wait for it
+    if not handle:
+        return False
+    running = kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0x102  # still waiting
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return running
+
+
+# A check that is stuck in a slow pattern, which no thread of its process can interrupt. Left
+# alone it takes minutes.
+STUCK = r"""
+import os, re
+from pathlib import Path
+
+def check(repo):
+    Path("pid.part").write_text(str(os.getpid()))
+    os.replace("pid.part", "pid")
+    re.match(r"(a+)+$", "a" * 32 + "b")
+    return []
+"""
+# Plays the part of BREAK. The folder has no Git, so nothing else is started before the check.
+RUN_CHECKS = """
+from pathlib import Path
+from breaksec.check_runner import run_checks
+from breaksec.models import Repo
+
+if __name__ == "__main__":
+    run_checks(Repo(Path.cwd(), {}), ["stuck_check"])
+"""
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["kill"] if sys.platform == "win32" else ["kill", "terminate", "hangup"],
+)
+def test_check_processes_end_when_break_is_killed(tmp_path, how):
+    (tmp_path / "stuck_check.py").write_text(STUCK)
+    (tmp_path / "parent.py").write_text(RUN_CHECKS)
+    env = os.environ | {"PYTHONPATH": os.pathsep.join([str(SRC), str(tmp_path)])}
+    parent = subprocess.Popen(
+        [sys.executable, "parent.py"], cwd=tmp_path, env=env, stderr=subprocess.PIPE
+    )
+    pid = 0
+    try:
+        assert wait_until((tmp_path / "pid").exists, 30)
+        pid = int((tmp_path / "pid").read_text())
+        time.sleep(0.5)  # now it is inside the slow pattern
+        assert alive(pid)
+        if how == "hangup":
+            parent.send_signal(signal.SIGHUP)
+        elif how == "terminate":
+            parent.terminate()
+        else:
+            parent.kill()
+        parent.wait(30)
+        assert wait_until(lambda: not alive(pid), 10), "the check process is still running"
+        assert b"Traceback" not in parent.communicate(timeout=30)[1]
+    finally:
+        parent.kill()
+        if pid and alive(pid):
+            os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
 
 
 def test_a_normal_run_returns_status_and_output(tmp_path):

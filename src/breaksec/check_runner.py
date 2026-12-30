@@ -16,11 +16,12 @@ import multiprocessing
 import os
 import time
 from collections import deque
+from collections.abc import Callable
 from importlib import import_module
 from multiprocessing.connection import Connection, wait
 
 from breaksec.models import Finding, Repo
-from breaksec.processes import computer_memory, limit_memory
+from breaksec.processes import computer_memory, end_children_with_us, end_with_us, limit_memory
 
 CHECKS_TIMEOUT_SECONDS = 120  # for all checks together...
 SECONDS_PER_MEGABYTE = 10  # ...and more for a large repo
@@ -52,6 +53,7 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
     answers: dict[str, tuple[list[Finding], list[str]]] = {}
     busy: dict[Connection, str] = {}  # our end of each process's pipe, and what it works on
     workers = []
+    watches: list[Callable[[], None]] = []
     problem = "the checks ended too early"
 
     def start_process() -> None:
@@ -60,9 +62,11 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
         worker = _PROCESSES.Process(target=_work, args=args, daemon=True)
         worker.start()
         workers.append(worker)
+        watches.append(end_with_us(worker.pid))
         theirs.close()  # the process has its own copy; now we notice when it dies
         busy[ours] = _give(ours, todo)
 
+    end_children_with_us()  # they must not stay behind if BREAK is killed
     try:
         for _ in range(min(count, len(names))):
             start_process()
@@ -88,6 +92,8 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
                 elif todo:
                     busy[ours] = _give(ours, todo)
     finally:
+        for call_off in watches:  # before the join, after which a number can be used again
+            call_off()
         for worker in workers:
             worker.kill()
             worker.join()
@@ -120,7 +126,7 @@ def _work(repo: Repo, connection: Connection, memory: int) -> None:
     while True:
         try:
             name = connection.recv()
-        except EOFError:
+        except (EOFError, OSError):
             return
         try:
             module = import_module(name)
@@ -130,6 +136,9 @@ def _work(repo: Repo, connection: Connection, memory: int) -> None:
             answer = (found, notes, "")
         except Exception as error:  # a hostile file must not be able to stop the scan
             answer = ([], [], type(error).__name__)  # not its text, which can quote the repo
-        connection.send(answer)
+        try:
+            connection.send(answer)
+        except OSError:
+            return  # BREAK is gone, so there is nobody to tell, and nothing to print
         if answer[2] == "MemoryError":
             return  # what is remembered may fill the memory, and then every check would fail
