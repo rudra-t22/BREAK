@@ -374,16 +374,16 @@ def test_plain_postgres_and_test_files_have_no_doors():
     ],
 )  # fmt: skip
 def test_hostile_sql_stays_quick(sql):
-    start = time.perf_counter()
+    start = time.process_time()
     supabase(START + sql)
-    assert time.perf_counter() - start < 15
+    assert time.process_time() - start < 15
 
 
 def test_hostile_firebase_rules_stay_quick():
-    start = time.perf_counter()
+    start = time.process_time()
     firestore("match /a/{b} { allow read: if true; }\n" * 1_900)
     firestore(
         "function f(a) { return f(a) || f(a) || f(a); } match /a/{b} { allow read: if f(1); }"
     )
     firestore("match /a/{b} { allow read: if " + "(" * 9_000 + "; }")
-    assert time.perf_counter() - start < 15
+    assert time.process_time() - start < 15

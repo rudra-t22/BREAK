@@ -122,7 +122,11 @@ _CHANGES_DATA = re.compile(r"^(insert|upsert|update|set|add|create|merge|remove)
 
 def last(node: ast.AST | None) -> str:
     """`get` in Order.objects.get(pk=5)"""
-    return t.dotted(node).split(".")[-1] if node else ""
+    while isinstance(node, ast.Call | ast.Subscript | ast.Await):
+        node = node.func if isinstance(node, ast.Call) else node.value
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return node.id if isinstance(node, ast.Name) else ""
 
 
 def about_visitor(field: str | None, truth: bool, forbids: bool) -> Gate:

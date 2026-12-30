@@ -35,7 +35,7 @@ def parse(text: str) -> ast.Module | None:
         if _count["pieces"] > MAX_KEPT:
             _kept.clear()
             _count["pieces"] = len(pieces)
-            for function in (_walk_function, assignments):  # they hold parts of the trees
+            for function in (_walk_function, assignments, dotted):  # they hold parts of the trees
                 function.cache_clear()
         if tree:
             tree.pieces = pieces
@@ -108,6 +108,7 @@ def _walk(root: ast.AST) -> tuple[ast.AST, ...]:
 _walk_function = lru_cache(maxsize=512)(_walk)  # several checks read the same function
 
 
+@lru_cache(maxsize=50_000)  # the checks ask for the same names many times
 def dotted(node: ast.AST) -> str:
     """`app.route("/x")` -> "app.route", `User.query.get` -> "User.query.get"."""
     parts = []

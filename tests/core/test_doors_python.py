@@ -580,9 +580,9 @@ def test_what_was_not_read():
 )  # fmt: skip
 def test_hostile_code_stays_quick(body):
     views = "\n".join(f'@app.get("/{i}")\ndef x{i or ""}():\n    {body}\n' for i in range(4))
-    start = time.monotonic()
+    start = time.process_time()
     found = doors(app=FLASK + views)
-    assert len(found) == 4 and time.monotonic() - start < 15
+    assert len(found) == 4 and time.process_time() - start < 15
 
 
 def test_urls_that_include_each_other():
@@ -590,9 +590,9 @@ def test_urls_that_include_each_other():
 from django.urls import include, path
 urlpatterns = [path("a/", include("OTHER")), path("c/", include("OTHER"))]
 """
-    start = time.monotonic()
+    start = time.process_time()
     doors(urls=text.replace("OTHER", "b"), b=text.replace("OTHER", "urls"))
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
 
 
 def test_a_value_with_the_name_of_a_method():

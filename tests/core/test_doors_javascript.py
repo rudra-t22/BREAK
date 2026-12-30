@@ -358,6 +358,6 @@ def test_hostile_files_are_quick(text):
     files["vite/package.json"] = '{"dependencies": {"vite": "7.0.0"}}'
     files["s/package.json"] = '{"dependencies": {"express": "5.0.0"}}'
     files["s/a.js"] = "const app = express();\napp.get('/a', " + text + ");"
-    start = time.monotonic()
+    start = time.process_time()
     javascript.check(Repo(Path(), files))
-    assert time.monotonic() - start < 10
+    assert time.process_time() - start < 10
