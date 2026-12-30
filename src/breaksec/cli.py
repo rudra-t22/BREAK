@@ -313,16 +313,27 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments().parse_args(argv)
     use_safe_encoding()
     try:
-        return _run(args)
+        code = _run(args)
+        sys.stdout.flush()  # here, so that an error still gets our message and exit code
+        return code
     except KeyboardInterrupt:  # Ctrl+C
         print("breaksec: stopped.", file=sys.stderr)
         return 130  # what programs use for "stopped by the user"
     except OSError as error:
         print(f"breaksec: {printable_name(str(error))}", file=sys.stderr)
+        _drop_output_that_cannot_be_written()
         return 2
     except Exception as error:  # Python would exit with 1, which means "findings left"
         print(f"breaksec: internal error ({type(error).__name__})", file=sys.stderr)
         return 2
+
+
+def _drop_output_that_cannot_be_written() -> None:
+    """If the reader has gone, as with `| head`, Python would fail again when it ends."""
+    try:
+        sys.stdout.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def _run(args: argparse.Namespace) -> int:
