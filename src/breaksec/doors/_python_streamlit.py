@@ -19,102 +19,64 @@ class Streamlit:
         self.reader, self.app = reader, reader.app
 
     def doors(self) -> list[Door]:
-        scripts = {p: s for p, tree in self.app.trees.items() if (s := self._script(p, tree))}
+        scripts = {
+            path: script
+            for path, tree in self.app.trees.items()
+            if any(full.split(".")[0] == "streamlit" for full in self.app.imports[path].values())
+            if any(map(_calls, (script := t.script(tree)).body))
+        }
         imported = {
-            self.app.module_file(full.rpartition(".")[0], path) or self.app.module_file(full, path)
+            self.app.module_file(module, path)
             for path, names in self.app.imports.items()
             for full in names.values()
+            for module in (full, full.rpartition(".")[0])
         }
-        found, listed = [], set()
+        found, listed = [], []
         mains = [p for p in scripts if "/pages/" not in f"/{p}" and p not in imported]
         for path in mains:
-            script = scripts[path]
-            pages = self._navigation(path, script)
-            for file, gate, title in pages:
-                if file in scripts:
-                    listed.add(file)
-                    found.append(self._door(f"/{title or _title(file)}", file, scripts[file], gate))
-                elif isinstance(file, tuple):  # st.Page(function)
-                    found.append(self._door(f"/{title or file[1].name}", *file, gate))
-            if not pages:
-                found.append(
-                    self._door("/" if len(mains) == 1 else f"/{_title(path)}", path, script, OPEN)
-                )
-        if not listed:  # with st.navigation, Streamlit doesn't look into pages/
-            for path, script in scripts.items():
-                if basename(dirname(path)) == "pages":
-                    found.append(self._door(f"/{_title(path)}", path, script, OPEN))
+            listed += self._navigation(path, scripts[path])
+            name = "/" if len(mains) == 1 else f"/{_title(path)}"
+            found.append(self._door(name, path, scripts[path], OPEN))
+        # With st.navigation, Streamlit doesn't look into pages/
+        pages = [(p, OPEN) for p in scripts if basename(dirname(p)) == "pages"]
+        for path, gate in listed or pages:
+            if path in scripts:
+                found.append(self._door(f"/{_title(path)}", path, scripts[path], gate))
         return found
 
-    def _script(self, path: str, tree: ast.Module) -> t.Function | None:
-        """The code outside all functions, if it uses Streamlit or calls something that does."""
-        if not any(full.split(".")[0] == "streamlit" for full in self.app.imports[path].values()):
-            return None
-        script = t.script(tree)
-        calls = any(
-            isinstance(n, ast.Expr | ast.Assign | ast.With | ast.If) and _calls(n)
-            for n in script.body
-        )
-        return script if calls else None
-
-    def _navigation(self, path: str, script: t.Function) -> list[tuple]:
-        """(file, what is proven, title) of each st.Page("orders.py"), in the main script."""
-        calls = [
-            (f, n)
-            for f in [script, *t.functions(self.app.trees[path])]
-            for n in t.walk(f)
-            if isinstance(n, ast.Call) and re.search(r"(^|\.)Page$", t.dotted(n)) and n.args
-        ]
-        if not calls:
-            return []
+    def _navigation(self, path: str, script: t.Function) -> list[tuple[str, Gate]]:
+        """(file, what is proven before it runs) for each st.Page("orders.py") in the main script"""
+        calls = [n for n in ast.walk(self.app.trees[path]) if isinstance(n, ast.Call) and n.args]
+        files = [t.text_of(n.args[0]) for n in calls if w.last(n) == "Page"]
         try:
-            reached = self.reader.read(path, script, {}, Env(), watch="st.Page").reached
-            runs = [n for f, n in calls if f is script]
-            gates = reached if len(reached) == len(runs) == len(calls) else [OPEN] * len(calls)
-            held = [
-                t.dotted(n.targets[0])
-                for n in script.body
-                if isinstance(n, ast.Assign) and "navigation" in t.names(n.value)
-            ]
-            run = (
-                self.reader.read(path, script, {}, Env(), watch=f"{held[0]}.run").reached
-                if held
-                else []
-            )
-            around = either(run)
+            reached = self.reader.read(path, script, {}, Env(), watch="st.navigation").reached
         except (TooMuchCode, RecursionError):
-            gates, around = [UNSURE] * len(calls), OPEN
-        # Pages can also be chosen later: if role == "admin": pages += admin_pages
-        chosen = any(w.ROLE.search(n) for n in t.names(script))
-        found = []
-        for (_, call), gate in zip(calls, gates, strict=True):
-            title = t.text_of(t.keyword(call, "title"))
-            gate = both(around, gate)
-            gate = UNSURE if chosen and gate == OPEN else gate
-            if file := t.text_of(call.args[0]):
-                found.append((normpath(join(dirname(path), file)), gate, title))
-            elif there := self.app.find(path, t.dotted(call.args[0])):
-                if isinstance(there[1], t.Function):
-                    found.append((there, gate, title))
-        return found
+            reached = [UNSURE]
+        gate = either(reached)
+        if gate == OPEN and any(map(w.PERSON_KEY.search, t.names(script))):
+            gate = UNSURE  # which pages are in the list may depend on who is asking
+        return [(normpath(join(dirname(path), file)), gate) for file in files if file]
 
     def _door(self, name: str, path: str, script: t.Function, gate: Gate) -> Door:
+        self.reader.next_door()
         try:
             story = self.reader.read(path, script)
         except (TooMuchCode, RecursionError):
-            gate, story = UNSURE, Story()
-        line = script.body[0].lineno if script.name == "script" else script.lineno
-        first = next(
-            (n.lineno for n in script.body if isinstance(n, ast.Expr | ast.Assign) and _calls(n)),
-            line,
-        )
-        return make_door(
-            name, "page", gate, [story], path, first if script.name == "script" else line
-        )
+            gate, story = both(gate, UNSURE), Story()
+        inputs = [
+            n for n in t.walk(script) if w.last(n) == "text_input" and isinstance(n, ast.Call)
+        ]
+        if any(re.search(r"(?i)\bcode\b", w.words(n)) for n in inputs) and "stop" in t.names(
+            script
+        ):
+            gate = both(gate, UNSURE)  # it only goes on with the code of an invitation
+        line = next(filter(_calls, script.body)).lineno
+        return make_door(name, "page", gate, [story], path, line)
 
 
 def _calls(node: ast.stmt) -> bool:
-    return any(isinstance(n, ast.Call) for n in ast.walk(node))
+    used = isinstance(node, ast.Expr | ast.Assign | ast.With | ast.If)
+    return used and any(isinstance(n, ast.Call) for n in ast.walk(node))
 
 
 def _title(path: str) -> str:

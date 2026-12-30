@@ -10,18 +10,18 @@ from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Does, Door
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both, either
-from breaksec.doors._python_reader import Env, Reader, Story
+from breaksec.doors._python_reader import Env, Reader, Reading, Story
 
 _LOGIN = re.compile(
-    r"^(fresh_|async_)?login_required$|^jwt_required$|^(auth|http_auth|token|auth_token|session)_required$"
-    r"|^requires_auth$|^authenticated$|^require_login$"
+    r"^(fresh_|async_)?login_required$|^(jwt|auth|token|session)_required$|^requires_auth$"
+    r"|^authenticated$|^require_login$"
 )
 _CERTAIN = re.compile(
-    r"^(staff_member|superuser|admin|permission|permissions|roles?|groups?)_(required|accepted)$"
-    r"|^roles_required_one$|^require_superuser$|^permission_required_or_403$"
+    r"^(staff_member|superuser|admin|permissions?|roles?|groups?)_(required|accepted)$"
 )
 _NOTHING = re.compile(
-    r"(?i)^require_(get|post|safe|http_methods)$|^api_view$|not_required|exempt|csrf|cache|limit|throttle|cors|cross_origin|frame|gzip|transaction|atomic|wraps|sensitive"
+    r"(?i)^require_(get|post|safe|http_methods)$|^api_view$|not_required|exempt|csrf|cache|limit"
+    r"|throttle|cors|cross_origin|transaction|atomic|wraps"
 )
 
 
@@ -31,161 +31,105 @@ class Checks:
 
     def decorator(self, path: str, node: ast.expr, env: Env, depth: int = 0) -> Gate:
         """What does @login_required prove? The code of the app's own decorators is read."""
-        name = t.dotted(node)
-        last = name.split(".")[-1]
-        if last == "method_decorator" and isinstance(node, ast.Call) and node.args:
-            given = node.args[0]
-            each = given.elts if isinstance(given, ast.List | ast.Tuple) else [given]
+        last = w.last(node)
+        args = node.args if isinstance(node, ast.Call) else []
+        if last == "method_decorator" and args:  # Django: for a class
+            each = getattr(args[0], "elts", [args[0]])
             return both(*(self.decorator(path, d, env, depth + 1) for d in each))
-        if last == "user_passes_test" and isinstance(node, ast.Call) and node.args:
-            return self.test(path, node.args[0], env)
-        found = self.app.find(path, name) if depth < 4 else None
+        if last == "user_passes_test" and args:
+            return self.test(path, args[0], env)
+        found = self.app.find(path, t.dotted(node)) if depth < 4 else None
         if found and isinstance(found[1], t.Function):
-            return self.own_decorator(*found, env, depth)
+            gate = self.own_decorator(*found, env, depth)
+            return LOGIN if gate.opens is CERTAIN.opens and w.only_ordinary(node) else gate
         if found and isinstance(found[1], ast.Call | ast.Name | ast.Attribute):
             return self.decorator(*found, env, depth + 1)  # staff_only = user_passes_test(..)
-        if found or _NOTHING.search(last):
-            known = _NOTHING.search(last) or not w.CHECK_NAME.search(last)
-            return OPEN if known else UNSURE
-        call = node if isinstance(node, ast.Call) else None
+        if _NOTHING.search(last) or not w.CHECK_NAME.search(last):
+            return OPEN
         if _LOGIN.match(last):
-            optional = call and t.keyword(call, "optional")
-            if isinstance(optional, ast.Constant) and optional.value:
+            options = {k.arg: k.value for k in getattr(node, "keywords", [])}
+            if "optional" in options:  # @jwt_required(optional=True)
                 return OPEN
-            role = call and (t.keyword(call, "role") or t.keyword(call, "roles"))
-            return CERTAIN if role else LOGIN  # HTTPTokenAuth: @auth.login_required(role="admin")
-        if _CERTAIN.match(last):
-            return CERTAIN
-        return UNSURE if w.CHECK_NAME.search(last) and "." not in last else OPEN
+            return CERTAIN if "role" in options and not w.only_ordinary(node) else LOGIN
+        return CERTAIN if _CERTAIN.match(last) and not w.only_ordinary(node) else UNSURE
 
     def own_decorator(self, path: str, function: t.Function, env: Env, depth: int) -> Gate:
-        """It calls the page that it was given, and we want to know what is proven there."""
-        todo, reached, seen = [function], [], 0
-        for outer in todo[:20]:
-            given = t.view_arguments(outer)[:1]
-            for inner in outer.body:
-                if not isinstance(inner, t.Function):
-                    if isinstance(inner, ast.Return) and isinstance(inner.value, ast.Call):
-                        reached += self.returned(path, inner.value, given, env, depth)
-                    continue
-                todo.append(inner)
-                seen += 1
-                for name in given:
-                    kinds = {}
-                    reached += self.reader.read(path, inner, kinds, env, watch=name).reached
-        for outer in todo[1:]:  # @needs("admin"): the inner function returns another decorator
-            for inner in outer.body:
-                if isinstance(inner, t.Function) and inner not in todo:
-                    todo.append(inner)
-                    for name in t.view_arguments(outer)[:1]:
-                        reached += self.reader.read(path, inner, {}, env, watch=name).reached
+        """It gets the page as its first argument. What is proven where it calls the page?"""
+        reached = []
+        for outer in [n for n in ast.walk(function) if isinstance(n, t.Function)][:20]:
+            for view in t.view_arguments(outer)[:1]:
+                for n in outer.body:
+                    if isinstance(n, t.Function):
+                        reached += self.reader.read(path, n, {}, env, watch=view).reached
+                    elif isinstance(n, ast.Return) and isinstance(n.value, ast.Call):
+                        if view in t.names(n.value):  # return login_required(view)
+                            reached.append(self.decorator(path, n.value.func, env, depth + 1))
         gate = either(reached)
-        if gate == OPEN and w.CHECK_NAME.search(function.name):
-            # It is named like a check. Unless it calls the page in any case, it asks something
-            # that we did not understand.
-            asks = any(isinstance(n, ast.If | ast.IfExp | ast.Raise) for n in ast.walk(function))
-            return UNSURE if asks or not reached else OPEN
-        return gate
-
-    def returned(self, path, call: ast.Call, given: list[str], env: Env, depth: int) -> list[Gate]:
-        """`return login_required(view)` or `return user_passes_test(is_staff)(view)`"""
-        uses = {n.id for a in call.args for n in ast.walk(a) if isinstance(n, ast.Name)}
-        return [self.decorator(path, call.func, env, depth + 1)] if uses & set(given) else []
+        # It is named like a check and it asks something, but we did not understand what.
+        asks = any(isinstance(n, ast.If | ast.IfExp | ast.Raise) for n in ast.walk(function))
+        doubt = gate == OPEN and w.CHECK_NAME.search(function.name) and (asks or not reached)
+        return UNSURE if doubt else gate
 
     def test(self, path: str, node: ast.expr, env: Env) -> Gate:
         """user_passes_test(lambda user: user.is_staff), or with the name of a function"""
         if isinstance(node, ast.Lambda):
-            made = ast.parse("def test(): pass").body[0]
-            made.args, made.body = node.args, [ast.Return(node.body)]
-            self.kept = [*getattr(self, "kept", []), made]  # the reader knows it by its place
-            path_and_function = (path, made)
+            kinds = {a.arg: "visitor" for a in node.args.args}
+            gate = Reading(self.reader, path, kinds, env).proves(node.body, True)
+        elif (found := self.app.find(path, t.dotted(node))) and isinstance(found[1], t.Function):
+            kinds = dict.fromkeys(t.view_arguments(found[1])[:1], "visitor")
+            gate = self.reader.read(*found, kinds, env).truthy
         else:
-            path_and_function = self.app.find(path, t.dotted(node))
-        if not path_and_function or not isinstance(path_and_function[1], t.Function):
-            return UNSURE
-        names = t.view_arguments(path_and_function[1])[:1]
-        story = self.reader.read(*path_and_function, dict.fromkeys(names, "visitor"), env)
-        return story.truthy if story.truthy != OPEN else UNSURE
+            gate = OPEN
+        return gate if gate != OPEN else UNSURE
 
-    def hook(self, path: str, function: t.Function, env: Env) -> Gate:
-        """before_request: Flask goes on to the page only if this returns nothing."""
+    def hook(self, path: str, function: t.Function, watch: str, env: Env) -> Gate:
+        """A middleware: what is proven where it calls the page (`watch`)? Or a function that Flask
+        runs before each page: it goes on to the page only if this returns nothing."""
 
-        def goes_on(story: Story) -> list[Gate]:
-            empty = (
-                g
-                for v, g in story.returns
-                if v is None or (isinstance(v, ast.Constant) and v.value is None)
-            )
-            return list(empty) or [UNSURE]  # it always answers itself: we don't understand it
+        def ways(env: Env) -> Gate:
+            story = self.reader.read(path, function, {}, env, watch, 1)
+            if watch:
+                return either(story.reached)
+            empty = [g for v, g in story.returns if getattr(v, "value", v) is None]
+            return either(empty) if empty else UNSURE
 
-        return self._before(path, function, env, "", goes_on)
-
-    def around(self, path: str, function: t.Function, env: Env, watch: str) -> Gate:
-        """A middleware: what is proven where it calls the page?"""
-        return self._before(path, function, env, watch, lambda story: story.reached)
-
-    def _before(self, path: str, function: t.Function, env: Env, watch: str, ways) -> Gate:
         # First without the address. If there is a way without any check then, it is open for every
         # address, and we don't have to look again for each of them.
-        gate = either(ways(self.reader.read(path, function, {}, Env(env.method), watch, 1)))
+        gate = ways(Env(env.method))
         if gate == OPEN or gate.opens is CERTAIN.opens:
             return gate
-        if gate == UNSURE and not w.refuses(t.walk(function)):
+        if gate == UNSURE and not self.reader.refuses(path, t.walk(function)):
             return OPEN  # it only treats some addresses in another way, such as their language
-        return either(ways(self.reader.read(path, function, {}, env, watch, 1)))
-
-
-def all_acts(stories: list[Story]) -> list:
-    return [act for story in stories for act in story.acts]
+        return ways(env)
 
 
 def make_door(
-    name: str,
-    kind: str,
-    gate: Gate,
-    stories: list[Story],
-    path: str,
-    line: int,
-    more: list | None = None,
+    name: str, kind: str, gate: Gate, stories: list[Story], path: str, line: int, more: tuple = ()
 ) -> Door:
     """The door, from the checks around it and from what its code does."""
-    acts = [*all_acts(stories), *(more or [])]
-    acts = [a for a in acts if not a.minor] or acts
-    writes = [a for a in acts if a.does in (Does.CHANGES, Does.DELETES)]
-    if writes and stories and (" " not in name or name.startswith("GET ")):
+    acts = [*(act for story in stories for act in story.acts), *more]
+    acts = [a for a in acts if not a.log] or acts
+    seen = answers(stories)
+    if (" " not in name or name.startswith("GET ")) and any(a.does is Does.READS for a in acts):
         # Everyone sees this page, and an admin also gets a button to delete: it is open to all.
-        seen, reads = either(answers(stories)), [a for a in acts if a.does is Does.READS]
-        weaker = either([seen, *(a.gate for a in writes)])
-        if reads and seen.opens is weaker.opens is not either(a.gate for a in writes).opens:
-            acts = reads
+        acts = [a for a in acts if a.does is Does.READS or both(seen, a.gate) == seen]
     worst = max((a.does for a in acts), key=list(Does).index, default=Does.SHOWS)
     main = [a for a in acts if a.does is worst]
-    if worst in (Does.CHANGES, Does.DELETES):
-        inside = either(a.gate for a in main)
-        own = any(a.personal for a in acts)
-        # A gift card that you know the code of becomes yours.
-        old = [a for a in main if not a.new and not (a.by_code and own)]
-        if old:  # one row of somebody else is enough
-            personal = all(a.personal or a.gate.personal for a in old)
-        else:
-            personal = any(a.personal or a.gate.personal for a in main)
-    else:
-        inside = either(answers(stories)) if stories else OPEN
-        personal = inside.personal or any(a.personal or a.gate.personal for a in main)
-    total = both(gate, inside)
-    return Door(name, kind, total.opens, worst, path, line, personal or gate.personal)
+    inside = either(a.gate for a in main) if worst in (Does.CHANGES, Does.DELETES) else seen
+    personal = gate.personal or inside.personal or any(a.personal or a.gate.personal for a in main)
+    return Door(name, kind, both(gate, inside).opens, worst, path, line, personal)
+
+
+def answers(stories: list[Story]) -> Gate:
+    """What is proven where the page gives its answer? Sending somebody away is no answer, and
+    a text that is the same for everybody only counts if there is nothing else."""
+    returns = [r for story in stories for r in story.returns]
+    good = [(v, g) for v, g in returns if v is not None and not w.sends_away(v)]
+    telling = [(v, g) for v, g in good if not w.only_words(v)]
+    return either(g for _, g in (telling or good or returns))
 
 
 def share_personal(doors: list[Door]) -> list[Door]:
     """GET shows a form, POST stores it as the visitor's own: then GET is no staff page either."""
     own = any(d.personal for d in doors if d.does in (Does.CHANGES, Does.DELETES))
     return [replace(d, personal=True) if own and d.does is Does.READS else d for d in doors]
-
-
-def answers(stories: list[Story]) -> list[Gate]:
-    """What is proven where the page gives its answer? Sending somebody away is no answer, and
-    a text that is the same for everybody only counts if there is nothing else."""
-    returns = [r for story in stories for r in story.returns]
-    good = [(v, g) for v, g in returns if v is not None and not w.sends_away(v)]
-    telling = [(v, g) for v, g in good if not w.only_words(v)]
-    return [g for _, g in (telling or good or returns)]

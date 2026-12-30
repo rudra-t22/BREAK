@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator
+from collections import Counter
 from posixpath import dirname
 
 from breaksec.checks.python import _tree as t
 from breaksec.models import Repo
 
 Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+Assignment = ast.Assign | ast.AnnAssign | ast.AugAssign
 _MAX_STEPS = 6  # how often a name can be imported from one file into the next
-# Methods that every library has: `x.update_all()` with another meaning must not lead to our code.
+# Methods that every library has: `x.update()` must not lead to an update() of this app.
 _ANY_LIBRARY = re.compile(
-    r"^(.{1,4}|filter|first|commit|execute|create|update|delete|append|extend|remove|clear|items|values|count"
-    r"|format|split|strip|lower|upper|index|close|write|start|query|order_by|exists|flush|refresh|encode|decode"
-    r"|is_valid|get_queryset|get_object|validate|dispatch|render|select|insert|fetch|fetchone|fetchall|table)$"
+    r"^(.{1,4}|filter|first|commit|execute|create|update|delete|append|extend|remove|clear|items|values"
+    r"|count|format|split|strip|lower|upper|index|close|write|start|query|order_by|exists|flush|refresh"
+    r"|encode|decode|is_valid|validate|dispatch|render|select|insert|fetch\w{0,5}|table)$"
 )
+
+
+def targets(node: ast.stmt) -> list[ast.expr]:
+    """What gets a value here: `a` and `b` in a = b = 1"""
+    return node.targets if isinstance(node, ast.Assign) else [node.target]
 
 
 class PythonApp:
@@ -26,11 +32,12 @@ class PythonApp:
         self.values: dict[str, dict[str, ast.AST]] = {}  # file -> name -> definition or value
         self.imports: dict[str, dict[str, str]] = {}  # file -> name -> "module.name"
         self.modules: dict[str, list[str]] = {}  # "app.deps" and "deps" -> files
-        self.by_name: dict[str, list[tuple[str, t.Function]]] = {}
+        self.methods: dict[str, list[tuple[str, t.Function]]] = {}
         self.texts: dict[str, set[str]] = {}  # API_PREFIX = "/api" in any file or class
         self.class_of: dict[int, ast.ClassDef] = {}
         for path, tree in self.trees.items():
             self._read(path, tree)
+        self._name_the_root()
 
     def _read(self, path: str, tree: ast.Module) -> None:
         parts = path[:-3].split("/")
@@ -39,31 +46,50 @@ class PythonApp:
         for i in range(len(parts)):
             self.modules.setdefault(".".join(parts[i:]), []).append(path)
         values = self.values[path] = {}
-        for node in _top_level(tree.body):
+        todo = list(tree.body)
+        for node in todo:  # the list grows: also what is inside `if` and `try`
             if isinstance(node, Definition):
                 values[node.name] = node
-            elif isinstance(node, ast.Assign | ast.AnnAssign) and node.value:
-                for target in getattr(node, "targets", None) or [node.target]:
-                    if isinstance(target, ast.Name):
-                        values[target.id] = node.value
+                continue
+            if isinstance(node, Assignment) and node.value:
+                values.update((t.dotted(x), node.value) for x in targets(node))
+            for name in ("body", "orelse", "handlers", "finalbody"):
+                todo += getattr(node, name, [])
         imports = self.imports[path] = {}
         for node in t.everything(tree):
             if isinstance(node, ast.ImportFrom):
                 module = _absolute(path, node)
-                for a in node.names:
-                    imports[a.asname or a.name] = f"{module}.{a.name}".lstrip(".")
+                imports.update(
+                    (a.asname or a.name, f"{module}.{a.name}".lstrip(".")) for a in node.names
+                )
             elif isinstance(node, ast.Import):
                 for a in node.names:
-                    imports[a.asname or a.name.split(".")[0]] = (
-                        a.name if a.asname else (a.name.split(".")[0])
-                    )
-            elif isinstance(node, t.Function):
-                self.by_name.setdefault(node.name, []).append((path, node))
+                    first = a.name.split(".")[0]
+                    imports[a.asname or first] = a.name if a.asname else first
             elif isinstance(node, ast.ClassDef):
-                self.class_of.update((id(n), node) for n in node.body if isinstance(n, t.Function))
-            elif isinstance(node, ast.Assign | ast.AnnAssign) and (text := t.text_of(node.value)):
-                for target in getattr(node, "targets", None) or [node.target]:
+                for method in (n for n in node.body if isinstance(n, t.Function)):
+                    self.class_of[id(method)] = node
+                    self.methods.setdefault(method.name, []).append((path, method))
+            elif isinstance(node, Assignment) and (text := t.text_of(node.value)):
+                for target in targets(node):
                     self.texts.setdefault(t.dotted(target).split(".")[-1], set()).add(text)
+
+    def _name_the_root(self) -> None:
+        """BREAK may run inside the package itself: then `app.db` is db.py, and nothing in the
+        repo says "app". It is the first word of the most imports that fit when we leave it out."""
+        if "__init__.py" not in self.trees:
+            return
+        names = Counter(
+            full.split(".")[0]
+            for imports in self.imports.values()
+            for full in imports.values()
+            if full.count(".") > 1 and ".".join(full.split(".")[1:-1]) in self.modules
+        )
+        for name, _ in names.most_common(1):
+            if name not in self.modules:
+                for module, files in list(self.modules.items()):
+                    self.modules[f"{name}.{module}"] = files
+                self.modules[name] = ["__init__.py"]
 
     def module_file(self, module: str, near: str = "") -> str | None:
         """The file of `app.deps`. With several, the one that shares most folders with `near`.
@@ -72,11 +98,8 @@ class PythonApp:
         for file in self.modules.get(module, [])[:50]:
             size = module.count(".") + (2 if file.endswith("/__init__.py") else 1)
             root = "/".join(file.split("/")[:-size])
-            if (
-                not root
-                or not near
-                or (f"{near}/".startswith(f"{root}/") and f"{root}/__init__.py" not in self.trees)
-            ):
+            inside = f"{near}/".startswith(f"{root}/") and f"{root}/__init__.py" not in self.trees
+            if not root or not near or inside:
                 files.append(file)
         return max(files, key=lambda f: (_shared(f, near), -len(f)), default=None)
 
@@ -85,17 +108,19 @@ class PythonApp:
         library, and then the name is the full one: "django.contrib.auth.views.LoginView"."""
         for _ in range(_MAX_STEPS):
             first, _, rest = name.partition(".")
-            if first in self.values.get(path, {}) or first not in self.imports.get(path, {}):
+            imports = self.imports.get(path, {})
+            if first in self.values.get(path, {}) or not {first, "*"} & set(imports):
                 return path, name
-            full = self.imports[path][first] + (f".{rest}" if rest else "")
-            parts = full.split(".")
+            full = imports[first] if first in imports else f"{imports['*'][:-1]}{first}"
+            parts = [*full.split("."), *filter(None, [rest])]
+            parts = ".".join(parts).split(".")
             for i in range(len(parts), 0, -1):
                 file = self.module_file(".".join(parts[:i]), path)
                 if file and file != path:
                     path, name = file, ".".join(parts[i:])
                     break
             else:
-                return "", full
+                return ("", ".".join(parts)) if first in imports else (path, name)
             if not name:
                 return path, ""
         return path, name
@@ -105,29 +130,23 @@ class PythonApp:
         file, rest = self.trace(path, name)
         first, _, method = rest.partition(".")
         node = self.values.get(file, {}).get(first)
-        if node is None:
-            return None
-        if method and isinstance(node, ast.ClassDef):
-            return self.method(file, node, method)
-        return None if method else (file, node)
+        if method:
+            return self.method(file, node, method) if isinstance(node, ast.ClassDef) else None
+        return (file, node) if node else None
 
     def library_name(self, path: str, name: str) -> str:
         """The full name of something that isn't in this repo, or ""."""
         file, full = self.trace(path, name)
-        if not file:
-            return full
-        return full if full.split(".")[0] not in self.values.get(file, {}) else ""
+        return "" if file and full.split(".")[0] in self.values.get(file, {}) else full
 
     def parents(self, path: str, node: ast.ClassDef) -> list[tuple[str, ast.ClassDef | str]]:
         """The class, and all classes it is made from, in the order that Python looks in them.
         A class of a library is only a name."""
         found: list[tuple[str, ast.ClassDef | str]] = []
-        seen: set[int] = set()
 
         def add(file: str, item: ast.ClassDef) -> None:
-            if id(item) in seen or len(seen) > 40:
+            if (file, item) in found or len(found) > 40:
                 return
-            seen.add(id(item))
             found.append((file, item))
             for base in item.bases:
                 there = self.find(file, t.dotted(base))
@@ -150,52 +169,39 @@ class PythonApp:
         """The value of `name = ...` in the class or in a class that it is made from."""
         for file, item in self.parents(path, node):
             for part in getattr(item, "body", []):
-                if isinstance(part, ast.Assign) and t.dotted(part.targets[0]) == name:
-                    return file, part.value
-                if isinstance(part, ast.AnnAssign) and t.dotted(part.target) == name and part.value:
-                    return file, part.value
+                if isinstance(part, ast.Assign | ast.AnnAssign) and part.value:
+                    if t.dotted(targets(part)[0]) == name:
+                        return file, part.value
         return None
 
     def called(
-        self, path: str, call: ast.Call, around: ast.ClassDef | None, on_row: bool = False
+        self, path: str, call: ast.Call, around: ast.ClassDef | None, known: bool
     ) -> tuple[str, t.Function] | None:
-        """The function of this repo that a call runs. `on_row`: the call is on a row or a user,
+        """The function of this repo that a call runs. `known`: the call is on a row or a user,
         so also flask_login's current_user.follow() can be a method of this app."""
-        parts, node = [], call.func
-        while isinstance(node, ast.Attribute):
-            parts.append(node.attr)
-            node = node.value
-        if isinstance(node, ast.Name):
-            name = ".".join([node.id, *reversed(parts)])
-            if node.id in ("self", "cls"):
-                found = self.method(path, around, parts[0]) if around and len(parts) == 1 else None
-            else:
-                found = self.find(path, name)
-            if found:
-                return found if isinstance(found[1], t.Function) else None
-            if not parts or not (on_row or self.trace(path, name)[0]):
-                return None  # a function of Python or of a library
-        # `user.follow(..)`: there is only one method with this name.
-        there = self.by_name.get(parts[0], []) if parts else []
-        there = [f for f in there[:50] if id(f[1]) in self.class_of]
-        if len(there) == 1 and not _ANY_LIBRARY.match(parts[0]):
-            return there[0]
-        return None
+        name = t.dotted(call.func)
+        first, _, last = name.rpartition(".")
+        if first in ("self", "cls"):
+            return self.method(path, around, last) if around else None
+        base = call.func
+        while isinstance(base, ast.Attribute):
+            base = base.value
+        if isinstance(base, ast.Name) and (found := self.find(path, name)):
+            return found if isinstance(found[1], t.Function) else None
+        if not first or _ANY_LIBRARY.match(last) or not (known or self.trace(path, name)[0]):
+            return None  # a function of Python or of a library
+        there = self.methods.get(last, [])  # `user.follow(..)`, if only one class has that
+        return there[0] if len(there) == 1 else None
 
     def text(self, path: str, node: ast.AST | None) -> str | None:
         """The text in "/api", PREFIX, settings.PREFIX or f"{PREFIX}/users". None if unknown."""
-        if node is None:
-            return ""
         if isinstance(node, ast.Constant):
             return node.value if isinstance(node.value, str) else None
         if isinstance(node, ast.JoinedStr | ast.BinOp):
             pieces = node.values if isinstance(node, ast.JoinedStr) else [node.left, node.right]
-            texts = [
-                self.text(path, p.value if isinstance(p, ast.FormattedValue) else p) for p in pieces
-            ]
+            pieces = [p.value if isinstance(p, ast.FormattedValue) else p for p in pieces]
+            texts = [self.text(path, p) for p in pieces]
             return None if None in texts else "".join(texts)[:300]
-        if isinstance(node, ast.Call) and t.dotted(node).endswith("get_script_prefix"):
-            return "/"  # Django: the address of the whole app
         if isinstance(node, ast.Name | ast.Attribute):
             found = self.find(path, t.dotted(node))
             if found and isinstance(found[1], ast.Constant):
@@ -203,16 +209,6 @@ class PythonApp:
             known = self.texts.get(t.dotted(node).split(".")[-1], set())
             return next(iter(known)) if len(known) == 1 else None
         return None
-
-
-def _top_level(body: list[ast.stmt]) -> Iterator[ast.stmt]:
-    """The statements of a file, also inside `if` and `try`."""
-    todo = list(body)
-    for node in todo:  # the list grows
-        yield node
-        for name in ("body", "orelse", "handlers", "finalbody"):
-            if not isinstance(node, Definition):
-                todo += getattr(node, name, [])
 
 
 def _absolute(path: str, node: ast.ImportFrom) -> str:
@@ -225,6 +221,7 @@ def _absolute(path: str, node: ast.ImportFrom) -> str:
 
 
 def _shared(a: str, b: str) -> int:
+    """How many folders two paths have in common"""
     count = 0
     for one, two in zip(a.split("/"), b.split("/"), strict=False):
         if one != two:
