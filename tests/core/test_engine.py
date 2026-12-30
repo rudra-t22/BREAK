@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -364,3 +365,21 @@ def test_a_fake_webhook_is_reported_once(app):
     found = [f.rule_id for f in engine.scan(load_repo(app)).findings if ".t06." in f.rule_id]
     assert len(found) == 1
     assert found[0].startswith("breaksec.t06.webhook-")
+
+
+def test_fix_keeps_what_the_first_scan_could_not_check(fixer, app, monkeypatch):
+    (app / "a.js").write_text("bad();\n")
+    (app / "b.js").write_text("other();\n")
+    missed = "NOT CHECKED: the code rules did not finish for 1 file(s), such as b.js: too slow"
+    real = engine.run_semgrep
+
+    def one_part_fails(repo, *args, **kwargs):
+        result = real(repo, *args, **kwargs)
+        if len(repo.files) > 1:  # the first scan; a fix is checked with its one file
+            return replace(result, warnings=[*result.warnings, missed])
+        return result
+
+    monkeypatch.setattr(engine, "run_semgrep", one_part_fails)
+    _, result = cli.fix_repo(load_repo(app), approve=lambda _: True, write=False)
+    assert result.findings == []
+    assert missed in result.warnings

@@ -84,7 +84,13 @@ def _add_checks(repo: Repo, code: ScanResult, checked: Checked) -> ScanResult:
         warnings.append(f"showing the first {MAX_FINDINGS} of {len(findings)} findings")
         findings = findings[:MAX_FINDINGS]
     return ScanResult(
-        findings, warnings, code.unparsed, code.code_findings, len(tests), repo.skipped
+        findings,
+        warnings,
+        code.unparsed,
+        code.code_findings,
+        len(tests),
+        repo.skipped,
+        tuple(code.warnings),
     )
 
 
@@ -122,7 +128,12 @@ def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:
     )
     kept = tuple(f for f in before.code_findings if f.path != path)
     unparsed = (before.unparsed - {path}) | changed.unparsed
-    code = ScanResult([], parse_warnings(unparsed), unparsed, kept + changed.code_findings)
+    # Other problems of Semgrep, such as a part that did not finish, stay: only this file was
+    # scanned again. "Not checked" must never turn into "nothing found".
+    earlier = set(before.code_warnings) - set(parse_warnings(before.unparsed))
+    new = set(changed.warnings) - set(parse_warnings(changed.unparsed))
+    warnings = [*parse_warnings(unparsed), *sorted(earlier | new)]
+    code = ScanResult([], warnings, unparsed, kept + changed.code_findings)
     return _add_checks(repo, code, checked())
 
 
