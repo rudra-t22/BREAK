@@ -170,8 +170,17 @@ So `breaksec doors` lists every way into your app:
 
 It is a list for you to look through. A door without a mark can be wrong too, and a marked one can be fine.
 It reads Next.js, Express, Hono, Fastify, TanStack Start, Flask, FastAPI, Django, Streamlit, Supabase and Firebase. It doesn't
-know tRPC, GraphQL, Remix, SvelteKit, Nuxt and Astro servers. It doesn't read the files in a folder `api/`
-that Vercel turns into public addresses either, but it warns you about the JavaScript and TypeScript ones.
+know tRPC, GraphQL, Remix, SvelteKit, Nuxt and Astro servers.
+
+The list can be incomplete. Where BREAK notices that, it says so with a warning, and ends with exit code 2:
+
+- files in Vercel's folder `api/`, Netlify functions, Cloudflare Workers, and servers made without a framework
+- a route whose address or code it can't find, or an export or server action that it can't read
+- a limit that was reached, in a very large or unusual project
+- a folder that looks like a tool's own, such as `.output`, which it doesn't read. `dist`, `build`, `out` and
+  `coverage` are not mentioned: they are usually made from files that BREAK does read
+
+No warning doesn't prove that the list is complete: BREAK can miss a way of building an app that it has never heard of.
 
 ## How a fix is checked
 

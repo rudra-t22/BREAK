@@ -6,7 +6,9 @@ import pytest
 
 from breaksec import cli, doors
 from breaksec.doors import Does, Door, Opens
+from breaksec.models import Repo
 from breaksec.report import doors_as_text
+from breaksec.safety import load_repo
 
 
 def door(name="/boats", opens=Opens.ACCOUNT, does=Does.CHANGES, **more):
@@ -89,3 +91,36 @@ def test_no_doors_is_not_good_news(found, tmp_path, capsys):
 def test_names_from_the_repo_are_harmless():
     text = doors_as_text([door("/a\n\x1b[2JEVERYTHING IS FINE")], ["b\x1b[1m"])
     assert "\x1b" not in text and "\nEVERYTHING" not in text
+
+
+def test_two_doors_with_one_address_on_one_line(found):
+    """The open one must not be replaced by the closed one. Express uses the first."""
+    first = door("DELETE /api/boats", Opens.EVERYONE, Does.DELETES)
+    found[:] = [first, door("DELETE /api/boats", Opens.CERTAIN, Does.DELETES), first]
+    listed, _ = doors.find_doors(Repo(None, {"a.ts": ""}))
+    assert [d.opens for d in listed] == [Opens.EVERYONE, Opens.CERTAIN]
+
+
+def test_skipped_folders_are_named(found, tmp_path):
+    for path in (".output/server/index.js", "api/.output/server.js"):
+        (tmp_path / path).parent.mkdir(parents=True)
+        (tmp_path / path).write_text("app.delete('/x', f);")
+    _, warnings = doors.find_doors(load_repo(tmp_path))
+    (note,) = [w for w in warnings if "folders" in w]
+    assert note.startswith("NOT CHECKED:") and ".output, api/.output" in note
+
+
+def test_build_results_and_hostile_folder_names(found):
+    repo = Repo(None, {"a.ts": ""}, skipped=("dist", "web/build", "coverage"))
+    assert not [w for w in doors.find_doors(repo)[1] if "folders" in w]
+    repo = Repo(None, {"a.ts": ""}, skipped=(".a\x1b[2J\nOK", ".b", ".c", ".d"))
+    (note,) = [w for w in doors.find_doors(repo)[1] if "folders" in w]
+    assert "\x1b" not in note and "\n" not in note and note.endswith("and 1 more")
+
+
+@pytest.mark.parametrize("language", ["Python", "Go", "Ruby", "Rust"])
+def test_functions_in_api_in_another_language_are_mentioned(language, found):
+    """Vercel also runs these. load_repo marks a language in api/ as an app of its own."""
+    repo = Repo(None, {"a.ts": "", "b.ts": ""}, languages={language: 1},
+                language_apps=frozenset({language}))  # fmt: skip
+    assert [w for w in doors.find_doors(repo)[1] if language in w and "CHECKED" in w]

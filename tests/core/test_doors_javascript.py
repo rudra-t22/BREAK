@@ -444,3 +444,367 @@ def test_hostile_api_files_are_quick(text):
     start = time.process_time()
     vercel_notes({f"api/f{n}.ts": text for n in range(3)})
     assert time.process_time() - start < 10
+
+
+def notes(files):
+    return javascript.not_checked(Repo(Path(), files))
+
+
+EXPRESS_APP = '{"dependencies": {"express": "5.0.0"}}'
+VITE_SERVER = '{"dependencies": {"express": "5.0.0", "vite": "7.0.0"}}'
+PAGE = "export default function P() {}\n"
+DELETE = "await prisma.boat.delete({ where: { id } });"
+ROUTE = f"export async function DELETE(req) {{\n  {DELETE}\n}}\n"
+
+
+def deleter(name):
+    return f"export async function {name}(id) {{\n  {DELETE}\n}}\n"
+
+
+@pytest.mark.parametrize("path", ["server.js", "app.ts", "routes/boats.js"])
+def test_the_server_of_a_vite_app(path):
+    code = EXPRESS + f"app.delete('/api/boats/:id', async (req, res) => {{ {DELETE} }});\n"
+    found = doors({"package.json": VITE_SERVER, path: code, "src/App.tsx": PAGE})
+    assert found["DELETE /api/boats/:id"].opens is E
+
+
+def test_next_app_with_a_package_json_inside():
+    for text in ('{"type": "module"}', "{}", '{"dependencies": {"zod": "4.0.0"}}'):
+        files = {**NEXT, "app/api/package.json": text, "app/api/boats/route.ts": ROUTE}
+        assert doors(files)["DELETE /api/boats"].opens is E
+        files = {"web/package.json": NEXT["package.json"]} | {
+            f"web/{path}": code for path, code in files.items() if path != "package.json"
+        }
+        assert doors(files)["DELETE /api/boats"].opens is E
+
+
+def test_react_router_below_a_package_json_without_packages():
+    files = {
+        **VITE,
+        "src/package.json": '{"type": "module"}',
+        "src/App.tsx": '<Route path="/office" element={<Office />} />',
+    }
+    assert "/office" in doors(files)
+
+
+def test_server_actions_of_another_package():
+    files = {
+        "web/package.json": NEXT["package.json"],
+        "db/package.json": '{"dependencies": {"zod": "4.0.0"}}',
+        "db/actions.ts": "'use server';\n" + deleter("sink"),
+    }
+    assert doors(files)["sink"].opens is E
+
+
+def test_a_long_export_list():
+    names = [f"publicActionNumber{n}" for n in range(60)]
+    body = "".join(f"async function {n}(id) {{\n  {DELETE}\n}}\n" for n in names)
+    files = {**NEXT, "app/actions.ts": f"'use server';\n{body}export {{ {', '.join(names)} }};\n"}
+    assert set(names) <= set(doors(files))
+    assert notes(files) == []
+
+
+@pytest.mark.parametrize(
+    "code, name",
+    [
+        ("export { sink, raise } from '../lib/db';\n", "sink"),
+        ("export { sink as drown } from '../lib/db';\n", "drown"),
+        ("import { sink } from '../lib/db';\nexport { sink };\n", "sink"),
+        ("import { sink } from '../lib/db';\nexport default sink;\n", "default"),
+        (f"async function save(id) {{\n  {DELETE}\n}}\nexport default save;\n", "save"),
+    ],
+)
+def test_other_ways_to_export_an_action(code, name):
+    files = {**NEXT, "app/actions.ts": "'use server';\n" + code}
+    files["lib/db.ts"] = deleter("sink") + deleter("raise")
+    assert doors(files)[name].does is Does.DELETES
+    assert notes(files) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "'use server';\nexport * from '../lib/db';\n",
+        "'use server';\nexport { sink } from 'some-package';\n",
+        "export default function P() {\n  async function sink({ a } = f(1)) {\n"
+        "    'use server';\n  }\n}\n",
+    ],
+)
+def test_server_actions_that_cannot_be_read(text):
+    (note,) = notes({**NEXT, "app/actions.ts": text})
+    assert note.startswith("ONLY PARTLY CHECKED: BREAK could not read every page")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "'use server';\n" + deleter("sink") + "export type Boat = string;\n",
+        "export default function P() {\n  async function sink(form: FormData) {\n"
+        "    'use server';\n  }\n  const sunk = async () => { 'use server'; };\n}\n",
+        'export default function P() {\n  return <pre>{`\n"use server";\n`}</pre>;\n}\n',
+    ],
+)
+def test_server_actions_that_can_be_read(text):
+    assert notes({**NEXT, "app/actions.tsx": text}) == []
+
+
+def inline_actions(count):
+    actions = "".join(
+        f"  async function a{n}(id) {{\n    'use server';\n  }}\n" for n in range(count)
+    )
+    return {**NEXT, "app/page.tsx": f"export default function P() {{\n{actions}}}\n"}
+
+
+def test_actions_inside_each_other_do_not_take_for_ever():
+    text = "(a) => { 'use server';" * 1_000 + "}" * 1_000
+    files = {**NEXT, "app/actions.ts": text + " " * 100_000}
+    (note,) = notes(files)
+    assert "1 file(s)" in note
+
+
+def test_one_action_under_many_names_is_not_read_for_ever():
+    names = ", ".join(f"sink as s{n}" for n in range(200))
+    body = f"  {DELETE}\n{'  log();' * 2_000}"
+    files = {**NEXT, "app/actions.ts": f"'use server';\nexport {{ {names} }} from '../lib/db';\n"}
+    files["lib/db.ts"] = f"export async function sink(id) {{\n{body}\n}}\n"
+    assert 0 < len(doors(files)) < 200
+    assert len(notes(files)) == 1
+
+
+def test_many_inline_actions(monkeypatch):
+    assert "a119" in doors(inline_actions(120))
+    assert notes(inline_actions(120)) == []
+    monkeypatch.setattr(javascript, "_MAX_ACTIONS", 100)
+    assert len(notes(inline_actions(100))) == 0
+    (note,) = notes(inline_actions(101))
+    assert "1 file(s)" in note
+
+
+def test_too_many_pages_in_the_browser(monkeypatch):
+    tags = "".join(f'<Route path="/p{n}" element={{<A />}} />\n' for n in range(4))
+    files = {**VITE, "src/App.tsx": tags}
+    assert notes(files) == []
+    monkeypatch.setattr(javascript, "_MAX_PAGES", 3)
+    (note,) = notes(files)
+    assert "1 file(s)" in note
+
+
+def test_a_route_tag_too_long_to_read():
+    files = {**VITE, "src/App.tsx": f'<Route title="{"x" * 6_000}" path="/office" />'}
+    (note,) = notes(files)
+    assert "1 file(s)" in note
+
+
+def test_a_staff_route_without_an_address_is_mentioned():
+    code = (
+        "const requireAdmin = (req, res, next) => {\n"
+        "  if (req.user.role !== 'admin') return res.sendStatus(403);\n  next();\n};\n"
+        "app.delete(process.env.PATH_OF_IT, requireAdmin, (req, res) => res.end());\n"
+    )
+    (note,) = notes({"package.json": EXPRESS_APP, "index.js": EXPRESS + code})
+    assert note.startswith("ONLY PARTLY CHECKED: 1 route(s)")
+
+
+def test_default_export_after_another_export_list():
+    """The page is the one that is exported as default, not the first list with `from`."""
+    files = {
+        **NEXT,
+        "app/page.tsx": "export { helper } from './helper';\nexport { default } from './open';\n",
+        "app/helper.ts": "export default async function h() {\n  await requireRole('vet');\n}\n",
+        "app/open.tsx": PAGE,
+    }
+    assert doors(files)["/"].opens is E
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "export { Office as default } from '../../lib/ui';\n",
+        "function Office() {}\nexport { Office as default };\n",
+        "'use client';\nexport { Office as default } from '../../lib/ui';\n",
+    ],
+)
+def test_pages_passed_on(code):
+    files = {**NEXT, "app/office/page.tsx": code, "lib/ui.tsx": "export function Office() {}\n"}
+    assert "/office" in doors(files)
+    assert notes(files) == []
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"app/page.tsx": "export { default } from '@acme/ui';\n"},
+        {"app/page.tsx": "export * from '../lib/ui';\n"},
+        {"pages/office.tsx": "export { default } from '@acme/ui';\n"},
+        {"app/a/route.ts": "export * from 'some-package';\n"},
+    ],
+)
+def test_next_files_that_cannot_be_read(files):
+    (note,) = notes({**NEXT, **files})
+    assert "1 file(s)" in note
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"pages/parts/button.ts": "export const size = 3;\n"},
+        {"app/a/route.ts": ""},
+        {"app/a/route.ts": "export const dynamic = 'force-dynamic';\n"},
+        {"app/a/route.ts": "'use server';\nexport async function buy() {}\n"},
+        {"app/a/route.ts": "export const { GET, POST } = handlers;\n"},
+        {"app/a/route.ts": "export { handler as GET, handler as POST };\n"},
+    ],
+)
+def test_next_files_that_need_no_note(files):
+    assert notes({**NEXT, **files}) == []
+
+
+def test_export_all_in_a_route():
+    files = {**NEXT, "app/a/route.ts": "export * from '../../lib/wipe';\n", "lib/wipe.ts": ROUTE}
+    assert doors(files)["DELETE /a"].opens is E
+    assert notes(files) == []
+
+
+RAW = "import http from 'node:http';\nhttp.createServer(async (req, res) => res.end()).listen(3);\n"
+WORKER = (
+    "export default {\n  async fetch(request, env) {\n    return new Response('ok');\n  },\n};\n"  # noqa: E501
+)
+
+
+def server_notes(files):
+    return [note for note in notes({**NEXT, **files}) if "without a framework" in note]
+
+
+@pytest.mark.parametrize(
+    "path, code",
+    [
+        ("netlify/functions/wipe.ts", "export default async () => new Response('ok');\n"),
+        ("netlify/functions/wipe.js", "exports.handler = async () => ({});\n"),
+        ("web/netlify/functions/wipe.mjs", "export const handler = async () => ({});\n"),
+        ("netlify/edge-functions/wipe.ts", "export default () => new Response('ok');\n"),
+        ("worker/index.ts", WORKER),
+        ("src/index.ts", "export default {\n  fetch: async (req: Request, env: Env) => ok(),\n};\n"),  # noqa: E501
+        ("functions/api/wipe.ts", "export async function onRequestPost(context) {}\n"),
+        ("server.ts", RAW),
+        ("server.js", "const { createServer } = require('https');\ncreateServer(handle);\n"),
+        ("main.ts", "Deno.serve(async () => new Response('ok'));\n"),
+        ("main.ts", "Bun.serve({ fetch: () => new Response('ok') });\n"),
+    ],
+)  # fmt: skip
+def test_servers_without_a_framework_are_reported(path, code):
+    (note,) = server_notes({path: code})
+    assert note.startswith("NOT CHECKED: 1 file(s) answer requests")
+
+
+def test_a_worker_of_wrangler_with_one_argument():
+    files = {
+        "package.json": '{"devDependencies": {"wrangler": "4.0.0"}}',
+        "src/index.ts": "export default {\n  fetch(request) {},\n};\n",
+    }
+    (note,) = [n for n in notes(files) if "without a framework" in n]
+
+
+HONO = "import { Hono } from 'hono';\nconst app = new Hono();\napp.get('/a', (c) => c.text(''));\n"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        # Routes that are listed
+        {"src/index.ts": HONO + "export default app;\n"},
+        {"src/index.ts": HONO + "export default { fetch: (req, env) => app.fetch(req, env) };\n"},
+        {"worker.ts": "import app from './app';\nexport default {\n  fetch(req, env) {},\n};\n",
+         "app.ts": HONO},
+        {"netlify/functions/api.ts": "import app from '../../server';\n"
+         "export const handler = serverless(app);\n", "server.js": ROUTED},
+        {"bin/www.js": "const http = require('http');\nconst app = require('../app');\n"
+         "http.createServer(app).listen(3);\n", "app.js": ROUTED},
+        # Listed as an edge function of Supabase
+        {"supabase/functions/a/index.ts": "Deno.serve(() => new Response('ok'));\n"},
+        # Tests and tools
+        {"tests/server.ts": RAW},
+        {"server.test.ts": RAW},
+        {"scripts/preview.js": RAW},
+        {"vite.config.ts": RAW},
+        # No server
+        {"netlify/functions/types.ts": "export const name = 'x';\n"},
+        {"src/api.ts": "export default { fetch: (id) => get(id) };\n"},
+        {"src/client.ts": "const res = await fetch(url, options);\nexport default res;\n"},
+        {"server.ts": "import { createServer } from 'vite';\nawait createServer({});\n"},
+        {"src/text.ts": "export const help = 'Deno.serve(handler)';\n"},
+        {"public/sw.js": "self.addEventListener('fetch', (e) => e.respondWith(fetch(e.request)));\n"},  # noqa: E501
+    ],
+)  # fmt: skip
+def test_no_note_about_other_servers(files):
+    assert server_notes(files) == []
+
+
+@pytest.mark.parametrize("text", ['{"type": "module"}', "{}", "not json"])
+def test_vercel_functions_with_a_package_json_without_packages(text):
+    (note,) = vercel_notes({"api/package.json": text, "api/send.ts": SEND})
+    assert " 1 file(s) " in note
+
+
+def test_vercel_functions_after_a_long_export_list():
+    names = ", ".join(f"handlerNumber{n}" for n in range(60))
+    (note,) = vercel_notes({"api/send.ts": f"export {{ {names}, run as POST }};\n"})
+    assert " 1 file(s) " in note
+
+
+def test_a_normal_app_has_no_new_notes():
+    files = {
+        "package.json": '{"dependencies": {"vite": "7.0.0", "@supabase/supabase-js": "2.0.0"}}',
+        "src/App.tsx": '<Route path="/" element={<Home />} />',
+        "src/lib/supabase.ts": "export const supabase = createClient(url, key);\n",
+        "vite.config.ts": "export default defineConfig({ plugins: [react()] });\n",
+    }
+    assert notes(files) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "export {\n" * 50_000,
+        "export {" + " a," * 200_000 + "}",
+        "'use server';\n" + "function a() {}\n" * 3_000 + "export {" + " a," * 100_000 + "};\n",
+        "(a) => { 'use server';" * 3_000 + "}" * 3_000,
+        "{\n'use server'\n" * 30_000,
+        "export default x;\nfetch(" + " " * 200_000 + "fetch: async function " * 20_000,
+        "createServer(" * 50_000 + "export {" * 50_000,
+        "export * " * 50_000 + "\n" * 100_000,
+    ],
+)
+def test_hostile_files_stay_quick(text):
+    files = {**NEXT, "app/a/route.ts": text, "app/page.tsx": text, "netlify/functions/a.ts": text}
+    start = time.process_time()
+    javascript.check(Repo(Path(), files))
+    javascript.not_checked(Repo(Path(), files))
+    assert time.process_time() - start < 20
+
+
+@pytest.mark.parametrize(
+    "path, code, name",
+    [
+        ("app/a/route.ts", f"  export async function DELETE() {{\n  {DELETE}\n}}\n", "DELETE /a"),
+        ("app/actions.ts", '"use strict";\n"use server";\n' + deleter("sink"), "sink"),
+        ("app/a/route.ts", "  export * from '../../lib/wipe';\n", "DELETE /a"),
+    ],
+)
+def test_listed_or_mentioned(path, code, name):
+    files = {**NEXT, path: code, "lib/wipe.ts": ROUTE}
+    assert name in doors(files) or notes(files)
+
+
+@pytest.mark.parametrize(
+    "path, code, name",
+    [
+        ("app/a/route.ts", "async function h() {}\n  export { h as DELETE };\n", "DELETE /a"),
+        ("app/a/route.ts", "const h = 1; export { h as DELETE };\n", "DELETE /a"),
+        ("app/page.tsx", "  export { default } from '../lib/wipe';\n", "/"),
+        ("functions/index.js", "const f = require('firebase-functions');\n"
+         "  exports.wipe = onCall(async () => {});\n", "wipe"),
+    ],
+)  # fmt: skip
+def test_indented_exports(path, code, name):
+    files = {**NEXT, path: code, "lib/wipe.ts": ROUTE + "export default function P() {}\n"}
+    assert name in doors(files)
