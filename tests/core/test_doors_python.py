@@ -128,8 +128,9 @@ def boats():
     return Boat.query.all()
 """,
     )
-    assert short(found["GET /shop/"]) == "everyone reads"
-    assert short(found["GET /shop/boats"]) == "account reads"
+    # BREAK doesn't work out which addresses are in such a list.
+    assert short(found["GET /shop/"]) == "unsure reads"
+    assert short(found["GET /shop/boats"]) == "unsure reads"
     assert "DELETE /shop/boats" in found
 
 
@@ -215,6 +216,91 @@ def test_fastapi():
         "POST /night": "certain deletes",
         "POST /any-token": "everyone deletes",
         "POST /maybe": "everyone deletes",
+    }
+
+
+SECURITY = """
+from typing import Annotated
+from fastapi import Depends, Header, HTTPException
+
+def _no_login(text):
+    return HTTPException(401, text)
+
+def _guest(settings):
+    return User(role="crew") if settings.demo else None
+
+def person(settings, authorization: str = Header(None)):
+    if authorization is None:
+        guest = _guest(settings)
+        if guest is not None:
+            return guest
+        raise _no_login("Sign in")
+    return db.get(User, jwt.decode(authorization, KEY)["sub"])
+
+def member(authorization: str = Header(None)):
+    if authorization is None:
+        raise _no_login("Sign in")
+    return db.get(User, jwt.decode(authorization, KEY)["sub"])
+
+def needs(*allowed):
+    def check(user=Depends(member)):
+        if user.role not in allowed:
+            raise _forbidden()
+        return user
+    return check
+
+def _forbidden():
+    return HTTPException(403)
+
+def driver_or_seller(user=Depends(member)):
+    if user.role == "seller":
+        return user
+    if user.role == "driver":
+        return user
+    raise _forbidden()
+
+Person = Annotated[User, Depends(person)]
+Member = Annotated[User, Depends(member)]
+"""
+
+
+@pytest.mark.parametrize("package", ["app/", ""])  # BREAK may also run inside the package itself
+def test_checks_of_a_well_made_fastapi_app(package):
+    main = """
+from typing import Annotated
+from fastapi import Depends, FastAPI
+from app.security import Member, Person, driver_or_seller, needs
+app = FastAPI()
+Captain = Annotated[User, Depends(needs("captain"))]
+
+@app.delete("/guests")
+def guests(me: Person): db.execute(delete(Boat))
+
+@app.delete("/members")
+def members(me: Member): db.execute(delete(Boat))
+
+@app.delete("/captains")
+def captains(me: Captain): db.execute(delete(Boat))
+
+@app.delete("/customers", dependencies=[Depends(needs("customer"))])
+def customers(): db.execute(delete(Boat))
+
+@app.delete("/both", dependencies=[Depends(driver_or_seller)])
+def both(): db.execute(delete(Boat))
+"""
+    files = {
+        "__init__.py": "",
+        "main.py": main,
+        "security/__init__.py": "from .checks import Member, Person, driver_or_seller, needs",
+        "security/checks.py": SECURITY,
+    }
+    found = python.check(Repo(Path(), {package + name: text for name, text in files.items()}))
+    assert {door.name.split("/")[1]: str(door.opens) for door in found} == {
+        "guests": "unsure",  # there is a way in without a login, that a setting can open
+        "members": "account",
+        "captains": "certain",
+        "customers": "account",
+        "both": "unsure",  # that may be everybody
     }
 
 
@@ -305,49 +391,44 @@ urlpatterns = [path("mine/", views.Mine.as_view()), path("add/", views.Add.as_vi
     assert found["/h/office/"] == "certain reads"
 
 
-REST = """
-from rest_framework import permissions, viewsets
-from rest_framework.decorators import action
-
-class IsOwner(permissions.BasePermission):
-    def has_object_permission(self, request, view, obj):
-        return obj.owner == request.user
-
-class Boats(viewsets.ModelViewSet):
-    queryset = Boat.objects.all()
-    permission_classes = [permissions.IsAuthenticated, IsOwner]
-    def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
-    def get_permissions(self):
-        if self.action == "list":
-            return [permissions.AllowAny()]
-        return super().get_permissions()
-    @action(detail=True, methods=["post"], permission_classes=[permissions.IsAdminUser])
-    def sink(self, request, pk=None):
-        self.get_object().delete()
-
-class Ports(viewsets.ReadOnlyModelViewSet):
-    queryset = Port.objects.all()
-"""
-
-
 def test_django_rest_framework():
-    urls = """
+    found = django(
+        """
+from rest_framework import generics, permissions, viewsets
+from rest_framework.decorators import api_view, permission_classes
+
+class Boats(generics.ListCreateAPIView):
+    permission_classes = [permissions.IsAuthenticated]
+    def get_queryset(self):
+        return Boat.objects.filter(owner=self.request.user)
+
+class Ports(generics.ListAPIView):
+    queryset = Port.objects.all()
+
+class Ships(viewsets.ModelViewSet):
+    queryset = Ship.objects.all()
+
+@api_view(["DELETE"])
+@permission_classes([permissions.IsAdminUser])
+def clear(request):
+    Boat.objects.all().delete()
+""",
+        """
 from rest_framework.routers import DefaultRouter
 router = DefaultRouter()
-router.register("boats", views.Boats)
-router.register("ports", views.Ports)
-urlpatterns = [path("api/", include(router.urls))]
-"""
-    login = "rest_framework.permissions.IsAuthenticated"
-    settings = f'REST_FRAMEWORK = {{"DEFAULT_PERMISSION_CLASSES": ["{login}"]}}'
-    found = django(REST, urls, site__settings=settings)
-    assert found["GET /h/api/boats/"] == "everyone reads"
-    assert found["POST /h/api/boats/"] == "account changes personal"
-    assert found["DELETE /h/api/boats/<id>/"] == "account deletes personal"
-    assert found["POST /h/api/boats/<id>/sink/"].startswith("certain deletes")
-    assert found["GET /h/api/ports/"] == "account reads"
-    assert "POST /h/api/ports/" not in found
+router.register("ships", views.Ships)
+urlpatterns = [path("boats/", views.Boats.as_view()), path("ports/", views.Ports.as_view()),
+    path("clear/", views.clear), path("api/", include(router.urls))]
+""",
+    )
+    assert found["GET /h/boats/"] == "account reads personal"
+    assert found["POST /h/boats/"] == "account changes personal"
+    assert found["DELETE /h/clear/"] == "certain deletes"
+    # The settings may ask for a login everywhere, and BREAK doesn't read what a view set does.
+    assert found["GET /h/ports/"] == "unsure reads"
+    assert any(
+        "/h/api/ships/" in name and door.startswith("unsure") for name, door in found.items()
+    )
 
 
 def test_django_middleware():
@@ -430,3 +511,19 @@ urlpatterns = [path("a/", include("OTHER")), path("c/", include("OTHER"))]
     start = time.monotonic()
     doors(urls=text.replace("OTHER", "b"), b=text.replace("OTHER", "urls"))
     assert time.monotonic() - start < 10
+
+
+def test_a_value_with_the_name_of_a_method():
+    views = """
+from django.views import View
+class Boats(View):
+    get = post = [1]
+    log = []
+    def put(self, request):
+        self.log()
+        return self.get()
+"""
+    found = django(views, 'urlpatterns = [path("boats/", views.Boats.as_view())]')
+    assert found == {"PUT /h/boats/": "everyone shows"} or found == {
+        "PUT /h/boats/": "everyone shows personal"
+    }

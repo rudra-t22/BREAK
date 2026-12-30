@@ -11,7 +11,7 @@ from breaksec.doors import _python_words as w
 from breaksec.doors._door import Door
 from breaksec.doors._python_checks import make_door
 from breaksec.doors._python_gate import OPEN, UNSURE, Gate, both
-from breaksec.doors._python_reader import Reader, Story, TooMuchCode
+from breaksec.doors._python_reader import Env, Reader, Story, TooMuchCode
 
 
 class Streamlit:
@@ -47,10 +47,8 @@ class Streamlit:
 
     def _navigation(self, path: str, script: t.Function) -> list[str]:
         """The file of each st.Page("orders.py"), of which the main script makes a menu"""
-        calls = [
-            n for n in t.everything(self.app.trees[path]) if isinstance(n, ast.Call) and n.args
-        ]
-        files = [t.text_of(n.args[0]) for n in calls if w.last(n) == "Page"]
+        calls = [n for n in t.everything(self.app.trees[path]) if w.last(n) == "Page"]
+        files = [t.text_of(n.args[0]) for n in calls if getattr(n, "args", None)]
         return [normpath(join(dirname(path), file)) for file in files if file]
 
     def _door(self, name: str, path: str, script: t.Function, gate: Gate) -> Door:
@@ -59,15 +57,11 @@ class Streamlit:
             story = self.reader.read(path, script)
         except (TooMuchCode, RecursionError):
             gate, story = both(gate, UNSURE), Story()
-        inputs = [
-            n for n in t.walk(script) if w.last(n) == "text_input" and isinstance(n, ast.Call)
-        ]
-        if any(re.search(r"(?i)\bcode\b", w.words(n)) for n in inputs) and "stop" in t.names(
-            script
-        ):
+        asked = [w.words(n) for n in t.walk(script) if w.last(n) == "text_input"]
+        if re.search(r"(?i)\bcode\b", " ".join(asked)) and "stop" in t.names(script):
             gate = both(gate, UNSURE)  # it only goes on with the code of an invitation
         line = next(filter(_calls, script.body)).lineno
-        return make_door("GET", name, True, gate, [story], path, line)
+        return make_door(Env("GET"), name, True, gate, story, (path, line))
 
 
 def _calls(node: ast.stmt) -> bool:

@@ -138,7 +138,7 @@ class Reader:
         if story.passes.opens is not Opens.EVERYONE or not self.refuses(path, t.walk(function)):
             return story.passes
         ways_out = [value for value, gate in story.returns if gate.opens is Opens.EVERYONE]
-        if story.kind and all(getattr(v, "value", None) in (None, False) for v in ways_out):
+        if story.kind and not any(map(w.is_something, ways_out)):
             return story.passes  # `if not token: return None`: here a login is optional
         return replace(UNSURE, personal=story.passes.personal)
 
@@ -314,7 +314,7 @@ class Reading:
         if t.dotted(call).startswith("super.") and self.written_in:
             parents = self.app.parents(self.path, self.written_in)[1:]
             own = [(file, p) for file, p in parents if isinstance(p, ast.ClassDef)]
-            return self.app.member(*own[0], w.last(call)) if own else None
+            return self.app.method(*own[0], w.last(call)) if own else None
         return self.app.called(self.path, call, self.around, bool(self.kind(_before(call))))
 
     def inside(self, call: ast.Call, found: tuple[str, t.Function]) -> Story:

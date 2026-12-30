@@ -82,7 +82,7 @@ class Django:
             node = node.elts[0]
         if text := t.text_of(node):
             return self.app.module_file(text, path)
-        file, rest = self.app.trace(path, t.dotted(node))
+        file, rest = self.app.trace(path, t.dotted(node) or "a list")
         return file if file and not rest else None
 
     def _list(self, path: str, name: str, prefix: str, depth: int) -> Iterator[Address]:
@@ -133,7 +133,7 @@ class Django:
         else:
             found = list(self._patterns(path, view.args[0], url, depth + 1))
             name = t.text_of(view.args[0]) or t.dotted(view.args[0])
-            if not found:
+            if not found and not name.startswith("django."):
                 name = re.sub(r"[^\w.]", "", name)[:60] or "another package"
                 self.reader.notes.append(f"NOT CHECKED: the addresses that {name} adds")
             yield from found
@@ -199,7 +199,7 @@ class Django:
                 gates.append(self._permissions(listed))
             story = self.reader.read(path, function, {}, env)
             gate = both(*gates)
-            found.append(make_door(method, a.url, not rest, gate, [story], path, function.lineno))
+            found.append(make_door(env, a.url, not rest, gate, story, (path, function.lineno)))
         return share_personal(found)
 
     def _class(self, a: Address, path: str, node: ast.ClassDef) -> list[Door]:
@@ -209,30 +209,32 @@ class Django:
         rest = any(map(_REST.search, library))
         ready = _ready(library)
         methods = [m for m in ("GET", "POST", "PUT", "PATCH", "DELETE")
-                   if m in ready or self.app.member(path, node, m.lower())]  # fmt: skip
+                   if m in ready or self.app.method(path, node, m.lower())]  # fmt: skip
         if any(name.endswith("ViewSet") for name in library):
             self.reader.notes.append("NOT CHECKED: what the view sets of Django REST framework do")
-            return [Door(a.url, "address", UNSURE.opens, Does.CHANGES, path, node.lineno)]
+            methods = []
+        if not methods:
+            return [Door(a.url, "address", UNSURE.opens, Does.SHOWS, path, node.lineno)]
         found = []
         for method in methods:
             env = Env(method, node)
-            handler = self.app.member(path, node, method.lower())
+            handler = self.app.method(path, node, method.lower())
             marks = handler[1].decorator_list if handler else []
             gates = [self.checks.decorator(handler[0], d, env) for d in marks]
             gates += [*self._around(a, env, node), *self._class_gates(parents, env)]
             if rest:
                 there = self.app.member(path, node, "permission_classes")
-                changed = self.app.member(path, node, "get_permissions")
+                changed = self.app.method(path, node, "get_permissions")
                 gates.append(self._permissions(there[1] if there and not changed else None))
             # self.request.user.orders.all(), or form.instance.owner = self.request.user
             steps = ("get_object", "get_queryset", "form_valid", "perform_create")
-            helpers = [f for s in steps if (f := self.app.member(path, node, s))]
+            helpers = [f for s in steps if (f := self.app.method(path, node, s))]
             own = any("user" in t.names(f) for _, f in helpers)
-            more = [Act(ready.get(method, Does.SHOWS), OPEN, own)]
+            more = (Act(ready.get(method, Does.SHOWS), OPEN, own),)
             kinds = {"self.get_object": "mine"} if own else {}
             story = self.reader.read(*handler, kinds, env) if handler else Story()
-            gate, line = both(*gates), node.lineno
-            found.append(make_door(method, a.url, not rest, gate, [story], path, line, more))
+            gate = both(*gates)
+            found.append(make_door(env, a.url, not rest, gate, story, (path, node.lineno), more))
         return share_personal(found)
 
     def _class_gates(self, parents: list, env: Env) -> Iterator[Gate]:
@@ -253,7 +255,7 @@ class Django:
             elif re.search(r"View$|ViewSet$", item):
                 return
             elif item == "UserPassesTestMixin":
-                test = self.app.member(*parents[0], "test_func")
+                test = self.app.method(*parents[0], "test_func")
                 proof = self.reader.read(*test, {}, env).truthy if test else OPEN
                 yield UNSURE if proof == OPEN else proof
             elif item.endswith("Mixin") and w.CHECK_NAME.search(item):

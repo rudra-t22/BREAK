@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable
 from dataclasses import replace
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Does, Door
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both, either
-from breaksec.doors._python_reader import Act, Env, Reader, Reading, Story
+from breaksec.doors._python_reader import Env, Reader, Reading, Story
 
 _LOGIN = re.compile(
     r"^(fresh_|async_)?login_required$|^(jwt|auth|token|session)_required$|^requires_auth$"
@@ -95,19 +94,18 @@ class Checks:
 
 
 def make_door(
-    method: str,
+    env: Env,
     url: str,
     page: bool,
     gate: Gate,
-    stories: list[Story],
-    path: str,
-    line: int,
-    more: Iterable[Act] = (),
+    story: Story,
+    place: tuple[str, int],
+    more: tuple = (),
 ) -> Door:
     """The door, from the checks around it and from what its code does."""
-    acts = [*(act for story in stories for act in story.acts), *more]
+    method, acts = env.method, [*story.acts, *more]
     acts = [a for a in acts if not a.log] or acts
-    seen = answers(stories)
+    seen = answers(story)
     if method == "GET" and any(a.does is Does.READS for a in acts):
         # Everyone sees this page, and an admin also gets a button to delete: it is open to all.
         acts = [a for a in acts if a.does is Does.READS or both(seen, a.gate) == seen]
@@ -119,14 +117,13 @@ def make_door(
     if opens is OPEN.opens and w.URL_CODE.search(url):
         opens = UNSURE.opens  # an invitation: only for people who have the link
     name, kind = (url, "page") if page and method == "GET" else (f"{method} {url}", "address")
-    return Door(name, kind, opens, worst, path, line, personal)
+    return Door(name, kind, opens, worst, *place, personal)
 
 
-def answers(stories: list[Story]) -> Gate:
+def answers(story: Story) -> Gate:
     """What is proven where the page gives its answer? Sending somebody away is no answer."""
-    returns = [r for story in stories for r in story.returns]
-    good = [(v, g) for v, g in returns if v is not None and not w.sends_away(v)]
-    return either(g for _, g in good or returns)
+    good = [(v, g) for v, g in story.returns if v is not None and not w.sends_away(v)]
+    return either(g for _, g in good or story.returns)
 
 
 def share_personal(doors: list[Door]) -> list[Door]:

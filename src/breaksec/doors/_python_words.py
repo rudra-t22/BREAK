@@ -13,7 +13,7 @@ from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, UNSURE, 
 # The visitor
 VISITOR = re.compile(
     r"^(flask_login|flask_security|flask_jwt_extended|quart_auth)\.(\w+\.)?current_user$"
-    r"|(^|\.)get_jwt(_identity)?$"
+    r"|(^|\.)get_jwt(_identity)?$|_auth\.current_user$"
     r"|(^|\.)(request|context|websocket|connection)\.(state\.)?user$"
     r"|^(streamlit|st)\.(experimental_)?user$|^(flask\.)?g\.(user|current_user|person|member)$"
 )
@@ -156,6 +156,11 @@ def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
         return UNSURE if other_kind else CERTAIN
     # `user.id == user_id` with a number from the address: only the visitor's own page
     return PERSONAL if other_kind or re.search(r"(?i)id$|^(email|username|sub|)$", field) else LOGIN
+
+
+def is_something(value: ast.expr | None) -> bool:
+    """Not `return None` or `return False`"""
+    return not (value is None or isinstance(value, ast.Constant) and not value.value)
 
 
 def is_secret(node: ast.expr) -> bool:

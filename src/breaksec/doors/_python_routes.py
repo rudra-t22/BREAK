@@ -88,7 +88,7 @@ class Routes:
         """@app.before_request, @app.middleware("http") and app.add_middleware(LoginOnly)"""
         how, watch = w.last(call), ""
         if how == "add_middleware" and isinstance(node, ast.ClassDef):
-            method = self.app.member(file, node, "dispatch")
+            method = self.app.method(file, node, "dispatch")
             if not method:
                 return
             file, node = method
@@ -169,7 +169,7 @@ class Routes:
                 gate = both(*gates, own)
             except (TooMuchCode, RecursionError):
                 gate, story = UNSURE, Story()
-            found.append(make_door(method, url, page, gate, [story], path, function.lineno))
+            found.append(make_door(env, url, page, gate, story, (path, function.lineno)))
         return share_personal(found)
 
     # FastAPI's Depends
@@ -216,7 +216,7 @@ class Routes:
         file, node = found
         made = isinstance(wanted, ast.Call)  # Depends(require_role("admin")): that makes the check
         if isinstance(node, ast.ClassDef):
-            method = self.app.member(file, node, "__call__" if made else "__init__")
+            method = self.app.method(file, node, "__call__" if made else "__init__")
             if not method:
                 return OPEN, ""
             file, node = method

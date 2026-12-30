@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from posixpath import dirname
+from posixpath import commonprefix, dirname
 
 from breaksec.checks.python import _tree as t
 from breaksec.models import Repo
@@ -59,9 +59,8 @@ class PythonApp:
         for node in t.everything(tree):
             if isinstance(node, ast.ImportFrom):
                 module = _absolute(path, node)
-                imports.update(
-                    (a.asname or a.name, f"{module}.{a.name}".lstrip(".")) for a in node.names
-                )
+                for a in node.names:
+                    imports[a.asname or a.name] = f"{module}.{a.name}".lstrip(".")
             elif isinstance(node, ast.Import):
                 for a in node.names:
                     first = a.name.split(".")[0]
@@ -79,17 +78,12 @@ class PythonApp:
         repo says "app". It is the first word of the most imports that fit when we leave it out."""
         if "__init__.py" not in self.trees:
             return
-        names = Counter(
-            full.split(".")[0]
-            for imports in self.imports.values()
-            for full in imports.values()
-            if full.count(".") > 1 and ".".join(full.split(".")[1:-1]) in self.modules
-        )
-        for name, _ in names.most_common(1):
-            if name not in self.modules:
-                for module, files in list(self.modules.items()):
-                    self.modules[f"{name}.{module}"] = files
-                self.modules[name] = ["__init__.py"]
+        used = [full.split(".") for names in self.imports.values() for full in names.values()]
+        fits = (full[0] for full in used if ".".join(full[1:-1]) in self.modules)
+        name = next((name for name, _ in Counter(fits).most_common(1)), "")
+        if name and name not in self.modules:
+            self.modules.update({f"{name}.{m}": files for m, files in self.modules.items()})
+            self.modules[name] = ["__init__.py"]
 
     def module_file(self, module: str, near: str = "") -> str | None:
         """The file of `app.deps`. With several, the one that shares most folders with `near`.
@@ -101,7 +95,7 @@ class PythonApp:
             inside = f"{near}/".startswith(f"{root}/") and f"{root}/__init__.py" not in self.trees
             if not root or not near or inside:
                 files.append(file)
-        return max(files, key=lambda f: (_shared(f, near), -len(f)), default=None)
+        return max(files, key=lambda f: (len(commonprefix([f, near])), -len(f)), default=None)
 
     def trace(self, path: str, name: str) -> tuple[str, str]:
         """Follow imports: `deps.db` in main.py -> ("app/deps.py", "db"). The file is "" for a
@@ -112,8 +106,7 @@ class PythonApp:
             if first in self.values.get(path, {}) or not {first, "*"} & set(imports):
                 return path, name
             full = imports[first] if first in imports else f"{imports['*'][:-1]}{first}"
-            parts = [*full.split("."), *filter(None, [rest])]
-            parts = ".".join(parts).split(".")
+            parts = f"{full}.{rest}".rstrip(".").split(".")
             for i in range(len(parts), 0, -1):
                 file = self.module_file(".".join(parts[:i]), path)
                 if file and file != path:
@@ -169,6 +162,10 @@ class PythonApp:
                         return file, part.value
         return None
 
+    def method(self, path: str, node: ast.ClassDef, name: str) -> tuple[str, t.Function] | None:
+        found = self.member(path, node, name)
+        return found if found and isinstance(found[1], t.Function) else None
+
     def called(
         self, path: str, call: ast.Call, around: ast.ClassDef | None, known: bool
     ) -> tuple[str, t.Function] | None:
@@ -177,7 +174,7 @@ class PythonApp:
         name = t.dotted(call.func)
         first, _, last = name.rpartition(".")
         if first in ("self", "cls"):
-            return self.member(path, around, last) if around else None
+            return self.method(path, around, last) if around else None
         base = call.func
         while isinstance(base, ast.Attribute):
             base = base.value
@@ -213,13 +210,3 @@ def _absolute(path: str, node: ast.ImportFrom) -> str:
     folder = dirname(path).split("/") if dirname(path) else []
     folder = folder[: len(folder) - node.level + 1]
     return ".".join([*folder, *([node.module] if node.module else [])])
-
-
-def _shared(a: str, b: str) -> int:
-    """How many folders two paths have in common"""
-    count = 0
-    for one, two in zip(a.split("/"), b.split("/"), strict=False):
-        if one != two:
-            break
-        count += 1
-    return count
