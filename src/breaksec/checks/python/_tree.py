@@ -50,7 +50,15 @@ def _parse(text: str) -> ast.Module | None:
         with warnings.catch_warnings():  # odd escapes in scanned code must not print
             warnings.simplefilter("ignore")
             return ast.parse(text.removeprefix("\ufeff"))
-    except (SyntaxError, RecursionError, MemoryError, ValueError):
+    except (SyntaxError, RecursionError, ValueError):
+        return None
+    except MemoryError as error:
+        # Code that is nested too deeply raises this too, with the message "... too complex to
+        # parse". When memory really is short, it must end the check with a warning. Otherwise
+        # this check would leave the file out, and unreadable.py, in another process, could read
+        # it and say nothing.
+        if "too complex" not in str(error):
+            raise
         return None
 
 

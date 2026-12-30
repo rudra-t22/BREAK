@@ -1,5 +1,6 @@
 """Programs that BREAK starts must end together with BREAK, also when it is killed."""
 
+import ctypes
 import os
 import signal
 import subprocess
@@ -10,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from breaksec import processes
+from breaksec import check_runner, processes
+from breaksec.models import Repo
 from breaksec.processes import run_program
 
 SRC = Path(processes.__file__).parents[1]
@@ -89,6 +91,163 @@ def test_programs_end_when_break_is_killed(tmp_path, how):
             parent.kill()
         parent.wait(10)
     assert wait_until(lambda: all_stopped(beats), 5)
+
+
+def alive(pid: int) -> bool:
+    if sys.platform != "win32":  # not on Windows, where os.kill ends the process
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # may only wait for it
+    if not handle:
+        return False
+    running = kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0x102  # still waiting
+    kernel32.CloseHandle(ctypes.c_void_p(handle))
+    return running
+
+
+# A check that is stuck in a slow pattern, which no thread of its process can interrupt. Left
+# alone it takes minutes.
+STUCK = r"""
+import os, re
+from pathlib import Path
+
+def check(repo):
+    Path("pid.part").write_text(str(os.getpid()))
+    os.replace("pid.part", "pid")
+    re.match(r"(a+)+$", "a" * 32 + "b")
+    return []
+"""
+# Plays the part of BREAK. The folder has no Git, so nothing else is started before the check.
+RUN_CHECKS = """
+from pathlib import Path
+from breaksec.check_runner import run_checks
+from breaksec.models import Repo
+
+if __name__ == "__main__":
+    run_checks(Repo(Path.cwd(), {}), ["stuck_check"])
+"""
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["kill"] if sys.platform == "win32" else ["kill", "terminate", "hangup"],
+)
+def test_check_processes_end_when_break_is_killed(tmp_path, how):
+    (tmp_path / "stuck_check.py").write_text(STUCK)
+    (tmp_path / "parent.py").write_text(RUN_CHECKS)
+    env = os.environ | {"PYTHONPATH": os.pathsep.join([str(SRC), str(tmp_path)])}
+    parent = subprocess.Popen(
+        [sys.executable, "parent.py"], cwd=tmp_path, env=env, stderr=subprocess.PIPE
+    )
+    pid = 0
+    try:
+        assert wait_until((tmp_path / "pid").exists, 30)
+        pid = int((tmp_path / "pid").read_text())
+        time.sleep(0.5)  # now it is inside the slow pattern
+        assert alive(pid)
+        if how == "hangup":
+            parent.send_signal(signal.SIGHUP)
+        elif how == "terminate":
+            parent.terminate()
+        else:
+            parent.kill()
+        parent.wait(30)
+        assert wait_until(lambda: not alive(pid), 10), "the check process is still running"
+        assert b"Traceback" not in parent.communicate(timeout=30)[1]
+    finally:
+        parent.kill()
+        if pid and alive(pid):
+            os.kill(pid, signal.SIGTERM if sys.platform == "win32" else signal.SIGKILL)
+
+
+# Plays the part of BREAK in a terminal of its own, and presses Ctrl+C while a check runs. BREAK
+# itself only notes it here, so that we can see what the check process made of it.
+PRESS = """
+import ctypes, os, signal, sys, threading, time
+from pathlib import Path
+from breaksec.check_runner import run_checks
+from breaksec.models import Repo
+
+pressed = []
+
+def press():
+    while not Path("pid").exists():
+        time.sleep(0.05)
+    if sys.platform == "win32":
+        ctypes.WinDLL("kernel32").GenerateConsoleCtrlEvent(0, 0)  # to all in this console
+    else:
+        os.killpg(0, signal.SIGINT)
+
+if __name__ == "__main__":
+    if sys.platform == "win32":  # a test run can have it switched off
+        ctypes.WinDLL("kernel32").SetConsoleCtrlHandler(None, False)
+    signal.signal(signal.SIGINT, lambda *args: pressed.append(1))
+    threading.Thread(target=press, daemon=True).start()
+    warnings = []  # the checks run in a thread of their own, as in a scan
+    check = lambda: warnings.extend(run_checks(Repo(Path.cwd(), {}), ["wait_check"])[1])
+    work = threading.Thread(target=check)
+    work.start()
+    while work.is_alive():
+        work.join(0.2)
+    print(warnings, len(pressed))
+"""
+WAIT = """
+import os, time
+from pathlib import Path
+
+def check(repo):
+    Path("pid").write_text(str(os.getpid()))
+    time.sleep(2)
+    return []
+
+def not_checked(repo):
+    return ["checked"]
+"""
+
+
+def test_check_processes_ignore_ctrl_c(tmp_path):
+    (tmp_path / "wait_check.py").write_text(WAIT)
+    (tmp_path / "parent.py").write_text(PRESS)
+    env = os.environ | {"PYTHONPATH": os.pathsep.join([str(SRC), str(tmp_path)])}
+    own = {"start_new_session": True}
+    if sys.platform == "win32":
+        hidden = subprocess.STARTUPINFO(dwFlags=subprocess.STARTF_USESHOWWINDOW)
+        own = {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": hidden}
+    done = subprocess.run(
+        [sys.executable, "parent.py"], cwd=tmp_path, env=env, capture_output=True, timeout=60, **own
+    )
+    assert done.stdout.strip() == b"['checked'] 1", done.stderr
+    assert b"Traceback" not in done.stderr
+
+
+def test_a_check_process_whose_start_is_cut_off_ends_quietly(capfd):
+    ours, theirs = check_runner._PROCESSES.Pipe()
+    worker = check_runner._PROCESSES.Process(target=check_runner._work, args=(theirs, 10**9))
+    worker.start()
+    theirs.close()
+    ours.close()  # BREAK is gone before it sent the repo
+    worker.join(30)
+    assert worker.exitcode == 0
+    assert "Traceback" not in capfd.readouterr().err
+
+
+def test_no_new_check_process_while_break_is_ending(tmp_path, monkeypatch):
+    for name in ("end_first", "end_second"):
+        (tmp_path / f"{name}.py").write_text("import os\ndef check(repo):\n    os._exit(0)\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    started = []
+    give = check_runner._give
+    monkeypatch.setattr(check_runner, "_give", lambda c, todo: started.append(1) or give(c, todo))
+    ended = type("Ended", (), {"is_alive": lambda self: False})()
+    monkeypatch.setattr(check_runner.threading, "main_thread", lambda: ended)
+    _, warnings = check_runner.run_checks(Repo(Path(), {}), ["end_first", "end_second"])
+    assert len(started) == 1
+    assert len(warnings) == 2
 
 
 def test_a_normal_run_returns_status_and_output(tmp_path):

@@ -7,6 +7,8 @@ closed window. So the operating system has to notice it for us:
   Windows ends the whole job when BREAK ends.
 - macOS and Linux: BREAK holds one end of a pipe that closes by itself when BREAK ends.
   A tiny shell next to the program waits for that, and then ends the program's whole group.
+
+The same holds for the processes that run the Python checks (see check_runner.py).
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 
@@ -34,6 +36,9 @@ exec 3<&0 </dev/null
 (read -r _ <&3; kill -s KILL 0) >/dev/null 2>&1 &
 exec "$@" 3<&-
 """
+
+# For a process that is not ours to start with a shell. It waits until its input closes.
+_WATCH_OTHER = 'read -r _; kill -s KILL "$1"'
 
 _job_lock = threading.Lock()
 _job_tried = False
@@ -89,6 +94,32 @@ def _end_if_larger(limit: int) -> None:
     os._exit(1)
 
 
+def end_with_us(pid: int) -> Callable[[], None]:
+    """macOS and Linux: end the process `pid`, which BREAK started, when BREAK ends. A shell does
+    it, because a process that is busy with a slow pattern can't watch for that itself.
+
+    Returns what calls the watch off. Call it while the process has not been waited for, so that
+    its number can't belong to another process by then. On Windows the job does all of this: see
+    end_children_with_us, which must come before the process starts.
+    """
+    if sys.platform != "win32":
+        with suppress(OSError):  # no shell: then the process is only ended while BREAK runs
+            watcher = subprocess.Popen(
+                [_SHELL, "-c", _WATCH_OTHER, "sh", str(pid)],
+                stdin=subprocess.PIPE,  # only BREAK holds the other end
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,  # Ctrl+C must not end the watcher
+            )
+
+            def call_off() -> None:
+                watcher.kill()  # before its input closes, or it would act
+                watcher.communicate()
+
+            return call_off
+    return lambda: None
+
+
 def run_program(
     cmd: Sequence[str], cwd: Path, timeout: float, env: Mapping[str, str] | None = None
 ) -> tuple[int, bytes, bytes]:
@@ -97,7 +128,7 @@ def run_program(
     Several threads can call this at the same time.
     """
     if sys.platform == "win32":
-        _end_children_with_us()
+        end_children_with_us()
         return _run(cmd, cwd, timeout, env, subprocess.DEVNULL)
     # If one of them is missing, start the command directly: it gives the usual error.
     if not all(os.access(program, os.X_OK) for program in (_SHELL, cmd[0])):
@@ -143,12 +174,14 @@ def _kill_tree(proc: subprocess.Popen[bytes]) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
 
 
-def _end_children_with_us() -> None:
-    """Windows: join a job once, before the first program starts.
+def end_children_with_us() -> None:
+    """Windows: join a job once, before the first process starts. Elsewhere, do nothing.
 
     If Windows refuses, the scan still works: then a program can outlive BREAK, as before.
     """
     global _job_tried
+    if sys.platform != "win32":
+        return
     with _job_lock:
         if not _job_tried:
             _job_tried = True
