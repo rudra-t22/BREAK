@@ -383,3 +383,19 @@ def test_fix_keeps_what_the_first_scan_could_not_check(fixer, app, monkeypatch):
     _, result = cli.fix_repo(load_repo(app), approve=lambda _: True, write=False)
     assert result.findings == []
     assert missed in result.warnings
+
+
+def test_semgrep_never_loads_its_python_program(app, monkeypatch):
+    # Without this option, Semgrep imports the packages mcp and wcmatch, which have published
+    # security problems. docs/HOW-IT-WORKS.md says that BREAK doesn't use the affected parts.
+    commands = []
+
+    def run_program(cmd, *args):
+        commands.append(cmd)
+        return 0, b'{"results": [], "errors": []}', b""
+
+    monkeypatch.setattr(semgrep_runner, "run_program", run_program)
+    (app / "a.js").write_text("a();\n")
+    semgrep_runner.run_semgrep(load_repo(app))
+    assert commands
+    assert all(cmd[1] == "scan" and "--experimental" in cmd for cmd in commands)
