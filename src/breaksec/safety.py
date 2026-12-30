@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 from breaksec.languages import LANGUAGES, MANIFESTS
 from breaksec.models import Repo
 from breaksec.processes import run_program
+from breaksec.temp_copies import scan_folder
 
 MAX_FILE_BYTES = 1_000_000
 # Above this size, a file with very long lines is a library or a build result that a program
@@ -396,15 +397,15 @@ def git_tracked_files(root: Path) -> frozenset[str] | None:
         return None
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"}
-    with tempfile.TemporaryDirectory(prefix="breaksec-") as tmp:
-        ours = Path(tmp) / ".git"
+    with scan_folder(root) as tmp:
+        ours = tmp / ".git"
         (ours / "objects").mkdir(parents=True)
         (ours / "refs").mkdir()
         (ours / "HEAD").write_text("ref: refs/heads/main\n")
         (ours / "index").write_bytes(data)
         cmd = [git, "-c", "core.fsmonitor=false", f"--git-dir={ours}", f"--work-tree={tmp}"]
         try:
-            code, out, err = run_program([*cmd, "ls-files", "-z"], Path(tmp), 30, env)
+            code, out, err = run_program([*cmd, "ls-files", "-z"], tmp, 30, env)
         except (OSError, subprocess.TimeoutExpired):
             return None
     # Git can print an error, leave files out, and still report success.

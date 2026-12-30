@@ -188,6 +188,7 @@ def test_progress_counts_up_to_the_end(runs, monkeypatch):
 
 def test_ctrl_c_stops_all_parts(monkeypatch, tmp_path):
     monkeypatch.setattr(semgrep_runner.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))  # where Windows has them
     monkeypatch.setattr(semgrep_runner, "PART_BYTES", 0)
     started = []
 
@@ -206,7 +207,7 @@ def test_ctrl_c_stops_all_parts(monkeypatch, tmp_path):
         run_semgrep(Repo(Path(), {f"{i}.js": f"a({i})" for i in range(50)}), tell)
     assert time.monotonic() - start < 5
     assert len(started) <= semgrep_runner._process_count()
-    assert list(tmp_path.iterdir()) == []  # no copies of the code stay behind
+    assert not list(tmp_path.rglob("breaksec-scan-*"))  # no copies of the code stay behind
 
 
 def test_the_number_of_processes_fits_the_computer(monkeypatch):
