@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Kayak Dock</title>
+<h1>Come aboard</h1>
+<% if (error) { %><p><%= error %></p><% } %>
+<form method="post" action="/login">
+  <input name="email" type="email" placeholder="Email">
+  <input name="password" type="password" placeholder="Password">
+  <button>Log in</button>
+  <button formaction="/signup">Create account</button>
+</form>

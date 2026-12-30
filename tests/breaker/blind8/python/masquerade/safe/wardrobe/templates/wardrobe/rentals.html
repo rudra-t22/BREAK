@@ -1,0 +1,5 @@
+<!doctype html>
+<title>My rentals</title>
+{% for rental in object_list %}
+  <p><a href="{% url 'rental' rental.pk %}">{{ rental.costume.name }}</a>, {{ rental.days }} days</p>
+{% endfor %}

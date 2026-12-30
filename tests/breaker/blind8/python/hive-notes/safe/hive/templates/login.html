@@ -1,0 +1,7 @@
+<!doctype html>
+<title>Hive Notes</title>
+{% for message in get_flashed_messages() %}<p>{{ message }}</p>{% endfor %}
+<form method="post">
+  <input name="email" type="email"><input name="password" type="password">
+  <button>Log in</button> <button name="register" value="1">Register</button>
+</form>

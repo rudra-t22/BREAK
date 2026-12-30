@@ -1,0 +1,19 @@
+<!doctype html>
+<title><%= boat.name %></title>
+<h1><%= boat.name %></h1>
+<p><%= (boat.hourly_cents / 100).toFixed(2) %> per hour</p>
+<form method="post" action="/bookings">
+  <input type="hidden" name="boat_id" value="<%= boat.id %>">
+  <input name="day" type="date" required>
+  <select name="hours"><option>1</option><option>2</option><option>4</option><option>8</option></select>
+  <input name="vests" type="number" value="1">
+  <input name="phone" placeholder="Phone">
+  <button>Book</button>
+</form>
+<h2>Trip notes</h2>
+<% notes.forEach((n) => { %>
+  <article><b><%= n.author %></b><p><%- n.body.replace(/\n/g, "<br>") %></p></article>
+<% }) %>
+<form method="post" action="/boats/<%= boat.id %>/notes">
+  <textarea name="body"></textarea><button>Share note</button>
+</form>

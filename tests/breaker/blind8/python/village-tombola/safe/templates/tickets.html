@@ -1,0 +1,13 @@
+<!doctype html>
+<title>My tickets</title>
+<h1>Hello {{ person.name }}</h1>
+<ul>
+  {% for p in purchases %}<li>{{ p.tickets }} tickets ({{ p.state }})</li>{% endfor %}
+</ul>
+<form method="post" action="/buy"><input name="tickets" type="number" value="5"><button>Buy</button></form>
+<form method="post" action="/free-tickets"><input name="code"><button>Use a code</button></form>
+<form method="post" action="/claim"><input name="code"><button>Claim a prize</button></form>
+<script>
+  const summary = {{ purchases|length|tojson }};
+  document.title = `My tickets (${summary})`;
+</script>

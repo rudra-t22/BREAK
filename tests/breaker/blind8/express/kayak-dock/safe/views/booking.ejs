@@ -1,0 +1,6 @@
+<!doctype html>
+<title>Your booking</title>
+<h1>Booking #<%= booking.id %></h1>
+<p><%= booking.day %>, <%= booking.hours %> hours, <%= booking.vests %> vests</p>
+<p>Pay <%= (booking.total_cents / 100).toFixed(2) %> at the dock.</p>
+<p>We will call <%= booking.phone %> if the wind picks up.</p>

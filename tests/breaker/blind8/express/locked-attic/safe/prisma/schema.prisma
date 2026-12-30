@@ -1,0 +1,46 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model Player {
+  id        Int       @id @default(autoincrement())
+  email     String    @unique
+  passHash  String
+  isKeeper  Boolean   @default(false)
+  bookings  Booking[]
+}
+
+model Room {
+  id           Int       @id @default(autoincrement())
+  name         String
+  story        String    @db.Text
+  pricePerHead Int
+  maxPlayers   Int
+  bookings     Booking[]
+}
+
+model Booking {
+  id        Int      @id @default(autoincrement())
+  player    Player   @relation(fields: [playerId], references: [id])
+  playerId  Int
+  room      Room     @relation(fields: [roomId], references: [id])
+  roomId    Int
+  startsAt  DateTime
+  headcount Int
+  total     Int
+  paid      Boolean  @default(false)
+  checkoutId String?
+
+  @@unique([roomId, startsAt])
+}
+
+model Voucher {
+  code    String    @id
+  amount  Int
+  spentAt DateTime?
+}

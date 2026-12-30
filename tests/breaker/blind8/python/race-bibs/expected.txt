@@ -1,0 +1,5 @@
+runners/views.py:23 t07
+runners/views.py:52 t09
+runners/views.py:80 t12
+runners/hooks.py:12 t06
+runners/templatetags/cheer.py:9 t11

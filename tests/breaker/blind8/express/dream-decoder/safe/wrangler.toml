@@ -1,0 +1,12 @@
+name = "dream-decoder"
+main = "src/index.tsx"
+compatibility_date = "2024-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dreams"
+database_id = "7b0c55aa-0000-4c1d-9d5e-1f2e3d4c5b6a"
+
+[vars]
+MODEL = "gpt-4o-mini"
+# OPENAI_API_KEY is stored with: wrangler secret put OPENAI_API_KEY

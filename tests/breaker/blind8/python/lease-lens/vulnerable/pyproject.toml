@@ -1,0 +1,13 @@
+[project]
+name = "lease-lens"
+version = "0.2.0"
+description = "Upload a rental contract and ask questions about it"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi[standard]==0.115.4",
+  "itsdangerous==2.2.0",
+  "motor==3.6.0",
+  "openai==1.54.3",
+  "passlib[bcrypt]==1.7.4",
+  "pypdf==5.1.0",
+]
