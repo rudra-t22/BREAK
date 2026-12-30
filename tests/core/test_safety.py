@@ -446,3 +446,14 @@ def test_a_refused_write_leaves_nothing_behind(repo_dir):
         write_file(load_repo(repo_dir), "a.ts", "new")
     assert [p.name for p in repo_dir.iterdir()] == ["a.ts"]
     (repo_dir / "a.ts").chmod(0o666)
+
+
+@pytest.mark.parametrize("kind", ["worktree", "index"])
+def test_the_warning_says_why_git_files_are_unknown(tmp_path, kind):
+    if kind == "worktree":  # also a submodule: .git is a file that points elsewhere
+        (tmp_path / ".git").write_text("gitdir: /somewhere/else\n")
+    else:  # as with index.skipHash: no checksum at the end
+        (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "index").write_bytes(b"DIRC" + (2).to_bytes(4, "big") + bytes(24))
+    warning = next(w for w in safety.load_repo(tmp_path).warnings if "Git tracks" in w)
+    assert ("Git worktree or submodule" if kind == "worktree" else "index.skipHash") in warning

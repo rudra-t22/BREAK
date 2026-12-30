@@ -227,7 +227,8 @@ def load_repo(path: Path) -> Repo:
     warnings: list[str] = []
     tracked = git_tracked_files(root)
     if tracked is None:
-        warnings.append("could not read which files Git tracks, so that was not checked")
+        why = _why_untracked(root)
+        warnings.append(f"could not read which files Git tracks, so that was not checked{why}")
     if any(_is_skipped_code(p) for p in tracked or ()):
         names = ", ".join(sorted(SKIP_DIRS - {".git"}))
         warnings.append(f"Git tracks code in a folder that BREAK skips ({names})")
@@ -325,6 +326,43 @@ def find_program(name: str, forbidden: Path) -> str | None:
     return None
 
 
+def _git_top(root: Path) -> Path | None:
+    """The folder of the Git repo that root is in, or None."""
+    return next((p for p in [root, *root.parents] if os.path.lexists(p / ".git")), None)
+
+
+def _why_untracked(root: Path) -> str:
+    """The usual reasons why git_tracked_files gives up, for the warning."""
+    if (top := _git_top(root)) is None:
+        return ""
+    dot_git, index = top / ".git", top / ".git" / "index"
+    if not _is_link(dot_git) and dot_git.is_file():
+        return (
+            " (this is a Git worktree or submodule: its .git is a file that points to another "
+            "folder, which BREAK does not follow)"
+        )
+    if _is_link(dot_git) or _is_link(index) or not index.is_file():
+        return ""
+    try:
+        data = _read_limited(index, MAX_INDEX_BYTES)
+    except (OSError, ValueError):
+        return ""
+    if _is_readable_index(data):
+        return ""
+    return (
+        " (Git's list of files has a format that BREAK does not read, as with index.skipHash, "
+        "index version 4 or SHA-256 repos)"
+    )
+
+
+def _is_readable_index(data: bytes) -> bool:
+    # An ordinary index ends with a SHA-1 of the rest. In a SHA-256 repo it doesn't, and Git
+    # would read nonsense. Version 4 is compressed: a tiny file could fill our memory.
+    version = int.from_bytes(data[4:8], "big")
+    checksum = hashlib.sha1(data[:-20], usedforsecurity=False).digest()
+    return version in (2, 3) and checksum == data[-20:]
+
+
 def git_tracked_files(root: Path) -> frozenset[str] | None:
     """List the files Git tracks under root. None means we could not find out.
 
@@ -332,7 +370,7 @@ def git_tracked_files(root: Path) -> frozenset[str] | None:
     runs in the scanned repo: we copy only its index, the list of tracked files, into
     an empty Git folder of our own.
     """
-    top = next((p for p in [root, *root.parents] if os.path.lexists(p / ".git")), None)
+    top = _git_top(root)
     if top is None:
         return frozenset()  # not a Git repo, so nothing is tracked
     git = find_program("git", top)  # the whole repo is untrusted, also if we scan one folder
@@ -354,11 +392,7 @@ def git_tracked_files(root: Path) -> frozenset[str] | None:
         data = _read_limited(index, MAX_INDEX_BYTES)
     except (OSError, ValueError):
         return None
-    # An ordinary index ends with a SHA-1 of the rest. In a SHA-256 repo it doesn't, and Git
-    # would read nonsense. Version 4 is compressed: a tiny file could fill our memory.
-    version = int.from_bytes(data[4:8], "big")
-    checksum = hashlib.sha1(data[:-20], usedforsecurity=False).digest()
-    if version not in (2, 3) or checksum != data[-20:]:
+    if not _is_readable_index(data):
         return None
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env |= {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"}
