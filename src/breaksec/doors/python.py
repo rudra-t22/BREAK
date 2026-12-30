@@ -21,9 +21,13 @@ def _read(repo: Repo) -> tuple[list[Door], list[str]]:
             return [], []
         reader = Reader(app)
         checks = Checks(reader)
-        django = Django(reader, checks)
-        doors = [*Routes(reader, checks).doors(), *django.doors(), *Streamlit(reader).doors()]
-        _last.update(repo=repo, doors=list(dict.fromkeys(doors)), notes=django.notes)
+        doors = [
+            *Routes(reader, checks).doors(),
+            *Django(reader, checks).doors(),
+            *Streamlit(reader).doors(),
+        ]
+        notes = list(dict.fromkeys(reader.notes))
+        _last.update(repo=repo, doors=list(dict.fromkeys(doors)), notes=notes)
     return _last["doors"], _last["notes"]
 
 

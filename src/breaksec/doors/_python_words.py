@@ -74,9 +74,6 @@ _ORDINARY = re.compile(
     r"|avatar|status|language|balance|credits?|points|user|account|person|customer|member|student"
     r"|auth)$|_(at|on|count)$|^get_|^to_dict$|^(data|key|value)$"
 )
-_NEGATIVE = re.compile(
-    r"(?i)banned|blocked|disabled|deleted|suspended|locked|inactive|anonymous|expired|pending"
-)
 _FIXED = re.compile(r"^[A-Z][A-Z0-9_]+$|settings|config|secrets|environ|getenv")  # ADMIN_EMAILS
 
 # Checks
@@ -135,8 +132,8 @@ def about_visitor(field: str | None, truth: bool, forbids: bool) -> Gate:
     """`if user.is_active`: a login. `if user.is_warden`: only certain people."""
     if field is None:
         return OPEN
-    if _NEGATIVE.search(field):  # `if user.is_anonymous: abort(401)`
-        return LOGIN if "anonymous" in field.lower() and not truth else OPEN
+    if "anonymous" in field:  # `if user.is_anonymous: abort(401)`
+        return OPEN if truth else LOGIN
     if not truth:
         return OPEN
     if ROLE.search(field):
@@ -261,23 +258,8 @@ def does(call: ast.Call, on_row: bool, sql: str) -> Does | None:
     return Does.READS if reads(call) else None
 
 
-def only_words(node: ast.expr | None) -> bool:
-    """Is this answer the same for everybody, such as render(request, "login.html")?"""
-    names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} if node else set()
-    if isinstance(node, ast.Call):
-        names -= {t.dotted(node.func).split(".")[0], "request"}
-    return not names - {"jsonify", "JSONResponse", "Response", "_", "status"}
-
-
 def sends_away(node: ast.expr | None) -> bool:
     """redirect(..), ("no", 401), HttpResponseForbidden()"""
-    if isinstance(node, ast.Tuple):
-        numbers = node.elts
-    elif isinstance(node, ast.Call):
-        numbers = [k.value for k in node.keywords if k.arg in ("status", "status_code", "code")]
-    else:
-        return False
-    values = [n.value for n in numbers if isinstance(n, ast.Constant)]
-    return bool(_SENDS_AWAY.search(last(node))) or any(
-        isinstance(v, int) and v >= 400 for v in values
-    )
+    parts = [*getattr(node, "elts", []), *(k.value for k in getattr(node, "keywords", []))]
+    errors = [v for p in parts if isinstance(v := getattr(p, "value", None), int) and v >= 400]
+    return isinstance(node, ast.Tuple | ast.Call) and bool(errors or _SENDS_AWAY.search(last(node)))

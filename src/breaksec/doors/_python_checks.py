@@ -85,22 +85,12 @@ class Checks:
     def hook(self, path: str, function: t.Function, watch: str, env: Env) -> Gate:
         """A middleware: what is proven where it calls the page (`watch`)? Or a function that Flask
         runs before each page: it goes on to the page only if this returns nothing."""
-
-        def ways(env: Env) -> Gate:
-            story = self.reader.read(path, function, {}, env, watch, 1)
-            if watch:
-                return either(story.reached)
-            empty = [g for v, g in story.returns if getattr(v, "value", v) is None]
-            return either(empty) if empty else UNSURE
-
-        # First without the address. If there is a way without any check then, it is open for every
-        # address, and we don't have to look again for each of them.
-        gate = ways(Env(env.method))
-        if gate == OPEN or gate.opens is CERTAIN.opens:
-            return gate
+        story = self.reader.read(path, function, {}, env, watch, 1)
+        empty = [g for v, g in story.returns if getattr(v, "value", v) is None]
+        gate = either(story.reached if watch else empty) if watch or empty else UNSURE
         if gate == UNSURE and not self.reader.refuses(path, t.walk(function)):
             return OPEN  # it only treats some addresses in another way, such as their language
-        return ways(env)
+        return gate
 
 
 def make_door(
@@ -121,12 +111,10 @@ def make_door(
 
 
 def answers(stories: list[Story]) -> Gate:
-    """What is proven where the page gives its answer? Sending somebody away is no answer, and
-    a text that is the same for everybody only counts if there is nothing else."""
+    """What is proven where the page gives its answer? Sending somebody away is no answer."""
     returns = [r for story in stories for r in story.returns]
     good = [(v, g) for v, g in returns if v is not None and not w.sends_away(v)]
-    telling = [(v, g) for v, g in good if not w.only_words(v)]
-    return either(g for _, g in (telling or good or returns))
+    return either(g for _, g in good or returns)
 
 
 def share_personal(doors: list[Door]) -> list[Door]:

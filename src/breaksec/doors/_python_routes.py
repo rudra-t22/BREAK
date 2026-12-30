@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from breaksec.checks.python import _tree as t
@@ -35,7 +34,6 @@ class Part:
 
     is_app: bool
     prefix: str = ""
-    name: str = ""  # of a Flask blueprint
     checks: list[tuple[str, ast.Call]] = field(default_factory=list)  # Depends(..)
     hooks: list[tuple[str, t.Function, str]] = field(default_factory=list)  # and the call to watch
     parent: Key | None = None
@@ -67,10 +65,9 @@ class Routes:
 
     def _part(self, path: str, node: ast.Assign | ast.AnnAssign, call: ast.Call) -> None:
         if w.last(call) in _APPS | _PARTS:
-            name = t.text_of(call.args[0]) if call.args else ""
             prefix = self._prefix(path, call) or ""
             checks = _depends(path, t.keyword(call, "dependencies"))
-            part = Part(w.last(call) in _APPS, prefix, name, checks)
+            part = Part(w.last(call) in _APPS, prefix, checks)
             self.parts.update(((path, t.dotted(x)), part) for x in targets(node))
 
     def _prefix(self, path: str, call: ast.Call) -> str | None:
@@ -91,7 +88,7 @@ class Routes:
         """@app.before_request, @app.middleware("http") and app.add_middleware(LoginOnly)"""
         how, watch = w.last(call), ""
         if how == "add_middleware" and isinstance(node, ast.ClassDef):
-            method = self.app.method(file, node, "dispatch")
+            method = self.app.member(file, node, "dispatch")
             if not method:
                 return
             file, node = method
@@ -131,47 +128,22 @@ class Routes:
                         # function. So only those below it count.
                         below = [x for x in node.decorator_list[place + 1 :] if not _is_route(x)]
                         if _is_route(d):
-                            found += self._door(path, node, d, d.args[:1], _methods(d), below)
+                            found += self._door(path, node, d, below)
                 elif isinstance(node, ast.Call) and w.last(node) in (
                     "add_url_rule",
                     "add_resource",
                 ):
-                    found += self._added(path, node)
+                    self.reader.notes.append(
+                        f"NOT CHECKED: addresses that {path} adds in another way"
+                    )
         return found
 
-    def _added(self, path: str, call: ast.Call) -> Iterator[Door]:
-        """api.add_resource(Boats, "/x") and app.add_url_rule("/x", view_func=Boats.as_view("y"))"""
-        named = t.keyword(call, "view_func")
-        views = [x for x in [*call.args, named] if x and not self.app.text(path, x)]
-        urls = [x for x in call.args if self.app.text(path, x)]
-        for view in views:
-            there = self.app.find(path, t.dotted(view).removesuffix(".as_view"))
-            if there and isinstance(there[1], t.Function):
-                below = there[1].decorator_list
-                yield from self._door(*there, call, urls, _methods(call), below)
-            elif there and isinstance(there[1], ast.ClassDef):  # each method is a door
-                below = []
-                for name in ("decorators", "method_decorators"):
-                    if shared := self.app.attribute(*there, name):
-                        below += getattr(shared[1], "elts", [])
-                for name in sorted(_METHODS):
-                    if method := self.app.method(*there, name):
-                        own = [*below, *method[1].decorator_list]
-                        yield from self._door(*method, call, urls, [name.upper()], own)
-
     def _door(
-        self,
-        path: str,
-        function: t.Function,
-        route: ast.Call,
-        urls: list[ast.expr],
-        methods: list[str],
-        decorators: list[ast.expr],
+        self, path: str, function: t.Function, route: ast.Call, decorators: list[ast.expr]
     ) -> list[Door]:
         key = self.key(path, route.func.value)
-        given = urls or [t.keyword(route, "path")]
-        texts = [text for u in given if (text := self.app.text(path, u)) is not None]
-        if not key and not any(text.startswith("/") for text in texts):
+        text = self.app.text(path, route.args[0] if route.args else t.keyword(route, "path"))
+        if not key and not (text or "").startswith("/"):
             return []  # @mock.patch("os.remove")
         prefix, parts, checks = "", [], _depends(path, t.keyword(route, "dependencies"))
         around = key
@@ -184,33 +156,29 @@ class Routes:
         # If we don't know in which app this is, a hook of any app may protect it.
         lost = not parts or not self.parts[parts[-1]].is_app
         others = [h for p in self.parts.values() if lost and p.is_app for h in p.hooks]
-        blueprint = self.parts[key].name if key and not self.parts[key].is_app else ""
-        endpoint = f"{blueprint}.{function.name}" if blueprint else function.name
         page = any(isinstance(n, ast.Call) and _PAGE.search(t.dotted(n)) for n in t.walk(function))
         page = page or "HTMLResponse" in t.names(route)
         found = []
-        for text in texts or [""]:
-            url = "/" + _URL_PART.sub(r"<\1>", (prefix + text)[:300]).lstrip("/")
-            for method in methods:
-                self.reader.next_door()
-                env = Env(method)
-                try:
-                    gates = [self.checks.decorator(path, d, env) for d in decorators]
-                    gates += [self.dependency(file, d)[0] for file, d in checks]
-                    asked = Env(method, url, endpoint)  # only the hooks look at the address
-                    gates += [self.checks.hook(*h, asked) for h in hooks]
-                    gates += [UNSURE for h in others if self.checks.hook(*h, asked) != OPEN]
-                    kinds, own = self.parameters(path, function)
-                    story = self.reader.read(path, function, kinds, env)
-                    gate = both(*gates, own)
-                except (TooMuchCode, RecursionError):
-                    gate, story = UNSURE, Story()
-                if gate == OPEN and w.URL_CODE.search(url):
-                    gate = UNSURE  # an invitation: only for people who have the link
-                name, kind = (
-                    (url, "page") if page and method == "GET" else (f"{method} {url}", "address")
-                )
-                found.append(make_door(name, kind, gate, [story], path, function.lineno))
+        url = "/" + _URL_PART.sub(r"<\1>", (prefix + (text or ""))[:300]).lstrip("/")
+        for method in _methods(route):
+            self.reader.next_door()
+            env = Env(method)
+            try:
+                gates = [self.checks.decorator(path, d, env) for d in decorators]
+                gates += [self.dependency(file, d)[0] for file, d in checks]
+                gates += [self.checks.hook(*h, env) for h in hooks]
+                gates += [UNSURE for h in others if self.checks.hook(*h, env) != OPEN]
+                kinds, own = self.parameters(path, function)
+                story = self.reader.read(path, function, kinds, env)
+                gate = both(*gates, own)
+            except (TooMuchCode, RecursionError):
+                gate, story = UNSURE, Story()
+            if gate == OPEN and w.URL_CODE.search(url):
+                gate = UNSURE  # an invitation: only for people who have the link
+            name, kind = (
+                (url, "page") if page and method == "GET" else (f"{method} {url}", "address")
+            )
+            found.append(make_door(name, kind, gate, [story], path, function.lineno))
         return share_personal(found)
 
     # FastAPI's Depends
@@ -258,7 +226,7 @@ class Routes:
         file, node = found
         made = isinstance(wanted, ast.Call)  # Depends(require_role("admin")): that makes the check
         if isinstance(node, ast.ClassDef):
-            method = self.app.method(file, node, "__call__" if made else "__init__")
+            method = self.app.member(file, node, "__call__" if made else "__init__")
             if not method:
                 return OPEN, ""
             file, node = method

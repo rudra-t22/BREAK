@@ -131,7 +131,7 @@ class PythonApp:
         first, _, method = rest.partition(".")
         node = self.values.get(file, {}).get(first)
         if method:
-            return self.method(file, node, method) if isinstance(node, ast.ClassDef) else None
+            return self.member(file, node, method) if isinstance(node, ast.ClassDef) else None
         return (file, node) if node else None
 
     def library_name(self, path: str, name: str) -> str:
@@ -158,17 +158,12 @@ class PythonApp:
         add(path, node)
         return found
 
-    def method(self, path: str, node: ast.ClassDef, name: str) -> tuple[str, t.Function] | None:
+    def member(self, path: str, node: ast.ClassDef, name: str) -> tuple[str, ast.AST] | None:
+        """A method, or the value of `name = ...`, in the class or in one that it is made from"""
         for file, item in self.parents(path, node):
             for part in getattr(item, "body", []):
                 if isinstance(part, t.Function) and part.name == name:
                     return file, part
-        return None
-
-    def attribute(self, path: str, node: ast.ClassDef, name: str) -> tuple[str, ast.expr] | None:
-        """The value of `name = ...` in the class or in a class that it is made from."""
-        for file, item in self.parents(path, node):
-            for part in getattr(item, "body", []):
                 if isinstance(part, ast.Assign | ast.AnnAssign) and part.value:
                     if t.dotted(targets(part)[0]) == name:
                         return file, part.value
@@ -182,7 +177,7 @@ class PythonApp:
         name = t.dotted(call.func)
         first, _, last = name.rpartition(".")
         if first in ("self", "cls"):
-            return self.method(path, around, last) if around else None
+            return self.member(path, around, last) if around else None
         base = call.func
         while isinstance(base, ast.Attribute):
             base = base.value
