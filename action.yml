@@ -11,7 +11,7 @@ inputs:
   fail-on:
     description: >-
       "findings" fails if BREAK finds a problem or could not check everything.
-      "never" only reports.
+      "never" only reports. The step still fails if BREAK itself fails.
     default: findings
 
 outputs:
@@ -69,10 +69,20 @@ runs:
         token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
         test "${#token}" -eq 32
         code=0
+        log="$RUNNER_TEMP/breaksec-scan.log"
         echo "::stop-commands::$token"
-        "$breaksec" scan "$folder" --plain --details 2>&1 || code=$?
+        "$breaksec" scan "$folder" --plain --details >"$log" 2>&1 || code=$?
+        cat "$log"
         echo
         echo "::$token::"
+
+        # A scan that ran to its end prints this line. Exit code 2 alone can't say whether parts
+        # were not checked or BREAK failed. A file name can't fake it: it never fills a line.
+        last='^[0-9]+ finding\(s\)\. BREAK looks for specific known mistakes\. A clean result does not mean secure\.$'
+        if ! tr -d '\r' <"$log" | grep -E "$last" >/dev/null; then
+          echo "::error::BREAK failed, so nothing was checked (exit code $code). See this step's log."
+          exit 2
+        fi
 
         case "$code" in
           0) result=clean ;;

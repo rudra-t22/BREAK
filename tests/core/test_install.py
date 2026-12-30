@@ -6,6 +6,7 @@ The installer must keep the user's PATH, and never touch a file or folder that i
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,9 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from ruamel.yaml import YAML
+
+from breaksec import report
+from breaksec.models import ScanResult
 
 ROOT = Path(__file__).parents[2]
 spec = importlib.util.spec_from_file_location("install", ROOT / "installer" / "install.py")
@@ -281,9 +285,13 @@ def test_workflows_are_hardened(file):
     content = YAML(typ="safe").load(text)
     assert "secrets" not in re.sub(r"#.*", "", text)
     assert "pull_request_target" not in text
-    jobs = content["jobs"].values() if "jobs" in content else [content["runs"]]
+    jobs = list(content["jobs"].values()) if "jobs" in content else [content["runs"]]
     if "jobs" in content:
         assert content["permissions"] == {}
+        # A job that only calls a workflow of this repo can't have steps or a time limit.
+        calls = [job for job in jobs if "uses" in job]
+        assert all(job["uses"].startswith("./.github/workflows/") for job in calls)
+        jobs = [job for job in jobs if "uses" not in job]
         assert all("timeout-minutes" in job for job in jobs)
     for step in (step for job in jobs for step in job["steps"]):
         # Text from outside, put into a script, could add commands to it.
@@ -302,7 +310,14 @@ def test_only_the_publish_job_can_prove_who_it_is():
     assert release["jobs"]["publish"]["environment"] == "pypi"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+# What a scan that ran to its end prints last, as report.py writes it.
+LAST_LINE = report.footer(ScanResult([])).splitlines()[-1]
+
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+@needs_bash
 @pytest.mark.parametrize(
     ("code", "fail_on", "path", "exit_code", "result"),
     [
@@ -319,6 +334,25 @@ def test_only_the_publish_job_can_prove_who_it_is():
 )
 def test_the_action(tmp_path, code, fail_on, path, exit_code, result):
     """Run its real script with a fake BREAK, which prints a hostile file name."""
+    run_the_action(tmp_path, code, fail_on, path, exit_code, result, LAST_LINE)
+
+
+@needs_bash
+@pytest.mark.parametrize("code", [1, 2])
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "breaksec: internal error (MemoryError)",
+        # A file of the scanned repo can be called like the last line, but its line goes on.
+        f"{LAST_LINE}:3  [auto-fix] breaksec.t09.math-random-code",
+        f"warning: {LAST_LINE}",
+    ],
+)
+def test_the_action_fails_if_break_itself_fails(tmp_path, code, printed):
+    run_the_action(tmp_path, code, "never", ".", 2, "", printed)
+
+
+def run_the_action(tmp_path, code, fail_on, path, exit_code, result, last):
     bash = shutil.which("bash")
     if sys.platform == "win32":  # there, bash can also be the one of WSL, a different computer
         folders = Path(shutil.which("git") or "").parents
@@ -329,7 +363,9 @@ def test_the_action(tmp_path, code, fail_on, path, exit_code, result):
     (tmp_path / "work" / "app").mkdir(parents=True)
     fake = tmp_path / "breaksec" / "bin" / "breaksec"
     fake.parent.mkdir(parents=True)
-    fake.write_text(f"#!/bin/sh\necho '::add-mask::x'\nexit {code}\n", newline="\n")
+    printed = shlex.quote(last)
+    script_text = f"#!/bin/sh\necho '::add-mask::x'\nprintf '%s\\r\\n' {printed}\nexit {code}\n"
+    fake.write_text(script_text, newline="\n")
     fake.chmod(0o755)
     output = tmp_path / "output"
     env = {
@@ -443,3 +479,30 @@ def test_uninstall_does_not_follow_a_link_out_of_its_folder(tmp_path, monkeypatc
     install.uninstall(folder)
     assert not folder.exists()
     assert (outside / "photo.jpg").exists()
+
+
+def test_python_m_ignores_the_folders_of_pythonpath_as_the_command_does(tmp_path):
+    (tmp_path / "argparse.py").write_text("print('PLANTED')\nraise SystemExit(7)\n")
+    env = os.environ | {"PYTHONPATH": os.pathsep.join([".", str(ROOT / "src")])}
+    command = [sys.executable, "-P", "-m", "breaksec", "--version"]
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "PLANTED" not in done.stdout
+    assert done.stdout.startswith("BREAK ")
+
+
+def test_publishing_needs_the_tests_of_the_same_commit():
+    release = YAML(typ="safe").load(_read(".github/workflows/release.yml"))
+    ci = YAML(typ="safe").load(_read(".github/workflows/ci.yml"))
+    jobs = release["jobs"]
+    # A workflow of this repo, called like this, runs on the commit that is being released.
+    assert jobs["test"] == {
+        "uses": "./.github/workflows/ci.yml",
+        "permissions": {"contents": "read"},
+    }
+    assert jobs["build"]["needs"] == "test"
+    assert jobs["publish"]["needs"] == "build"
+    assert all("always()" not in str(job.get("if")) for job in jobs.values())
+    assert "workflow_call" in ci["on"]
+    # Else a push to main while releasing would cancel the release's tests, or the other way.
+    assert "github.workflow" in ci["concurrency"]["group"]

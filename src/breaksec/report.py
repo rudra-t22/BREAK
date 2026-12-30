@@ -131,16 +131,52 @@ DOORS_NOTE = (
 )
 
 
+def _for_github(text: str) -> str:
+    """GitHub obeys "##[" anywhere in a line of a log."""
+    return text.replace("##[", "## [")
+
+
 def door_name(door: Door) -> str:
     """The door's name, without a secret key that somebody wrote into its address."""
     pieces = re.split(r"([/ ?&=])", door.name)  # the signs stay, between the parts
     name = "".join("(secret hidden)" if secret_provider(part) else part for part in pieces)
     # A database address with its password has "/" inside, so no single part shows it.
-    return "(secret hidden)" if secret_provider(name) else name
+    return "(secret hidden)" if secret_provider(name) else _for_github(name)
+
+
+# The words that BREAK itself puts before the name from the repo, such as "POST " or
+# "read and add to table ". The rest of the name is the repo's.
+_OWN_WORDS = re.compile(
+    r"((?:[A-Z]+ |form in |(?:read|add to|change|delete from|call)\b[a-z ,]*?"
+    r"(?:table|view|function|collection|database path|storage folder|storage bucket) )?)(.*)",
+    re.DOTALL,
+)
+_NO_NAME = re.compile(
+    r"[a-z ,]+ (?:every collection|the whole Realtime Database|all uploaded files|uploaded files)"
+)
+# No spaces or quotes, and the signs that addresses use
+_PLAIN_NAME = re.compile(r"[\w.\-\[\]()@$+:<>{}*~%/?=&|^!,;]{0,200}", re.ASCII)
+_WORDS_IN_PART, _WORDS_IN_NAME = 6, 12
+# A word, also inside camelCase: "deleteTheUsers" is three words (as in prompt.py).
+_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+
+
+def name_for_ai(door: Door) -> str:
+    """For JSON, which AI tools read: a name that could be a sentence to them is left out."""
+    name = door_name(door)
+    if _NO_NAME.fullmatch(name):
+        return name
+    words, theirs = _OWN_WORDS.fullmatch(name).groups()
+    theirs_without_ours = theirs.replace("(secret hidden)", "")
+    counts = [len(_WORD.findall(part)) for part in theirs_without_ours.split("/")]
+    plain = _PLAIN_NAME.fullmatch(theirs_without_ours)
+    if plain and max(counts) <= _WORDS_IN_PART and sum(counts) <= _WORDS_IN_NAME:
+        return name
+    return f"{words}(unusual name)"
 
 
 def door_place(door: Door) -> str:
-    return f"{printable_name(door.path)}:{door.line}"
+    return f"{_for_github(printable_name(door.path))}:{door.line}"
 
 
 def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
@@ -161,5 +197,7 @@ def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
 
 
 def doors_as_json(doors: list[Door], warnings: list[str]) -> str:
-    found = [{**asdict(door), "name": door_name(door), "look": door.look} for door in doors]
-    return json.dumps({"doors": found, "warnings": warnings, "note": DOORS_NOTE}, indent=2)
+    found = [{**asdict(door), "name": name_for_ai(door), "look": door.look} for door in doors]
+    text = json.dumps({"doors": found, "warnings": warnings, "note": DOORS_NOTE}, indent=2)
+    # "\u0023" means "#" in JSON: paths keep their value, and GitHub sees no "##[".
+    return text.replace("##[", "#\\u0023[")

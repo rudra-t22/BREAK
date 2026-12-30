@@ -75,7 +75,9 @@ def test_supported_apps_have_no_warning(app):
 
 @pytest.mark.parametrize("text", ["[]", "{", '{"dependencies": 3}', "[" * 100_000])
 def test_a_broken_package_file_does_not_stop_the_scan(app, text):
-    assert not_covered(load_repo(app(a_dot_ts=CODE, package_dot_json=text))) == []
+    warnings = not_covered(load_repo(app(a_dot_ts=CODE, package_dot_json=text)))
+    # Valid JSON with odd content is read; what can't be read is said.
+    assert len(warnings) == (0 if "dependencies" in text else 1)
 
 
 def test_python_files_are_only_parsed_in_the_process_with_a_time_limit():
@@ -122,3 +124,30 @@ def test_a_code_file_keeps_its_byte_order_mark(app):
     # A fix is compared with the file on disk, byte for byte.
     folder = app(a_dot_js="\ufeff" + CODE)
     assert load_repo(folder).files["a.js"].startswith("\ufeff")
+
+
+@pytest.mark.parametrize("text", ["{ not json", "[]", "[" * 100_000, ""])
+def test_a_package_json_that_cant_be_read_is_not_silent(app, capsys, text):
+    folder = app(a_dot_js=CODE, package_dot_json=text)
+    assert cli.main(["scan", str(folder)]) == 2
+    assert "could not read package.json" in capsys.readouterr().out
+
+
+def test_many_unreadable_package_files_give_one_short_warning(app):
+    files = {f"p{i}__package_dot_json": "{" for i in range(50)}
+    repo = load_repo(app(a_dot_js=CODE, **files))
+    (warning,) = [w for w in not_covered(repo) if "package.json" in w]
+    assert "and 47 more" in warning
+    assert len(warning) < 500
+
+
+def test_the_name_of_an_unreadable_package_file_is_made_safe():
+    repo = Repo(Path(), {"a.js": CODE, "x\x1b[2J" + "y" * 5000 + "/package.json": "{"})
+    (warning,) = [w for w in not_covered(repo) if "package.json" in w]
+    assert "\x1b" not in warning
+    assert len(warning) < 500
+
+
+def test_broken_package_files_of_tests_and_of_no_dependencies_are_fine(app):
+    folder = app(a_dot_js=CODE, package_dot_json="{}", tests__broken__package_dot_json="{")
+    assert not_covered(load_repo(folder)) == []

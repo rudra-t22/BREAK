@@ -11,6 +11,7 @@ import secrets
 import stat
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -146,15 +147,27 @@ def project_id(key: bytes, root: Path) -> str:
     return digest(key, "project", os.path.normcase(str(root.resolve())))
 
 
+def _key(home: Path, *, signed: bool) -> bytes | None:
+    """This user's key. It is made on the first run, when nothing is signed with one yet."""
+    path = home / "key"
+    for _ in range(20):
+        key = _read(path, 32)
+        if signed or (key is not None and len(key) == 32):
+            return key  # a key that signed something is never replaced
+        if key is None:
+            own = lambda name, flags: os.open(name, flags, 0o600)  # noqa: E731
+            with suppress(FileExistsError), open(path, "xb", opener=own) as stream:
+                stream.write(secrets.token_bytes(32))
+        else:
+            time.sleep(0.05)  # another run may be writing it at this moment
+    _write(home, path, secrets.token_bytes(32))  # left half made by a run that was killed
+    return _read(path, 32)
+
+
 def load(root: Path, *others: Path) -> State:
     home = _directory(root, *others)
     data = _read(home / "dismissals.dat", LIMIT)
-    path = home / "key"
-    key = _read(path, 32)
-    if key is None and data is None:
-        key = secrets.token_bytes(32)
-        with open(path, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
-            stream.write(key)
+    key = _key(home, signed=data is not None)
     if key is None or len(key) != 32:
         raise ValueError("Missing or damaged key")
     projects = _parse(key, data) if data is not None else {}

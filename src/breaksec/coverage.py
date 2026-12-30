@@ -13,7 +13,7 @@ import json
 from pathlib import PurePosixPath
 
 from breaksec.models import Repo
-from breaksec.safety import CODE_SUFFIXES
+from breaksec.safety import CODE_SUFFIXES, is_test_code, printable_name
 
 MAIN_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma", ".rules", ".html"}
 # Languages in which BREAK looks for some mistakes only: what it does there
@@ -77,22 +77,42 @@ def not_covered(repo: Repo) -> list[str]:
                 f"NOT CHECKED: {count} {language} file(s). BREAK can't read {language}, so it "
                 "knows nothing about that part of your app"
             )
-    reasons = {PACKAGES[name] for name in _packages(repo) if name in PACKAGES}
+    packages, unreadable = _packages(repo)
+    reasons = {PACKAGES[name] for name in packages if name in PACKAGES}
     if any(path.endswith((".rules", "database.rules.json")) for path in repo.files):
         reasons.discard(_FIREBASE)  # threat 14 judges that file
+    if unreadable:
+        reasons.add(_unreadable(unreadable))
     return warnings + [f"ONLY PARTLY CHECKED: {reason}" for reason in sorted(reasons)]
 
 
-def _packages(repo: Repo) -> set[str]:
-    """The npm packages that the app needs to run. Tools for developers don't count."""
+def _unreadable(paths: list[str]) -> str:
+    """One short line, however many files there are and whatever they are called."""
+    names = ", ".join(printable_name(path)[:100] for path in sorted(paths)[:3])
+    more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
+    return (
+        f"BREAK could not read package.json ({names}{more}), so it does not know which packages "
+        "are used there. Is it valid JSON?"
+    )
+
+
+def _packages(repo: Repo) -> tuple[set[str], list[str]]:
+    """The npm packages that the app needs to run, and the package.json files that could not
+    be read. Tools for developers don't count."""
     names: set[str] = set()
+    unreadable = []
     for path, text in repo.files.items():
         if PurePosixPath(path).name != "package.json":
             continue
         try:
-            dependencies = json.loads(text)["dependencies"]
-        except (ValueError, KeyError, TypeError, RecursionError):
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict):
+            if not is_test_code(path):  # tests often have broken files on purpose
+                unreadable.append(path)
             continue
+        dependencies = data.get("dependencies")
         if isinstance(dependencies, dict):
             names |= dependencies.keys()
-    return names
+    return names, unreadable

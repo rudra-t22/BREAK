@@ -1,14 +1,15 @@
-"""The command line: `breaksec scan`, `breaksec prompt` and `breaksec fix`.
+"""BREAK finds common security mistakes in web apps, and fixes the ones it can fix safely.
 
-Exit codes: 0 = nothing was found, and BREAK noticed nothing that it could not check;
-1 = findings left; 2 = BREAK failed, or found nothing but could not check everything (see the
-warnings). With scan --changed: 0 = nothing new, 1 = new findings, 2 = BREAK failed, or could
-not check everything.
+Exit codes of scan, prompt and fix: 0 = nothing was found, and BREAK noticed nothing that it could
+not check; 1 = there are problems, also if you dismissed them all; 2 = BREAK failed, or found
+nothing but could not check everything (see the warnings). With scan --changed: 0 = nothing new,
+1 = new problems, 2 = BREAK failed, or could not check everything. 130 = stopped with Ctrl+C.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections import Counter
@@ -18,6 +19,7 @@ from pathlib import Path
 from breaksec import __version__, local_state
 from breaksec.diff import unified_diff
 from breaksec.dismissals import (
+    count,
     fingerprints,
     only_new,
     read_scan,
@@ -74,6 +76,13 @@ def fix_repo(
         fix = propose(repo, finding)
         if fix is None:
             screen.note("No automatic fix. Follow the advice above.")
+            continue
+        if fix.path not in repo.files and os.path.lexists(repo.root / fix.path):
+            # The fixer thinks that there is no such file, so its text would replace yours.
+            screen.note(
+                f"No automatic fix: {printable_name(fix.path)} exists, but BREAK could not read "
+                "it. If it is not saved as UTF-8 text, save it that way and try again."
+            )
             continue
         if checked == MAX_FIXES:
             screen.note(
@@ -190,7 +199,7 @@ def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) ->
 
 
 def _exit_code(result: ScanResult) -> int:
-    if result.findings:
+    if result.findings or count(result):  # dismissed problems are still problems
         return 1
     return 2 if result.warnings else 0
 
@@ -312,16 +321,35 @@ def main(argv: list[str] | None = None) -> int:
     args = _arguments().parse_args(argv)
     use_safe_encoding()
     try:
-        return _run(args)
+        code = _run(args)
+        sys.stdout.flush()  # here, so that an error still gets our message and exit code
+        return code
+    except KeyboardInterrupt:  # Ctrl+C
+        print("breaksec: stopped.", file=sys.stderr)
+        return 130  # what programs use for "stopped by the user"
     except OSError as error:
         print(f"breaksec: {printable_name(str(error))}", file=sys.stderr)
+        _drop_output_that_cannot_be_written()
         return 2
     except Exception as error:  # Python would exit with 1, which means "findings left"
         print(f"breaksec: internal error ({type(error).__name__})", file=sys.stderr)
         return 2
 
 
+def _drop_output_that_cannot_be_written() -> None:
+    """If the reader has gone, as with `| head`, Python would fail again when it ends."""
+    try:
+        sys.stdout.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+
+
 def _run(args: argparse.Namespace) -> int:
+    # restore and dismissed also work after the folder is gone. These two can't.
+    needed = {"dismiss": "repo", "move-project": "destination"}.get(args.command)
+    if needed and not (folder := getattr(args, needed)).is_dir():
+        print(f"breaksec: not a folder: {printable_name(str(folder))}", file=sys.stderr)
+        return 2
     if args.command in {"dismiss", "dismissed", "restore", "move-project"}:
         try:
             return _manage(args)
@@ -330,6 +358,12 @@ def _run(args: argparse.Namespace) -> int:
                 "Could not read or save dismissals. Check the project and local data folder.",
                 file=sys.stderr,
             )
+            return 2
+    if args.command == "fix" and (patch := args.patch_out):
+        # Say it now, not after all the scans. _save_patch still refuses to overwrite.
+        if os.path.lexists(patch) or not patch.parent.is_dir():
+            why = "it exists already" if os.path.lexists(patch) else "there is no such folder"
+            print(f"breaksec: can't save {printable_name(str(patch))}: {why}", file=sys.stderr)
             return 2
     screen = Screen(args.plain)
     start = time.monotonic()

@@ -123,7 +123,7 @@ ANYONE WITH AN ACCOUNT can open these (2)
 ```
 
 It is a list to look through, not a list of mistakes. BREAK can miss a door or misread a check. It ends with exit
-code 0 if it could read everything, and with 2 if not.
+code 0 if BREAK noticed nothing that it could not read, and with 2 if it did, or if BREAK failed.
 
 After any fix, run your app's own tests. BREAK never runs them.
 
@@ -159,6 +159,9 @@ If you move the project, run `breaksec move-project OLD-FOLDER NEW-FOLDER`.
 | 1 | There are problems, also if you dismissed them all | There are new problems |
 | 2 | Nothing was found, but not everything was checked, or BREAK failed | Not everything was checked, or BREAK failed |
 
+`breaksec fix` and `breaksec prompt` use the codes of `scan`, counting what is left afterwards. So they also
+give 1 if you dismissed every problem. Stopping BREAK with Ctrl+C gives 130.
+
 ### On GitHub, for every change
 
 This repo is also a GitHub Action. Save this as `.github/workflows/breaksec.yml` in your project:
@@ -180,7 +183,8 @@ jobs:
 ```
 
 Replace `COMMIT` with the full id of a commit in this repo, so that the code you run can't change later.
-With `findings`, the job also fails if BREAK could not check everything.
+With `findings`, the job also fails if BREAK could not check everything. With `never`, the job still fails if
+BREAK itself fails, because then nothing was checked.
 
 ### In your AI coding tool
 
