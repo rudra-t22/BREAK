@@ -1,0 +1,298 @@
+"""The doors of JavaScript apps: who gets through, and what is behind them."""
+
+import time
+from pathlib import Path
+from textwrap import indent
+
+import pytest
+from cases import load_cases
+
+from breaksec.doors import Does, Opens, javascript
+from breaksec.models import Repo
+
+E, A, C, U = Opens.EVERYONE, Opens.ACCOUNT, Opens.CERTAIN, Opens.UNSURE
+BLIND = Path(__file__).parents[1] / "breaker"
+NEXT = {"package.json": '{"dependencies": {"next": "16.0.0"}}'}
+
+
+def doors(files):
+    return {d.name: d for d in javascript.check(Repo(Path(), files))}
+
+
+def handler(body, **more):
+    """One Next.js route with this code."""
+    body = indent(body, "  ")
+    files = {**NEXT, "app/api/boats/route.ts": f"export async function POST(req) {{\n{body}\n}}\n"}
+    return doors({**files, **more})["POST /api/boats"]
+
+
+SAVE = "await prisma.boat.update({ where: { id }, data: { price } });"
+LOGIN = "const session = await auth();\nif (!session) return new Response('', { status: 401 });\n"
+
+
+@pytest.mark.parametrize(
+    "check, opens",
+    [
+        ("", E),
+        (LOGIN, A),
+        ("const { userId } = await auth();\nif (!userId) redirect('/login');", A),
+        (LOGIN + "if (session.user.role !== 'vet') return new Response('', { status: 403 });", C),
+        (LOGIN + "if (!['vet', 'boss'].includes(session.user.role)) throw new Error('no');", C),
+        ("if (req.headers.get('x-key') !== process.env.CRON_SECRET) return new Response('', { status: 401 });", C),  # noqa: E501
+        # A check that lets the wrong people through, or nobody out
+        ("const session = await auth();\nif (session) return redirect('/home');", E),
+        ("const session = await auth();\nconsole.log(session.user.role === 'admin');", E),
+        ("const session = await auth();\nif (!session) console.log('nobody');", E),
+        ("const session = await auth();\nif (session.user.role === 'admin') return listAll();", E),
+        ("const session = await auth();\nif (!session && price > 5) return redirect('/login');", E),
+        (LOGIN + "if (session.user.role === 'banned') return new Response('', { status: 403 });", U),  # noqa: E501
+        (LOGIN + "if (session.user.role !== 'member') return new Response('', { status: 403 });", A),  # noqa: E501
+        # It only holds for some requests
+        (LOGIN + "if (price > 5) { if (session.user.role !== 'admin') return redirect('/'); }", A),
+        ("const boats = await getBoats(req.user?.id);\nif (!boats) return new Response('', { status: 404 });", E),  # noqa: E501
+        ("const me = await prisma.member.findUnique({ where: { id: req.user.id } });\n"
+         "if (!me.isKeeper) return new Response('', { status: 403 });", C),
+        ("[1].map((x) => { if (!session) throw new Error('Unauthorized'); });", E),
+        # Anyone can claim this
+        ("const { role } = await req.json();\nif (role !== 'admin') return new Response('', { status: 403 });", U),  # noqa: E501
+        ("const role = req.headers.get('x-role');\nif (role !== 'admin') return redirect('/');", U),
+        # A switch of the server is no secret
+        ("if (process.env.SHOP_OPEN !== '1') return new Response('', { status: 404 });", E),
+        ("if (!valid(price)) return new Response('', { status: 400 });", E),
+    ],
+)  # fmt: skip
+def test_who_can_open_it(check, opens):
+    found = handler(f"{check}\n{SAVE}")
+    assert (found.opens, found.does) == (opens, Does.CHANGES)
+
+
+@pytest.mark.parametrize(
+    "helper, use, opens",
+    [
+        ("const user = await currentUser(); if (!user) redirect('/login'); return user;", "await guard();", A),  # noqa: E501
+        ("const user = await currentUser(); if (user?.role !== 'vet') notFound();", "await guard();", C),  # noqa: E501
+        # It only answers, and nobody listens
+        ("const user = await currentUser(); if (!user) return null; return user;", "await guard();", E),  # noqa: E501
+        ("const user = await currentUser(); if (!user) return null; return user;",
+         "if (!(await guard())) return redirect('/login');", A),
+        ("const user = await currentUser(); return user?.role === 'vet';",
+         "if (!(await guard())) return new Response('', { status: 403 });", C),
+        ("const user = await currentUser(); return user?.role === 'vet';", "const ok = await guard();", E),  # noqa: E501
+        ("const user = await currentUser(); if (!user) return Response.json({}, { status: 401 }); return null;",  # noqa: E501
+         "const refused = await guard();\nif (refused) return refused;", A),
+        # Not every visitor comes to the check
+        ("if (!cookies().get('sid')) return null; const user = await currentUser(); if (!user) throw new Error();",  # noqa: E501
+         "await guard();", E),
+    ],
+)  # fmt: skip
+def test_checks_in_a_helper(helper, use, opens):
+    files = {"lib/guard.ts": f"export async function guard() {{\n  {helper}\n}}\n"}
+    use = indent(f"{use}\n{SAVE}", "  ")
+    text = (
+        f"import {{ guard }} from '@/lib/guard';\nexport async function POST(req) {{\n{use}\n}}\n"
+    )
+    files["app/api/boats/route.ts"] = text
+    assert doors({**NEXT, **files})["POST /api/boats"].opens is opens
+
+
+@pytest.mark.parametrize(
+    "code, personal",
+    [
+        ("await prisma.boat.update({ where: { id, ownerId: session.user.id }, data });", True),
+        ("await prisma.booking.create({ data: { boatId, userId: session.user.id } });", True),
+        ("const userId = session.user.id;\nawait db.insert(bookings).values({ boatId, userId });", True),  # noqa: E501
+        ("await sql`update boats set name = ${name} where owner_id = ${session.user.id}`;", True),
+        ("const boat = await prisma.boat.findUnique({ where: { id } });\n"
+         "if (boat.ownerId !== session.user.id) return new Response('', { status: 403 });\n" + SAVE, True),  # noqa: E501
+        (SAVE, False),
+        # Who did it is not whose it is
+        ("await prisma.boat.update({ where: { id }, data: { closedBy: session.user.id } });", False),  # noqa: E501
+        ("await prisma.auditLog.create({ data: { userId: session.user.id } });\n" + SAVE, False),
+        # Their own account, and then a boat of anybody
+        ("const me = await prisma.user.findUnique({ where: { id: session.user.id } });\n" + SAVE, False),  # noqa: E501
+        ("await prisma.user.update({ where: { id: session.user.id }, data: { name } });", True),
+        ("console.log(session.user.name);\n" + SAVE, False),
+    ],
+)  # fmt: skip
+def test_does_it_use_who_is_asking(code, personal):
+    found = handler(f"{LOGIN}{code}")
+    assert (found.opens, found.personal, bool(found.look)) == (A, personal, not personal)
+
+
+def test_middleware_and_layouts():
+    page = "export default async function Page() {\n  await prisma.boat.findMany();\n}\n"
+    middleware = """
+const open = ["/", "/login"];
+export async function middleware(request) {
+  const { pathname } = request.nextUrl;
+  if (open.includes(pathname)) return NextResponse.next();
+  const user = await getUser();
+  if (!user) return NextResponse.redirect(new URL("/login", request.url));
+  if (pathname.startsWith("/office") && user.role !== "boss") return NextResponse.redirect("/");
+  return NextResponse.next();
+}
+export const config = { matcher: ["/((?!api|_next).*)"] };
+"""
+    layout = "export default async function L() {\n  await requireRole('vet');\n  return null;\n}\n"
+    files = {**NEXT, "middleware.ts": middleware, "app/(shop)/vets/layout.tsx": layout}
+    for place in ("", "login/", "boats/", "office/", "(shop)/vets/"):
+        files[f"app/{place}page.tsx"] = page
+    files["app/api/boats/route.ts"] = "export const GET = () => prisma.boat.findMany();\n"
+    found = {name: door.opens for name, door in doors(files).items()}
+    assert found == {
+        "/": E, "/login": E, "/boats": A, "/office": C, "/vets": C, "GET /api/boats": E,
+    }  # fmt: skip
+
+
+def test_next_actions_and_old_pages():
+    files = {
+        **NEXT,
+        "app/actions.ts": "'use server';\nexport async function a(id) {\n"
+        "  await prisma.boat.delete({ where: { id } });\n}\nexport type B = string;\n",
+        "app/page.tsx": "export default async function P() {\n  const user = await requireUser();\n"
+        "  async function save(form) {\n    'use server';\n    await prisma.boat.create({ data });\n"  # noqa: E501
+        "  }\n  return <form action={save} />;\n}\n",
+        "app/shop/page.tsx": "'use client';\nexport default function P() {\n  useUser();\n}\n",
+        "pages/api/boats.ts": "export default async function h(req, res) {\n"
+        "  if (req.method === 'DELETE') {\n    const s = await getSession(req);\n"
+        "    if (!s) return res.status(401).end();\n    await prisma.boat.delete({ where });\n  }\n"
+        "  if (req.method === 'GET') {\n    res.json(await prisma.boat.findMany());\n  }\n}\n",
+        "pages/_app.tsx": "export default function App() {}\n",
+    }
+    found = {name: (d.kind, d.opens, d.does) for name, d in doors(files).items()}
+    assert found == {
+        "a": ("action", E, Does.DELETES),
+        "/": ("page", A, Does.SHOWS),  # the form is a door of its own...
+        "save": ("action", E, Does.CHANGES),  # ...and the check of the page doesn't help it
+        "/shop": ("page", U, Does.SHOWS),
+        "DELETE /api/boats": ("address", A, Does.DELETES),
+        "GET /api/boats": ("address", E, Does.READS),
+    }
+
+
+def test_servers():
+    files = {
+        "package.json": '{"dependencies": {"express": "5.0.0"}}',
+        "auth.js": "exports.login = (req, res, next) => {\n  if (!req.session.sailorId) return "
+        "res.status(401).end();\n  next();\n};\nexports.boss = (req, res, next) =>\n"
+        "  req.user?.isBoss ? next() : res.sendStatus(403);\n"
+        "exports.load = (req, res, next) => {\n  if (!req.session.sailorId) return next();\n"
+        "  if (!req.user) return res.status(401).end();\n  next();\n};\n",
+        "app.js": "const express = require('express');\nconst { login, boss, load } = require('./auth');\n"  # noqa: E501
+        "const app = express();\napp.use(load);\n"
+        "app.get('/boats', (req, res) => res.json(db.query('select * from boats')));\n"
+        "app.post('/boats', login, (req, res) => db.query('insert into boats (name) values ($1)', [n]));\n"  # noqa: E501
+        "app.delete('/boats/:id', login, boss, (req, res) => db.query('delete from boats'));\n",
+    }  # fmt: skip
+    found = {name: (d.opens, d.does) for name, d in doors(files).items()}
+    assert found == {
+        "GET /boats": (E, Does.READS),
+        "POST /boats": (A, Does.CHANGES),
+        "DELETE /boats/:id": (C, Does.DELETES),
+    }
+
+
+def test_functions_in_the_cloud():
+    edge = "Deno.serve(async (req) => {\n  await db.from('boats').delete().eq('id', id);\n});\n"
+    files = {
+        "supabase/functions/sink-boat/index.ts": edge,
+        "supabase/functions/_shared/x.ts": edge,
+        "functions/index.js": "const { onCall, HttpsError } = require('firebase-functions/v2/https');\n"  # noqa: E501
+        "exports.rename = onCall(async ({ auth, data }) => {\n"
+        "  if (!auth) throw new HttpsError('unauthenticated', 'x');\n"
+        "  await db.collection('boats').doc(data.id).update({ name });\n});\n"
+        "exports.nightly = onSchedule('every day', async () => {});\n",
+    }  # fmt: skip
+    found = {name: (d.opens, d.does) for name, d in doors(files).items()}
+    assert found == {
+        "/functions/v1/sink-boat": (E, Does.DELETES),
+        "rename": (A, Does.CHANGES),
+    }
+
+
+def test_pages_in_the_browser():
+    files = {
+        "package.json": '{"dependencies": {"vite": "7.0.0"}}',
+        "src/App.tsx": """
+import Boats from "./Boats";
+import Office from "./Office";
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<Boats />} />
+      <Route path="/office" element={<RequireAuth />}>
+        <Route path="crew" element={<Office />} />
+      </Route>
+      <Route path="/me" element={<Me />} />
+    </Routes>
+  );
+}
+function Me() {
+  const { user } = useAuth();
+}
+""",
+        "src/Boats.tsx": "export default function Boats() {}\n",
+        "src/Office.tsx": "\nexport default function Office() {}\n",
+    }
+    found = doors(files)
+    assert {n: d.opens for n, d in found.items() if n != "/office"} == {
+        "/": E, "/office/crew": U, "/me": U,
+    }  # fmt: skip
+    assert (found["/office/crew"].path, found["/office/crew"].line) == ("src/Office.tsx", 2)
+    assert all(d.does is Does.SHOWS for d in found.values())
+
+
+def test_tests_are_no_doors():
+    files = {**NEXT, "app/api/boats/route.test.ts": "export function GET() {}\n"}
+    assert not doors(files)
+
+
+def test_hidden_test_apps():
+    """Every missing check for staff in these apps must be a door that is open too wide."""
+    cases = [case for name in ("blind7", "blind8") for case in load_cases(BLIND / name)]
+    cases = [case for case in cases if "python" not in case.folder.parts]
+    missed, looks, alarms = [], 0, 0
+    for case in cases:
+        found = javascript.check(case.repos["vulnerable"])
+        for line in case.expected:
+            place, threat = line.split()
+            if threat != "t01":
+                continue
+            path, _, number = place.rpartition(":")
+            near = [d for d in found if d.path == path]
+            near = min(near, key=lambda d: abs(d.line - int(number)), default=None)
+            if near is None or near.opens not in (E, A):
+                missed.append(place)
+            looks += bool(near and near.look)
+        alarms += sum(bool(d.look) for d in javascript.check(case.repos["safe"]))
+    assert not missed
+    assert looks >= 20
+    assert alarms <= 22
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "export async function GET() {" + "if (a) {" * 20_000,
+        "export async function GET() {" + "if (!user) return x;\n" * 20_000 + "}",
+        "export async function GET() {" + "await prisma.boat.findMany({ where: { a: user.id } });\n" * 5_000 + "}",  # noqa: E501
+        "export const GET = " + "(" * 50_000,
+        "export async function GET() { if (" + "a && " * 50_000 + "b) return x; }",
+        "export async function GET() { if (" + "!(" * 20_000 + "b" + ")" * 20_000 + ") return x; }",
+        "".join(f"export function f{i}() {{ f{i + 1}(); f{i + 2}(); }}\n" for i in range(5_000))
+        + "export function GET() { f1(); }",
+        "export function GET() {\n" + "".join(f"const a{i} = f(a{i + 1}, a{i + 2});\n" for i in range(5_000)) + "}",  # noqa: E501
+        "<Route path='/x' element={<A " * 20_000,
+        "{ path: '/a', children: [" * 20_000,
+        "'use server';\n" + "(a) => { 'use server';" * 20_000,
+        "export function GET() { `" + "${a}" * 50_000 + "` }",
+    ],
+)  # fmt: skip
+def test_hostile_files_are_quick(text):
+    files = {**NEXT, "app/a/route.ts": text, "vite/src/App.tsx": text}
+    files["vite/package.json"] = '{"dependencies": {"vite": "7.0.0"}}'
+    files["s/package.json"] = '{"dependencies": {"express": "5.0.0"}}'
+    files["s/a.js"] = "const app = express();\napp.get('/a', " + text + ");"
+    start = time.monotonic()
+    javascript.check(Repo(Path(), files))
+    assert time.monotonic() - start < 10
