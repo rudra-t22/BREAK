@@ -122,18 +122,15 @@ class Reader:
                 raise
         return self._known[key]
 
-    def refuses(self, path: str, nodes: Iterable[ast.AST], how=w.refuses) -> bool:
+    def refuses(self, path: str, nodes: Iterable[ast.AST], only_403: bool = False) -> bool:
         """Does this code send people away, also with `raise no_login()` from a helper?"""
         nodes = list(nodes)
-        if how(nodes):
-            return True
-        for node in nodes:
-            call = getattr(node, "exc", None) or getattr(node, "value", None)
-            if isinstance(node, ast.Raise | ast.Return | ast.Expr) and isinstance(call, ast.Call):
-                found = self.app.find(path, t.dotted(call))
-                if found and isinstance(found[1], t.Function) and how(t.walk(found[1])):
-                    return True
-        return False
+        for node in [n for n in nodes if isinstance(n, ast.Raise | ast.Return | ast.Expr)]:
+            call = node.exc if isinstance(node, ast.Raise) else node.value
+            found = self.app.find(path, t.dotted(call)) if isinstance(call, ast.Call) else None
+            if found and isinstance(found[1], t.Function):
+                nodes += t.walk(found[1])
+        return w.refuses(nodes, only_403)
 
     def proof(self, path: str, function: t.Function, story: Story) -> Gate:
         """What is proven if this check lets somebody pass? It may have a way out that we can't
@@ -245,7 +242,7 @@ class Reading:
         for truth, body, other in ((True, node.body, node.orelse), (False, node.orelse, node.body)):
             if known is not (not truth):
                 others = [n for s in other for n in t.walk(s)]
-                forbids = self.reader.refuses(self.path, others, w.forbids)
+                forbids = self.reader.refuses(self.path, others, only_403=True)
                 proof = self.proves(node.test, truth, forbids)
                 if proof.opens is Opens.CERTAIN:
                     # "409, you already have a shop" is no question of who may do this.
@@ -433,7 +430,7 @@ class Reading:
         given = [self.kind(k) for k in _given(node)]
         if w.CHECKS_SIGNATURE.search(full):
             return ""
-        if w.GIVES_VISITOR.search(full) or w.VISITOR.search(full):
+        if w.CHECKS_TOKEN.search(full) or w.VISITOR.search(full):
             return "visitor" if not node.args or "token" in given else ""
         if w.CONVERSIONS.match(last):  # str(user.id), token.strip()
             return _first([*given, self.kind(before)])

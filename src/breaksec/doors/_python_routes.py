@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Door
-from breaksec.doors._python_app import targets
+from breaksec.doors._python_app import Assignment, targets
 from breaksec.doors._python_checks import Checks, make_door, share_personal
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both
 from breaksec.doors._python_reader import Env, Reader, Story, TooMuchCode
@@ -46,10 +46,10 @@ class Routes:
         self.hooks: list[tuple[str, t.Function, str]] = []  # for all doors
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
-                if isinstance(node, ast.Assign | ast.AnnAssign) and isinstance(
-                    node.value, ast.Call
+                if isinstance(getattr(node, "value", None), ast.Call) and isinstance(
+                    node, Assignment
                 ):
-                    self._part(path, node, node.value)
+                    self._part(path, targets(node), node.value)
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(node, t.Function):
@@ -63,12 +63,12 @@ class Routes:
 
     # The apps and routers, and how they hang together
 
-    def _part(self, path: str, node: ast.Assign | ast.AnnAssign, call: ast.Call) -> None:
+    def _part(self, path: str, names: list[ast.expr], call: ast.Call) -> None:
         if w.last(call) in _APPS | _PARTS:
             prefix = self._prefix(path, call) or ""
             checks = _depends(path, t.keyword(call, "dependencies"))
             part = Part(w.last(call) in _APPS, prefix, checks)
-            self.parts.update(((path, t.dotted(x)), part) for x in targets(node))
+            self.parts.update(((path, t.dotted(x)), part) for x in names)
 
     def _prefix(self, path: str, call: ast.Call) -> str | None:
         given = [t.keyword(call, n) for n in ("prefix", "url_prefix", "path")]
@@ -129,13 +129,9 @@ class Routes:
                         below = [x for x in node.decorator_list[place + 1 :] if not _is_route(x)]
                         if _is_route(d):
                             found += self._door(path, node, d, below)
-                elif isinstance(node, ast.Call) and w.last(node) in (
-                    "add_url_rule",
-                    "add_resource",
-                ):
-                    self.reader.notes.append(
-                        f"NOT CHECKED: addresses that {path} adds in another way"
-                    )
+                elif w.last(node) in ("add_url_rule", "add_resource"):
+                    note = f"NOT CHECKED: addresses that {path} adds in another way"
+                    self.reader.notes.append(note)
         return found
 
     def _door(
@@ -173,12 +169,7 @@ class Routes:
                 gate = both(*gates, own)
             except (TooMuchCode, RecursionError):
                 gate, story = UNSURE, Story()
-            if gate == OPEN and w.URL_CODE.search(url):
-                gate = UNSURE  # an invitation: only for people who have the link
-            name, kind = (
-                (url, "page") if page and method == "GET" else (f"{method} {url}", "address")
-            )
-            found.append(make_door(name, kind, gate, [story], path, function.lineno))
+            found.append(make_door(method, url, page, gate, [story], path, function.lineno))
         return share_personal(found)
 
     # FastAPI's Depends
@@ -189,9 +180,8 @@ class Routes:
         every = [*args.posonlyargs, *args.args]
         defaults = [None] * (len(every) - len(args.defaults)) + args.defaults
         kinds, gates = {}, []
-        for arg, default in zip(
-            [*every, *args.kwonlyargs], [*defaults, *args.kw_defaults], strict=True
-        ):
+        pairs = zip([*every, *args.kwonlyargs], [*defaults, *args.kw_defaults], strict=True)
+        for arg, default in pairs:
             wanted = _depends(path, default) or self.annotated(path, arg.annotation)
             for file, call in wanted[:1]:
                 gate, kinds[arg.arg] = self.dependency(file, call, arg.annotation, depth)
@@ -251,10 +241,6 @@ def _library(node: ast.expr) -> tuple[Gate, str]:
     last = w.last(node)
     if _TOKEN_LIBRARY.match(last):
         return OPEN, "token"  # it only asks that some token is there, not that it is right
-    if last == "current_user" and isinstance(node, ast.Call):  # fastapi-users
-        options = {k.arg: getattr(k.value, "value", None) for k in node.keywords}
-        gate = CERTAIN if options.get("superuser") else LOGIN
-        return OPEN if options.get("optional") else gate, "visitor"
     kind = "visitor" if w.CURRENT_USER.search(last) else ""
     return UNSURE if w.CHECK_NAME.search(last) and "Form" not in last else OPEN, kind
 

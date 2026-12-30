@@ -173,24 +173,13 @@ class Django:
         gates = [self.checks.decorator(a.path, d, env) for d in a.decorators]
         return gates if exempt else [*gates, *self.around]
 
-    def _made(self, a: Address, env: Env, rest: bool, gates, stories, path, line, more=()) -> Door:
-        gate = both(*gates)
-        if gate == OPEN and w.URL_CODE.search(a.url):
-            gate = UNSURE  # an invitation: only for people who have the link
-        page = env.method == "GET" and not rest
-        name, kind = (a.url, "page") if page else (f"{env.method} {a.url}", "address")
-        return make_door(name, kind, gate, stories, path, line, more)
-
     def _function(self, a: Address, path: str, function: t.Function) -> list[Door]:
         """def boats(request)"""
         used = {t.dotted(n) for n in t.walk(function) if isinstance(n, ast.Attribute)}
         methods = [m for m in ("POST", "PUT", "PATCH", "DELETE")
                    if m in map(t.text_of, t.walk(function))]  # fmt: skip
         if "request.method" in used or any(name.endswith(".is_valid") for name in used):
-            methods = [
-                "GET",
-                *(methods or ["POST"]),
-            ]  # a page with a form: to see it, and to send it
+            methods = ["GET", *(methods or ["POST"])]  # to see the form, and to send it
         else:
             methods = ["POST"] if used & {"request.POST", "request.body"} else ["GET"]
         marks = {w.last(d): d for d in function.decorator_list}
@@ -206,11 +195,11 @@ class Django:
             gates += self._around(a, env, function)
             if rest:
                 given = marks.get("permission_classes")
-                gates.append(
-                    self._permissions(given.args[0] if isinstance(given, ast.Call) else None)
-                )
+                listed = given.args[0] if isinstance(given, ast.Call) else None
+                gates.append(self._permissions(listed))
             story = self.reader.read(path, function, {}, env)
-            found.append(self._made(a, env, rest, gates, [story], path, function.lineno))
+            gate = both(*gates)
+            found.append(make_door(method, a.url, not rest, gate, [story], path, function.lineno))
         return share_personal(found)
 
     def _class(self, a: Address, path: str, node: ast.ClassDef) -> list[Door]:
@@ -235,32 +224,16 @@ class Django:
                 there = self.app.member(path, node, "permission_classes")
                 changed = self.app.member(path, node, "get_permissions")
                 gates.append(self._permissions(there[1] if there and not changed else None))
-            stories, more = self._class_stories(path, node, handler, ready.get(method), env)
-            found.append(self._made(a, env, rest, gates, stories, path, node.lineno, more))
+            # self.request.user.orders.all(), or form.instance.owner = self.request.user
+            steps = ("get_object", "get_queryset", "form_valid", "perform_create")
+            helpers = [f for s in steps if (f := self.app.member(path, node, s))]
+            own = any("user" in t.names(f) for _, f in helpers)
+            more = [Act(ready.get(method, Does.SHOWS), OPEN, own)]
+            kinds = {"self.get_object": "mine"} if own else {}
+            story = self.reader.read(*handler, kinds, env) if handler else Story()
+            gate, line = both(*gates), node.lineno
+            found.append(make_door(method, a.url, not rest, gate, [story], path, line, more))
         return share_personal(found)
-
-    def _class_stories(
-        self, path: str, node: ast.ClassDef, handler: tuple | None, does: Does | None, env: Env
-    ) -> tuple[list[Story], list[Act]]:
-        """The handler gives the answer. The other methods only tell what happens."""
-        steps = ["get_object", "get_queryset", "get_context_data"]
-        if env.method != "GET":
-            steps += ["form_valid", "perform_create"]
-        helpers = [m for s in steps if (m := self.app.member(path, node, s))]
-        stories = [self.reader.read(*m, {}, env) for m in helpers]
-        own = any(
-            s.kind in ("mine", "visitor") for s in stories
-        )  # it only finds the visitor's rows
-        acts = [act for story in stories for act in story.acts]
-        gate = both(*(story.passes for story in stories))
-        replaced = handler and "super" not in t.names(handler[1])
-        if does and does is not Does.SHOWS and not replaced:
-            # form.instance.owner = self.request.user
-            saves = [t.names(f) for _, f in helpers if f.name in ("form_valid", "perform_create")]
-            acts.append(Act(does, gate, own or any("user" in names for names in saves)))
-        kinds = {"self.get_object": "mine"} if own else {}
-        main = self.reader.read(*handler, kinds, env) if handler else Story([(None, gate)])
-        return [main], acts
 
     def _class_gates(self, parents: list, env: Env) -> Iterator[Gate]:
         """Decorators and mixins. A mixin only works if it stands before Django's view class."""
@@ -289,9 +262,8 @@ class Django:
     def _permissions(self, given: ast.expr | None) -> Gate:
         """[IsAuthenticated, IsOwner] of Django REST framework: all of them have to say yes. Without
         such a list, the settings decide."""
-        return (
-            both(*(_permission(w.last(p)) for p in getattr(given, "elts", []))) if given else UNSURE
-        )
+        listed = getattr(given, "elts", None)
+        return both(*(_permission(w.last(p)) for p in listed)) if listed else UNSURE
 
 
 def _ready(names: list[str]) -> dict[str, Does]:

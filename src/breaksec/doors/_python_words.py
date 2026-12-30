@@ -13,15 +13,12 @@ from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, UNSURE, 
 # The visitor
 VISITOR = re.compile(
     r"^(flask_login|flask_security|flask_jwt_extended|quart_auth)\.(\w+\.)?current_user$"
+    r"|(^|\.)get_jwt(_identity)?$"
     r"|(^|\.)(request|context|websocket|connection)\.(state\.)?user$"
     r"|^(streamlit|st)\.(experimental_)?user$|^(flask\.)?g\.(user|current_user|person|member)$"
 )
 # These objects are there without a login too, so `if request.user` proves nothing.
 ALWAYS_THERE = re.compile(r"(^|\.)request\.user$|current_user$|^(streamlit|st)\.\w*user$")
-GIVES_VISITOR = re.compile(
-    r"(^|\.)(get_jwt_identity|get_jwt|current_user|auth\.get_user|decode_token"
-    r"|verify_id_token|verify_session_cookie|verify_oauth2_token)$|(^|\.)jwt\.decode$"
-)
 CHECKS_TOKEN = re.compile(  # these stop with an error if the token is wrong
     r"(^|\.)(jwt\.decode|decode_token|verify_id_token|verify_session_cookie|verify_oauth2_token"
     r"|verify_jwt_in_request|auth\.get_user|require_login)$"
@@ -85,6 +82,7 @@ _REFUSES = re.compile(
     r"40[13]|PermissionDenied|(?i:forbidden|unauthori[sz]ed|redirect_to_login|login_(redirect|url))"
 )
 _FORBIDS = re.compile(r"403|PermissionDenied|(?i:forbidden)")
+_LOGIN_PAGE = re.compile(r"(?i)[\w./:-]{0,60}(log|sign)[_-]?in[\w./?=-]{0,60}")
 _ENDS = re.compile(r"(^|\.)(abort|stop|rerun|switch_page|exit)$")
 _SENDS_AWAY = re.compile(r"(?i)redirect|abort|forbidden|unauthori[sz]ed|notfound|badrequest|error")
 
@@ -110,9 +108,8 @@ _NOT_DATA = re.compile(
     r"|workbook|wb|pdf|buffer)(\.|$)"
 )
 _READS = re.compile(
-    r"^(all|first|one|one_or_none|scalars?|scalar_one|scalar_one_or_none|fetch\w{0,5}|paginate|stream"
-    r"|find|find_one|aggregate|filter|filter_by|exclude|values|values_list|order_by|count"
-    r"|count_documents|select|raw)$"
+    r"_or_404$|(^|\.)read_sql\w*$|\.(filter|filter_by|fetch\w{0,5}|paginate|stream|find|find_one|aggregate"
+    r"|values|order_by|count|count_documents|select)$"
 )
 _RUNS_SQL = re.compile(r"^(execute\w{0,6}|exec|fetch(row|val)?|scalars?|query|run|raw)$")
 _DELETES = re.compile(r"^(a?delete|delete_one|delete_many|find_one_and_delete|drop_all)$")
@@ -147,17 +144,16 @@ def about_visitor(field: str | None, truth: bool, forbids: bool) -> Gate:
 def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
     """user.role == "warden", user.email in ADMINS, user.id == order.user_id"""
     texts = {t.text_of(n).lower() for n in ast.walk(other)} - {""}
-    name = t.dotted(other)
-    fixed = _FIXED.search(name) or _FIXED.search(last(other))
+    fixed = _FIXED.search(t.dotted(other)) or _FIXED.search(last(other))
+    if last(other).lower() in ORDINARY_ROLES and ROLE.search(field):  # Role.CUSTOMER
+        return LOGIN
     if texts and not fixed:
         ordinary = texts & ORDINARY_ROLES or re.search(r"(?i)status|plan|tier|language", field)
         return LOGIN if ordinary else CERTAIN
-    if ROLE.search(field):
-        if last(other).lower() in ORDINARY_ROLES:  # Role.CUSTOMER
-            return LOGIN
-        return CERTAIN if fixed or last(other)[:1].isupper() or not other_kind else UNSURE
     if fixed or isinstance(other, ast.Constant):
         return CERTAIN
+    if ROLE.search(field):
+        return UNSURE if other_kind else CERTAIN
     # `user.id == user_id` with a number from the address: only the visitor's own page
     return PERSONAL if other_kind or re.search(r"(?i)id$|^(email|username|sub|)$", field) else LOGIN
 
@@ -185,26 +181,15 @@ def ends_request(node: ast.expr) -> bool:
     return bool(_ENDS.search(t.dotted(node))) and any(isinstance(n, ast.Call) for n in t.walk(node))
 
 
-def forbids(nodes: Iterable[ast.AST]) -> bool:
-    """Is this the answer "403, you are not allowed to"?"""
+def refuses(nodes: Iterable[ast.AST], only_403: bool = False) -> bool:
+    """Is there any place that sends people away: 401, 403 or the login page?"""
+    names, numbers = (_FORBIDS, (403,)) if only_403 else (_REFUSES, (401, 403))
     return any(
-        _FORBIDS.search(t.dotted(n))
-        if isinstance(n, ast.Name | ast.Attribute)
-        else isinstance(n, ast.Constant) and n.value == 403
+        (isinstance(n, ast.Name | ast.Attribute) and names.search(t.dotted(n)))
+        or (isinstance(n, ast.Constant) and n.value in numbers)
+        or (not only_403 and _LOGIN_PAGE.fullmatch(t.text_of(n)))
         for n in nodes
     )
-
-
-def refuses(nodes: Iterable[ast.AST]) -> bool:
-    """Is there any place that sends people away: 401, 403 or the login page?"""
-    for n in nodes:
-        if isinstance(n, ast.Name | ast.Attribute) and _REFUSES.search(t.dotted(n)):
-            return True
-        if isinstance(n, ast.Constant) and n.value in (401, 403):
-            return True
-        if re.fullmatch(r"(?i)[\w./:-]*(log|sign)[_-]?in[\w./?=-]*", t.text_of(n)[:100]):
-            return True
-    return False
 
 
 def sql_text(node: ast.AST) -> str:
@@ -219,16 +204,9 @@ def sql_text(node: ast.AST) -> str:
 
 
 def reads(call: ast.Call) -> bool:
-    name = t.dotted(call.func)
-    if _NOT_DATA.search(name):
-        return False
-    if last(call).endswith("_or_404") or last(call).startswith("read_sql"):
-        return True
-    if last(call) == "get":  # Order.objects.get(..), db.get(Order, 5), document("x").get()
-        if re.search(r"(^|\.)(objects|query|document|collection|where)\.", name):
-            return True
-        return len(call.args) > 1 and last(call.args[0])[:1].isupper()
-    return "." in name and bool(_READS.match(last(call)) and _DATA.search(name))
+    name = t.dotted(call)
+    known = t.reads_database(call) or re.search(r"(^|\.)(document|collection|where)\..*get$", name)
+    return not _NOT_DATA.search(name) and bool(known or _READS.search(name) and _DATA.search(name))
 
 
 def does(call: ast.Call, on_row: bool, sql: str) -> Does | None:

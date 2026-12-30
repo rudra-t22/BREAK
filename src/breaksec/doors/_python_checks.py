@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterable
 from dataclasses import replace
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Does, Door
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both, either
-from breaksec.doors._python_reader import Env, Reader, Reading, Story
+from breaksec.doors._python_reader import Act, Env, Reader, Reading, Story
 
 _LOGIN = re.compile(
     r"^(fresh_|async_)?login_required$|^(jwt|auth|token|session)_required$|^requires_auth$"
@@ -94,20 +95,31 @@ class Checks:
 
 
 def make_door(
-    name: str, kind: str, gate: Gate, stories: list[Story], path: str, line: int, more: tuple = ()
+    method: str,
+    url: str,
+    page: bool,
+    gate: Gate,
+    stories: list[Story],
+    path: str,
+    line: int,
+    more: Iterable[Act] = (),
 ) -> Door:
     """The door, from the checks around it and from what its code does."""
     acts = [*(act for story in stories for act in story.acts), *more]
     acts = [a for a in acts if not a.log] or acts
     seen = answers(stories)
-    if (" " not in name or name.startswith("GET ")) and any(a.does is Does.READS for a in acts):
+    if method == "GET" and any(a.does is Does.READS for a in acts):
         # Everyone sees this page, and an admin also gets a button to delete: it is open to all.
         acts = [a for a in acts if a.does is Does.READS or both(seen, a.gate) == seen]
     worst = max((a.does for a in acts), key=list(Does).index, default=Does.SHOWS)
     main = [a for a in acts if a.does is worst]
     inside = either(a.gate for a in main) if worst in (Does.CHANGES, Does.DELETES) else seen
     personal = gate.personal or inside.personal or any(a.personal or a.gate.personal for a in main)
-    return Door(name, kind, both(gate, inside).opens, worst, path, line, personal)
+    opens = both(gate, inside).opens
+    if opens is OPEN.opens and w.URL_CODE.search(url):
+        opens = UNSURE.opens  # an invitation: only for people who have the link
+    name, kind = (url, "page") if page and method == "GET" else (f"{method} {url}", "address")
+    return Door(name, kind, opens, worst, path, line, personal)
 
 
 def answers(stories: list[Story]) -> Gate:
