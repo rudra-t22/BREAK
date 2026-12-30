@@ -1,8 +1,10 @@
 """The checks ask the same questions thousands of times. Each answer is worked out once."""
 
+import time
 from collections import Counter
 from pathlib import Path
 
+from breaksec import app_code
 from breaksec.checks.auth import _policies
 from breaksec.models import Repo
 
@@ -17,3 +19,17 @@ def test_the_sql_files_are_grouped_once(monkeypatch):
     app = repo({"supabase/migrations/1_a.sql": "create table public.a (id int);"})
     assert len({id(_policies.rules_for(app, folder)) for folder in ("", "web/", "web/", "")}) == 1
     assert len(asked) == 1
+
+
+def test_many_test_files_and_many_package_files():
+    files = {f"p{i}/package.json": "{}" for i in range(8_000)}
+    files |= {f"p{i}/src/a.test.ts": "" for i in range(8_000)}
+    started = time.perf_counter()
+    assert len(app_code.test_files(repo(files))) == 8_000
+    assert time.perf_counter() - started < 5  # comparing each with each took 11 seconds
+
+
+def test_a_file_in_an_api_folder_is_served():
+    files = {"package.json": "{}", "api/x.test.ts": "", "web/package.json": "{}",
+             "web/api/y.test.ts": "", "lib/api/z.test.ts": ""}  # fmt: skip
+    assert app_code.test_files(repo(files)) == {"lib/api/z.test.ts"}
