@@ -6,6 +6,7 @@ The installer must keep the user's PATH, and never touch a file or folder that i
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,9 @@ import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from ruamel.yaml import YAML
+
+from breaksec import report
+from breaksec.models import ScanResult
 
 ROOT = Path(__file__).parents[2]
 spec = importlib.util.spec_from_file_location("install", ROOT / "installer" / "install.py")
@@ -302,7 +306,14 @@ def test_only_the_publish_job_can_prove_who_it_is():
     assert release["jobs"]["publish"]["environment"] == "pypi"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+# What a scan that ran to its end prints last, as report.py writes it.
+LAST_LINE = report.footer(ScanResult([])).splitlines()[-1]
+
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+@needs_bash
 @pytest.mark.parametrize(
     ("code", "fail_on", "path", "exit_code", "result"),
     [
@@ -319,6 +330,25 @@ def test_only_the_publish_job_can_prove_who_it_is():
 )
 def test_the_action(tmp_path, code, fail_on, path, exit_code, result):
     """Run its real script with a fake BREAK, which prints a hostile file name."""
+    run_the_action(tmp_path, code, fail_on, path, exit_code, result, LAST_LINE)
+
+
+@needs_bash
+@pytest.mark.parametrize("code", [1, 2])
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "breaksec: internal error (MemoryError)",
+        # A file of the scanned repo can be called like the last line, but its line goes on.
+        f"{LAST_LINE}:3  [auto-fix] breaksec.t09.math-random-code",
+        f"warning: {LAST_LINE}",
+    ],
+)
+def test_the_action_fails_if_break_itself_fails(tmp_path, code, printed):
+    run_the_action(tmp_path, code, "never", ".", 2, "", printed)
+
+
+def run_the_action(tmp_path, code, fail_on, path, exit_code, result, last):
     bash = shutil.which("bash")
     if sys.platform == "win32":  # there, bash can also be the one of WSL, a different computer
         folders = Path(shutil.which("git") or "").parents
@@ -329,7 +359,9 @@ def test_the_action(tmp_path, code, fail_on, path, exit_code, result):
     (tmp_path / "work" / "app").mkdir(parents=True)
     fake = tmp_path / "breaksec" / "bin" / "breaksec"
     fake.parent.mkdir(parents=True)
-    fake.write_text(f"#!/bin/sh\necho '::add-mask::x'\nexit {code}\n", newline="\n")
+    printed = shlex.quote(last)
+    script_text = f"#!/bin/sh\necho '::add-mask::x'\nprintf '%s\\r\\n' {printed}\nexit {code}\n"
+    fake.write_text(script_text, newline="\n")
     fake.chmod(0o755)
     output = tmp_path / "output"
     env = {
