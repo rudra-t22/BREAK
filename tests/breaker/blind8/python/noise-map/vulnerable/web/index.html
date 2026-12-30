@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Noise Map</title><link rel="stylesheet" href="/static/map.css"></head>
+<body>
+  <h1>How loud is it here?</h1>
+  <div id="map"></div>
+  <script>
+    const box = { north: 51.6, south: 51.4, west: -0.3, east: 0.1 };
+    fetch("/api/reports").then((r) => r.json()).then((reports) => {
+      for (const r of reports) {
+        const link = document.createElement("a");
+        link.className = "dot";
+        link.href = `/r/${r.id}`;
+        link.title = `${r.kind}: ${r.confirmations} confirmations`;
+        link.style.left = `${((r.lng - box.west) / (box.east - box.west)) * 100}%`;
+        link.style.top = `${((box.north - r.lat) / (box.north - box.south)) * 100}%`;
+        document.querySelector("#map").append(link);
+      }
+    });
+  </script>
+</body>
+</html>

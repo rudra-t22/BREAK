@@ -1,0 +1,9 @@
+<!doctype html>
+<title>Honey shelf</title>
+{% for jar in jars %}
+  <h2>{{ jar.label }}</h2>
+  <div class="story">{{ jar.story|safe }}</div>
+  <form method="post" action="{{ url_for('honey.order', honey_id=jar.id) }}">
+    <input name="jars" type="number" min="1" value="1"><button>Order</button>
+  </form>
+{% endfor %}

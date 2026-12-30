@@ -1,0 +1,6 @@
+<!doctype html>
+<title>Masquerade</title>
+<form><input name="q" value="{{ request.GET.q }}"><button>Search</button></form>
+{% for costume in object_list %}
+  <p><a href="{% url 'rent' costume.pk %}">{{ costume.name }}</a> ({{ costume.era }}), {{ costume.day_rate }} a day</p>
+{% endfor %}

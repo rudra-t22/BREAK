@@ -1,0 +1,4 @@
+src/rooms.ts:20 t01
+src/bookings.ts:28 t05
+src/bookings.ts:49 t06
+src/vouchers.ts:7 t07

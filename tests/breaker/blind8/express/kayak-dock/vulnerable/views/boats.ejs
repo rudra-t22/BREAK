@@ -1,0 +1,9 @@
+<!doctype html>
+<title>Kayak Dock</title>
+<h1>Boats</h1>
+<nav><a href="/?sort=price">Cheapest</a> <a href="/?sort=seats">Biggest</a></nav>
+<ul>
+  <% boats.forEach((b) => { %>
+    <li><a href="/boats/<%= b.id %>"><%= b.name %></a>, <%= b.seats %> seats</li>
+  <% }) %>
+</ul>

@@ -1,0 +1,5 @@
+app/assistant.py:3 t03
+app/assistant.py:17 t10
+app/assistant.py:26 t10
+app/contracts.py:29 t12
+app/contracts.py:45 t02

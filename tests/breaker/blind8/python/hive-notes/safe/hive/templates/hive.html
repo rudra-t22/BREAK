@@ -1,0 +1,13 @@
+<!doctype html>
+<title>{{ hive.name }}</title>
+{% if hive.photo %}<img src="{{ url_for('static', filename='photos/' + hive.photo) }}" alt="">{% endif %}
+<form method="post" enctype="multipart/form-data" action="{{ url_for('hives.add_photo', hive_id=hive.id) }}">
+  <input type="file" name="photo"><button>Upload</button>
+</form>
+{% for i in hive.inspections %}
+  <p>{{ i.seen_on }}: {{ i.notes }}</p>
+  <form method="post" action="{{ url_for('hives.delete_inspection', inspection_id=i.id) }}"><button>Delete</button></form>
+{% endfor %}
+<form method="post" action="{{ url_for('hives.add_inspection', hive_id=hive.id) }}">
+  <textarea name="notes"></textarea><button>Save</button>
+</form>

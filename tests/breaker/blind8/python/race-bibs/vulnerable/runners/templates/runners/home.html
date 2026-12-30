@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Race Bibs</title>
+{% for race in races %}
+  <form method="post" action="{% url 'enter' race.slug %}">{% csrf_token %}
+    <h2>{{ race.name }}</h2><input name="code" placeholder="Discount code"><button>Enter</button>
+  </form>
+{% endfor %}
+<form method="post" action="{% url 'join-team' %}">{% csrf_token %}
+  <input name="invite_code"><button>Join a team</button>
+</form>

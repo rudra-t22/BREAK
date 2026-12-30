@@ -1,0 +1,6 @@
+{% load cheer %}<!doctype html>
+<title>{{ team.name }}</title>
+<h1>{{ team.name }}</h1>
+{% banner team %}
+<p>Invite friends with {{ team.invite_code }}</p>
+<ul>{% for member in team.members.all %}<li>{{ member.username }}</li>{% endfor %}</ul>

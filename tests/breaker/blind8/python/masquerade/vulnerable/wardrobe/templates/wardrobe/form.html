@@ -1,0 +1,4 @@
+<!doctype html>
+<title>Masquerade</title>
+{% if costume %}<h1>Rent {{ costume.name }}</h1>{% endif %}
+<form method="post">{% csrf_token %}{{ form.as_p }}<button>Send</button></form>

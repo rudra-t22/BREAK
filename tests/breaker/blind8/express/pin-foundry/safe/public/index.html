@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Pin Foundry</title></head>
+  <body>
+    <h1>Your art, on a pin</h1>
+    <form id="upload"><input type="file" name="art"><button>Upload</button></form>
+    <ul id="designs"></ul>
+    <script>
+      const list = document.querySelector("#designs");
+      async function load() {
+        const designs = await (await fetch("/api/designs/")).json();
+        list.innerHTML = "";
+        for (const d of designs) {
+          const li = document.createElement("li");
+          li.textContent = d.title;
+          list.append(li);
+        }
+      }
+      document.querySelector("#upload").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        await fetch("/api/designs/", { method: "POST", body: new FormData(e.target) });
+        load();
+      });
+      load();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,5 @@
+lib/payments.js:3 t03
+routes/designs.js:21 t12
+routes/designs.js:31 t02
+routes/orders.js:25 t04
+routes/stripe-hook.js:4 t06

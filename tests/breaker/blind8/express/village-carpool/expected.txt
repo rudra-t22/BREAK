@@ -1,0 +1,5 @@
+src/routes/auth.js:18 t08
+src/routes/auth.js:32 t09
+src/routes/rides.js:35 t02
+src/routes/wallet.js:15 t07
+src/routes/coordinator.js:8 t01

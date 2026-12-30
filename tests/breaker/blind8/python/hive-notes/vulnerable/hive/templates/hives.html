@@ -1,0 +1,4 @@
+<!doctype html>
+<title>My hives</title>
+<ul>{% for hive in hives %}<li><a href="{{ url_for('hives.show', hive_id=hive.id) }}">{{ hive.name }}</a></li>{% endfor %}</ul>
+<form method="post" action="{{ url_for('hives.add_hive') }}"><input name="name"><button>Add hive</button></form>

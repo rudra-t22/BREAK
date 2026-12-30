@@ -1,0 +1,16 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The countdown page on the big screen reads the programme
+    match /programme/{item} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /guests/{guest} {
+      allow read, write: if true;
+    }
+    match /wishes/{wish} {
+      allow read, write: if false;
+    }
+  }
+}
