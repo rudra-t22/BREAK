@@ -153,7 +153,8 @@ class Screen:
             self.console.print(_safe(f"{heading} ({len(group)})", style))
             for door in group:
                 what = "" if door.does is Does.SHOWS else f"{door.does} data"
-                row = Text.assemble("  ", _safe(printable_name(door.name)), "  ", (what, "dim"))
+                name = _safe(printable_name(report.door_name(door)))
+                row = Text.assemble("  ", name, "  ", (what, "dim"))
                 self.console.print(row)
                 if door.look:
                     note = f"look at this: {door.look}"

@@ -1,6 +1,7 @@
 """The nice terminal output must not let a scanned repo draw on the screen."""
 
 import io
+import json
 import re
 
 import pytest
@@ -8,9 +9,10 @@ from rich.cells import cell_len
 from rich.console import Console
 
 from breaksec.dismissals import View
+from breaksec.doors import Does, Door, Opens
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.priority import URGENCY
-from breaksec.report import TITLES, as_json, as_text
+from breaksec.report import TITLES, as_json, as_text, doors_as_json, doors_as_text
 from breaksec.ui import LOGO, Screen
 
 COLOUR = re.compile(r"\x1b\[[\d;]*m")
@@ -243,3 +245,25 @@ def test_skipped_folders_are_shown_in_every_output():
     text = COLOUR.sub("", shown(s))
     assert "server/deps\\x1b[2J, b, c and 1 more" in " ".join(text.split())
     assert "Not scanned" in as_text(result) and '"skipped"' in as_json(result)
+
+
+@pytest.mark.parametrize(
+    ("address", "shown"),
+    [
+        ("POST /hook/sk_live_51Hx9aQbC3dEfGhIjKlMn", "POST /hook/(secret hidden)"),
+        ("GET /a/ghp_1234567890abcdefghij/b", "GET /a/(secret hidden)/b"),
+        ("GET /x/postgres://me:hunter22@db.acme.io", "(secret hidden)"),
+        ("POST /api/orders/:id", "POST /api/orders/:id"),
+    ],
+)
+def test_a_secret_in_the_name_of_a_door_is_not_shown(address, shown):
+    found = [Door(address, "address", Opens.EVERYONE, Does.CHANGES, "a.js", 1)]
+    outputs = [doors_as_text(found, []), doors_as_json(found, [])]
+    fancy = screen()
+    fancy.doors(found, [], "app")
+    outputs.append(COLOUR.sub("", fancy.console.file.getvalue()))
+    assert json.loads(outputs[1])["doors"][0]["name"] == shown
+    for output in outputs:
+        assert shown in output
+        for secret in ("sk_live_51", "ghp_1234", "hunter22"):
+            assert secret not in output
