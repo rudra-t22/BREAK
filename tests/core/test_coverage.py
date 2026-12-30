@@ -107,3 +107,18 @@ def test_parsed_python_files_stay_small_in_memory():
 
 def test_several_checks_read_a_file_only_once():
     assert _tree.parse("a = 1\n") is _tree.parse("a = 1\n")
+
+
+def test_a_package_json_with_a_byte_order_mark_is_still_read(app, capsys):
+    # Windows PowerShell and some editors put this invisible mark at the start of a file.
+    folder = app(a_dot_js=CODE, package_dot_json="\ufeff" + package(koa="1", mongoose="1"))
+    assert cli.main(["scan", str(folder)]) == 2
+    out = capsys.readouterr().out
+    assert "Koa" in out
+    assert "MongoDB" in out
+
+
+def test_a_code_file_keeps_its_byte_order_mark(app):
+    # A fix is compared with the file on disk, byte for byte.
+    folder = app(a_dot_js="\ufeff" + CODE)
+    assert load_repo(folder).files["a.js"].startswith("\ufeff")

@@ -257,7 +257,12 @@ def load_repo(path: Path) -> Repo:
             if len(data) > MAX_FILE_BYTES or _is_compressed(data):
                 too_large.append(rel)
                 continue
-            files[rel] = data.decode("utf-8")
+            text = data.decode("utf-8")
+            if rel.lower().endswith(".json"):
+                # Windows PowerShell and some editors put an invisible mark at the start, and
+                # then the JSON can't be read. BREAK never changes a JSON file, so it can go.
+                text = text.removeprefix("\ufeff")
+            files[rel] = text
             total += len(data)
             if re.search(rb"\r(?!\n)", data):
                 # Some programs end a line here and others don't, which can hide code from us.
