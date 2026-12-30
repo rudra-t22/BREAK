@@ -30,6 +30,7 @@ import sys
 import sysconfig
 import tempfile
 import venv
+from contextlib import suppress
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
@@ -169,8 +170,31 @@ def uninstall(folder: Path) -> None:
             change_path(folder / "bin", add=False)
         else:
             remove_unix_command(folder)
-        shutil.rmtree(folder)
+        try:
+            delete_folder(folder)
+        except OSError:
+            sys.exit(
+                f"Could not delete everything in {folder}. Close BREAK, and the terminals and "
+                "editors that use this folder, then uninstall again."
+            )
         print("BREAK is removed.")
+
+
+def delete_folder(folder: Path) -> None:
+    """Delete the installer's folder. The marker goes last: without it, an uninstall that was
+    interrupted could not be run again, and nor could an install."""
+    for part in list(folder.iterdir()):
+        if part.name == MARKER:
+            continue
+        if part.is_junction():
+            part.rmdir()  # only the link, never what it points to
+        elif part.is_dir() and not part.is_symlink():
+            shutil.rmtree(part)
+        else:
+            part.unlink()
+    (folder / MARKER).unlink()
+    with suppress(OSError):  # an empty folder that is still open does no harm
+        folder.rmdir()
 
 
 def user_command() -> Path:
