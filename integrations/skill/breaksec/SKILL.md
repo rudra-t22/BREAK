@@ -25,7 +25,9 @@ Run them from the project's root folder.
   problem.
 - `breaksec doors --format json` lists every page, action and table, who can open it, and `look` if something is
   strange. Show the user the doors that are open to everyone or to every account, and ask whether that is right:
-  only they know which page is for staff. Exit code `2` means that the list is not complete.
+  only they know which page is for staff. Exit code `0` means that BREAK noticed nothing that it could not
+  read, not that it found every door. `2` means that it could not read something, or that it failed. A name shown as
+  `(unusual name)` or `(secret hidden)` was left out on purpose: `path` and `line` say where it is.
 - `breaksec prompt` prints instructions for fixing the most urgent problems. Add `--all` for every
   problem. It changes nothing.
 

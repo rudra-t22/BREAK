@@ -42,7 +42,9 @@ flowchart TD
 
 BREAK also lists what it could not check, such as a file it can't read. It warns about languages and
 frameworks that it knows it can't judge, and can miss one that it has never heard of. A scan with such a
-warning is called **incomplete**.
+warning is called **incomplete**. That also happens when a `package.json` can't be read, or in a Git
+worktree or submodule: BREAK does not follow the file that points to the repo, so it can't tell which files
+Git tracks.
 
 ## The three labels
 
@@ -197,6 +199,7 @@ code itself, together with a random key that stays on your computer. The line nu
   with a whole file, such as `.env` being saved in Git, comes back after any change to that file.
   A dismissed problem stays hidden if only the code around the reported part changes, for example your own filter
   function.
+- **Exit code:** a dismissed problem is hidden, but `scan`, `prompt` and `fix` still end with 1.
 - **New problems:** after each scan, BREAK saves the list of IDs. `breaksec scan --changed` scans the
   whole project again and shows only IDs that are not in that list. So an old problem in a function that you
   edited also counts as new.
