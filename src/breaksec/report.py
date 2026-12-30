@@ -10,6 +10,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 
 from breaksec.dismissals import View, badge, comparison, count
+from breaksec.doors import Does, Door, Opens
 from breaksec.models import Finding, ScanResult
 from breaksec.priority import attack
 from breaksec.safety import printable, printable_name
@@ -114,3 +115,40 @@ def as_json(result: ScanResult) -> str:
         data["compared_with"] = datetime.fromtimestamp(made, UTC).isoformat() if made else None
         data["older"] = result.older
     return json.dumps(data, indent=2)
+
+
+WHO = {
+    Opens.EVERYONE: "EVERYONE can open these, without a login",
+    Opens.ACCOUNT: "ANYONE WITH AN ACCOUNT can open these",
+    Opens.CERTAIN: "ONLY CERTAIN PEOPLE can open these",
+    Opens.UNSURE: "NOT SURE: there is a check, but BREAK can't tell what it proves",
+}
+DOORS_NOTE = (
+    "Is each door open to the right people? Only you know that. BREAK can miss a door or misread "
+    "a check."
+)
+
+
+def door_place(door: Door) -> str:
+    return f"{printable_name(door.path)}:{door.line}"
+
+
+def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
+    lines = []
+    for who, heading in WHO.items():
+        group = [door for door in doors if door.opens is who]
+        if group:
+            lines += [f"{heading} ({len(group)})"]
+            for door in group:
+                look = f"  <- look at this: {door.look}" if door.look else ""
+                what = "" if door.look or door.does is Does.SHOWS else f"  {door.does} data"
+                lines.append(f"  {printable_name(door.name)}{what}{look}  {door_place(door)}")
+            lines.append("")
+    lines += [f"warning: {printable_name(warning)}" for warning in warnings]
+    lines.append(f"{len(doors)} door(s). {DOORS_NOTE}")
+    return "\n".join(lines)
+
+
+def doors_as_json(doors: list[Door], warnings: list[str]) -> str:
+    found = [{**asdict(door), "look": door.look} for door in doors]
+    return json.dumps({"doors": found, "warnings": warnings, "note": DOORS_NOTE}, indent=2)

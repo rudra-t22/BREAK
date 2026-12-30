@@ -23,6 +23,7 @@ from rich.text import Text
 
 from breaksec import priority, report
 from breaksec.dismissals import View, badge, comparison, count
+from breaksec.doors import Does, Door, Opens
 from breaksec.models import Finding, Label, ScanResult
 from breaksec.safety import printable, printable_name
 
@@ -136,6 +137,35 @@ class Screen:
             self.console.print(_safe("Before you ship, also try this yourself:", "bold"))
             for tip in priority.TRY_YOURSELF:
                 self.console.print(Padding(_safe(f"- {tip}"), (0, 0, 0, 2)))
+
+    def doors(self, doors: list[Door], warnings: list[str], name: str) -> None:
+        """Who can open what. The doors to look at come first in each group."""
+        if not self.fancy:
+            print(report.doors_as_text(doors, warnings))
+            return
+        self._header(f"the doors of {printable_name(name)}")
+        colours = {Opens.EVERYONE: "red", Opens.ACCOUNT: "yellow", Opens.CERTAIN: "green"}
+        for who, heading in report.WHO.items():
+            group = [door for door in doors if door.opens is who]
+            if not group:
+                continue
+            style = f"bold {colours.get(who, 'magenta')}"
+            self.console.print(_safe(f"{heading} ({len(group)})", style))
+            for door in group:
+                what = "" if door.does is Does.SHOWS else f"{door.does} data"
+                row = Text.assemble("  ", _safe(printable_name(door.name)), "  ", (what, "dim"))
+                self.console.print(row)
+                if door.look:
+                    note = f"look at this: {door.look}"
+                    self.console.print(Padding(_safe(note, "bold yellow"), (0, 0, 0, 4)))
+                    self.console.print(
+                        Padding(_safe(report.door_place(door), "cyan"), (0, 0, 0, 4))
+                    )
+            self.console.print()
+        self.console.print(Rule(style="dim"))
+        for warning in warnings:
+            self.console.print(_safe(f"! {printable_name(warning)}", "yellow"))
+        self.console.print(_safe(f"{len(doors)} doors. {report.DOORS_NOTE}", "dim"))
 
     def finding(self, finding: Finding) -> None:
         if self.fancy:

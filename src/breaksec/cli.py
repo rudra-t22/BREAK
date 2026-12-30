@@ -26,11 +26,12 @@ from breaksec.dismissals import (
     short_ids,
     visible,
 )
+from breaksec.doors import find_doors
 from breaksec.engine import propose, scan, verify
 from breaksec.models import Finding, Repo, ScanResult
 from breaksec.priority import most_urgent
 from breaksec.prompt import as_prompt
-from breaksec.report import as_json
+from breaksec.report import as_json, doors_as_json
 from breaksec.safety import UnsafePathError, load_repo, printable_name, write_file
 from breaksec.ui import Screen, use_safe_encoding
 
@@ -135,6 +136,10 @@ def _arguments() -> argparse.ArgumentParser:
             action="store_true",
             help=f"{what} every problem, not only the most urgent{note}",
         )
+    doors_cmd = commands.add_parser(
+        "doors", help="show every page, action and table of your app, and who can open it"
+    )
+    doors_cmd.add_argument("--format", choices=["text", "json"], default="text")
     fix_cmd = commands.add_parser("fix", help="show each fix and ask before writing it")
     fix_cmd.add_argument("--patch-out", type=Path, help="save all fixes here; change nothing else")
     dismiss = commands.add_parser("dismiss", help="hide a false alarm by its scan ID")
@@ -150,7 +155,7 @@ def _arguments() -> argparse.ArgumentParser:
     )
     move.add_argument("repo", type=Path, metavar="old")
     move.add_argument("destination", type=Path, metavar="new")
-    for command in (scan_cmd, prompt_cmd, fix_cmd, dismiss, restore, saved):
+    for command in (scan_cmd, prompt_cmd, doors_cmd, fix_cmd, dismiss, restore, saved):
         command.add_argument(
             "repo", type=Path, nargs="?", default=".", help="the folder; without it, this folder"
         )
@@ -188,6 +193,18 @@ def _exit_code(result: ScanResult) -> int:
     if result.findings:
         return 1
     return 2 if result.warnings else 0
+
+
+def _doors(repo: Repo, args: argparse.Namespace, screen: Screen) -> int:
+    """A list to look through, not a list of mistakes. So 0 means that the list is complete."""
+    if args.format == "json":
+        doors, warnings = find_doors(repo)
+        print(doors_as_json(doors, warnings))
+    else:
+        with screen.busy("Looking for the doors of your app..."):
+            doors, warnings = find_doors(repo)
+        screen.doors(doors, warnings, repo.root.name)
+    return 2 if warnings else 0
 
 
 def _prompt(repo: Repo, args: argparse.Namespace) -> ScanResult:
@@ -319,6 +336,8 @@ def _run(args: argparse.Namespace) -> int:
     repo = load_repo(args.repo)
     if args.command == "scan":
         return _scan(repo, args, screen, start)
+    if args.command == "doors":
+        return _doors(repo, args, screen)
     if args.command == "prompt":
         result = _prompt(repo, args)
     elif args.patch_out:
