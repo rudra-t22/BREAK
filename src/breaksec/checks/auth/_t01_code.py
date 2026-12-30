@@ -292,7 +292,10 @@ def _imports(code: str) -> dict[str, tuple[str, str]]:
     return names
 
 
-@lru_cache(maxsize=5_000)  # every check reads the same files again
+# Every check reads the same files again, so this holds as many as BREAK reads at all
+# (safety.MAX_FILES): with fewer, each check of a larger app reads them all anew. The memory is
+# bounded by the size of the code (safety.MAX_TOTAL_BYTES), not by this number.
+@lru_cache(maxsize=50_000)
 def parse(text: str) -> Source:
     return Source(text)
 

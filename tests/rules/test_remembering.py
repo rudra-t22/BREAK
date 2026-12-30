@@ -7,7 +7,7 @@ from pathlib import Path
 from breaksec import app_code
 from breaksec.checks.auth import _policies
 from breaksec.checks.auth._app_kind import Kind, app_of
-from breaksec.checks.auth._t01_code import imported_file
+from breaksec.checks.auth._t01_code import imported_file, parse
 from breaksec.models import Repo
 
 
@@ -45,3 +45,9 @@ def test_a_file_in_an_api_folder_is_served():
     files = {"package.json": "{}", "api/x.test.ts": "", "web/package.json": "{}",
              "web/api/y.test.ts": "", "lib/api/z.test.ts": ""}  # fmt: skip
     assert app_code.test_files(repo(files)) == {"lib/api/z.test.ts"}
+
+
+def test_a_large_app_is_read_once():
+    texts = [f"const number{i} = {i}" for i in range(6_000)]
+    first = [parse(text) for text in texts]
+    assert all(parse(text) is source for text, source in zip(texts, first, strict=True))
