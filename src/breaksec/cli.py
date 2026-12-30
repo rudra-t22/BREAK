@@ -1,9 +1,9 @@
-"""The command line: `breaksec scan`, `breaksec prompt` and `breaksec fix`.
+"""BREAK finds common security mistakes in web apps, and fixes the ones it can fix safely.
 
-Exit codes: 0 = nothing was found, and BREAK noticed nothing that it could not check;
-1 = findings left; 2 = BREAK failed, or found nothing but could not check everything (see the
-warnings). With scan --changed: 0 = nothing new, 1 = new findings, 2 = BREAK failed, or could
-not check everything.
+Exit codes of scan, prompt and fix: 0 = nothing was found, and BREAK noticed nothing that it could
+not check; 1 = there are problems, also if you dismissed them all; 2 = BREAK failed, or found
+nothing but could not check everything (see the warnings). With scan --changed: 0 = nothing new,
+1 = new problems, 2 = BREAK failed, or could not check everything. 130 = stopped with Ctrl+C.
 """
 
 from __future__ import annotations
@@ -345,6 +345,11 @@ def _drop_output_that_cannot_be_written() -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
+    # restore and dismissed also work after the folder is gone. These two can't.
+    needed = {"dismiss": "repo", "move-project": "destination"}.get(args.command)
+    if needed and not (folder := getattr(args, needed)).is_dir():
+        print(f"breaksec: not a folder: {printable_name(str(folder))}", file=sys.stderr)
+        return 2
     if args.command in {"dismiss", "dismissed", "restore", "move-project"}:
         try:
             return _manage(args)

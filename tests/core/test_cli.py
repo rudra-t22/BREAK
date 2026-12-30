@@ -52,3 +52,20 @@ def test_no_fix_would_replace_a_file_that_break_could_not_read(tmp_path, monkeyp
     out = capsys.readouterr().out
     assert "could not read it" in out
     assert "Not written" not in out
+
+
+def test_help_names_no_old_list_of_commands(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "`breaksec scan`, `breaksec prompt` and `breaksec fix`" not in text
+    assert "finds common security mistakes" in text
+
+
+@pytest.mark.parametrize("command", [["dismiss", "abc", "gone"], ["move-project", "old", "gone"]])
+def test_a_folder_that_is_not_there_is_named(tmp_path, monkeypatch, capsys, command):
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(command) == 2
+    error = capsys.readouterr().err
+    assert "not a folder" in error
+    assert "gone" in error
