@@ -23,6 +23,9 @@ Run them from the project's root folder.
   after your own edits, if you ran a scan before them. `older` says how many problems were there
   already. If `compared_with` is `null`, there was no earlier scan to compare with, so it lists every
   problem.
+- `breaksec doors --format json` lists every page, action and table, who can open it, and `look` if something is
+  strange. Show the user the doors that are open to everyone or to every account, and ask whether that is right:
+  only they know which page is for staff. Exit code `2` means that the list is not complete.
 - `breaksec prompt` prints instructions for fixing the most urgent problems. Add `--all` for every
   problem. It changes nothing.
 

@@ -62,7 +62,7 @@ _PRIVATE = re.compile(
 # Doors that have to be open to everyone, although they store something.
 _ORDINARY = re.compile(
     r"(?i)(?:^|[/\s_.-])(?:log_?-?(?:in|out)|sign_?-?(?:in|up|out)|register|auth|oauth|callback|session"
-    r"|(?:forgot|reset)_?-?password|verify(?:_?-?email)?|webhooks?|contact|newsletter|subscribe|waitlist"
+    r"|(?:forgot|reset)(?:_?-?password)?|join|verify(?:_?-?email)?|webhooks?|contact|newsletter|subscribe|waitlist"
     r"|health|csrf)(?:$|[/\s_.-])"
 )
 _SIGN_IN = re.compile(r"(?:[lL]og|[sS]ign)(?:In|Out|Up)(?![a-z])")  # signInAction

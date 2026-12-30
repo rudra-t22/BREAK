@@ -267,6 +267,7 @@ class Screen:
         if fixable:
             meaning = f"BREAK may be able to fix {fixable} of these, and asks before each change"
             steps.append(("breaksec fix", meaning))
+        steps.append(("breaksec doors", "who can open each page, action and table of your app"))
         if show == "first":
             steps.append(("breaksec scan --all", "every problem, at most 5 places for each"))
         if show != "details":

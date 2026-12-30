@@ -109,8 +109,21 @@ Go to your project's folder and type:
 ```
 breaksec scan      # can I ship this? The three most urgent kinds of problems
 breaksec prompt    # a text to paste into your AI coding tool, so that it fixes them
+breaksec doors     # every page, action and table of your app, and who can open it
 breaksec fix       # the changes that BREAK can make itself; it asks before each one
 ```
+
+**Look at your doors.** No scanner can know that your "harbour office" is meant for staff only. You do. So
+`breaksec doors` shows who can open what, and points at doors that look strange:
+
+```
+ANYONE WITH AN ACCOUNT can open these (2)
+  POST /api/wardens/reports/<report_id>/close  <- look at this: changes data and never looks at who is asking
+  POST /api/reports  changes data
+```
+
+It is a list to look through, not a list of mistakes. BREAK can miss a door or misread a check. It ends with exit
+code 0 if it could read everything, and with 2 if not.
 
 After any fix, run your app's own tests. BREAK never runs them.
 
@@ -193,7 +206,7 @@ it offers:
 
 ## Limits
 
-- **It misses problems,** about 1 in 3 in our last test, and most often missing admin checks. It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md).
+- **It misses problems,** about 1 in 3 in our last test, and most often missing admin checks. So also look at `breaksec doors`. It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md).
 - **It raises false alarms.** Read the code before you act on a finding.
 - **A checked fix can still break something.** BREAK checks that the problem is gone, not that your app works.
 - **It doesn't read Git history.** Replace every key that was ever committed. A tool such as

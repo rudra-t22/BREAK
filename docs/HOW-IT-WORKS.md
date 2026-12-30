@@ -7,6 +7,7 @@ happens during a scan, what each problem means, and what BREAK can't do. To inst
 - [A scan, step by step](#a-scan-step-by-step)
 - [The three labels](#the-three-labels)
 - [The 14 problems](#the-14-problems)
+- [The doors of your app](#the-doors-of-your-app)
 - [How a fix is checked](#how-a-fix-is-checked)
 - [How it recognises a problem again](#how-it-recognises-a-problem-again)
 - [Why it treats your folder as hostile](#why-it-treats-your-folder-as-hostile)
@@ -151,6 +152,25 @@ Shown as **Secret file is saved in Git** or **Secret file is not in .gitignore**
   reports rules that are missing, or that let too many people in.
 - **Attack:** someone uses the public key from your site to read or change other people's data.
 - **Fix:** switch the rules on, and say who may do what, such as "only your own rows".
+
+## The doors of your app
+
+`breaksec scan` looks for known mistakes. It is weak at one of the worst: a staff page that everyone can open. Every
+app has its own name for such a page, and rules only know the usual ones. But you know which page is meant for whom.
+So `breaksec doors` lists every way into your app:
+
+- **Doors** are pages, addresses of your server, actions, and, with Supabase or Firebase, the tables that browsers use
+  directly.
+- **Who can open it:** everyone, anyone with an account, or only certain people. BREAK reads the checks in the code,
+  in middleware and in the database rules. If there is a check but it can't tell what the check proves, it says
+  "not sure".
+- **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
+  then never uses who is asking. The second one finds a forgotten staff page, whatever its name is: if every customer
+  can close every report, something is probably wrong.
+
+It is a list for you to look through. A door without a mark can be wrong too, and a marked one can be fine.
+It reads Next.js, Express, Hono, Fastify, TanStack Start, Flask, FastAPI, Django, Streamlit, Supabase and Firebase. It doesn't
+know tRPC, GraphQL, Remix, SvelteKit, Nuxt and Astro servers, or a folder `api/` on Vercel.
 
 ## How a fix is checked
 
