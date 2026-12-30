@@ -1,4 +1,4 @@
-"""Runs a trusted program (Semgrep, Git) so that it never outlives BREAK.
+"""Limits for processes: their memory, and that a program that BREAK runs never outlives it.
 
 BREAK can be stopped in a way that no Python code can react to, such as a killed task or a
 closed window. So the operating system has to notice it for us:
@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
@@ -36,6 +37,56 @@ exec "$@" 3<&-
 
 _job_lock = threading.Lock()
 _job_tried = False
+
+
+def computer_memory() -> int:
+    """This computer's memory in gigabytes. 8 if it doesn't say."""
+    try:
+        if sys.platform != "win32":
+            return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9)
+        import ctypes
+
+        kilobytes = ctypes.c_ulonglong()
+        ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(kilobytes))
+        return round(kilobytes.value / 1e6) or 8
+    except (OSError, ValueError, AttributeError):
+        return 8
+
+
+def limit_memory(limit: int) -> None:
+    """For a process that reads hostile files: it can't use more memory than this.
+
+    Windows and Linux: asking for more fails, which is a MemoryError in Python. Windows counts
+    the memory that the process has asked for, Linux the addresses that it has taken.
+
+    macOS accepts such limits but doesn't apply them. So a thread looks twenty times a second,
+    and ends the whole process when it has grown too large. That protects less: the process can
+    pass the limit between two looks, or during one long call that keeps the thread from running,
+    and memory that macOS has compressed or swapped out may not count.
+
+    If the system refuses, the scan goes on without a limit.
+    """
+    limit = min(limit, sys.maxsize)  # a 32-bit Python can't have more anyway
+    with suppress(OSError, ValueError, AttributeError):  # AttributeError: no such function
+        if sys.platform == "win32":
+            _join_job(limit)
+        elif sys.platform == "darwin":
+            threading.Thread(target=_end_if_larger, args=(limit,), daemon=True).start()
+        else:
+            import resource
+
+            soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+            lowest = min(x for x in (limit, soft, hard) if x != resource.RLIM_INFINITY)
+            resource.setrlimit(resource.RLIMIT_AS, (lowest, hard))
+
+
+def _end_if_larger(limit: int) -> None:
+    import resource
+
+    # The largest size so far: macOS counts it in bytes (Linux in kilobytes).
+    while resource.getrusage(resource.RUSAGE_SELF).ru_maxrss <= limit:
+        time.sleep(0.05)
+    os._exit(1)
 
 
 def run_program(
@@ -105,7 +156,9 @@ def _end_children_with_us() -> None:
                 _join_job()
 
 
-def _join_job() -> None:
+def _join_job(memory: int = 0) -> None:
+    """Put this process in a new Windows job. Without `memory`, the job ends everything in it
+    when this process ends. With it, no process in the job can have more memory than that."""
     import ctypes
     from ctypes import wintypes
 
@@ -134,6 +187,7 @@ def _join_job() -> None:
         ]
 
     kill_on_job_close = 0x2000
+    process_memory = 0x100
     extended_limit_information = 9
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -154,7 +208,8 @@ def _join_job() -> None:
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
     limits = ExtendedLimits()
-    limits.BasicLimitInformation.LimitFlags = kill_on_job_close
+    limits.BasicLimitInformation.LimitFlags = process_memory if memory else kill_on_job_close
+    limits.ProcessMemoryLimit = memory
     # If BREAK already runs in a job (a terminal, VS Code, CI), Windows puts ours inside it.
     if not (
         kernel32.SetInformationJobObject(
@@ -165,4 +220,4 @@ def _join_job() -> None:
         error = ctypes.WinError(ctypes.get_last_error())
         kernel32.CloseHandle(job)
         raise error
-    # Never close the job from here on: that would end BREAK itself. Windows does it when we end.
+    # Never close the job from here on: that could end this process. Windows does it when we end.
