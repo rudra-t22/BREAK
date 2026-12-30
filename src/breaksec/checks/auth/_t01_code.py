@@ -15,6 +15,7 @@ from itertools import islice
 from pathlib import PurePosixPath
 from posixpath import dirname, join, normpath
 
+from breaksec.checks.secrets._per_repo import once_per_repo
 from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES
 
@@ -300,6 +301,7 @@ def is_code(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in CODE_SUFFIXES
 
 
+@once_per_repo  # the same imports are followed again and again
 def imported_file(repo: Repo, path: str, source: str) -> str | None:
     """The file in this repo that `from "source"` means, if any."""
     if source.startswith("."):

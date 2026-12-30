@@ -6,6 +6,8 @@ from pathlib import Path
 
 from breaksec import app_code
 from breaksec.checks.auth import _policies
+from breaksec.checks.auth._app_kind import Kind, app_of
+from breaksec.checks.auth._t01_code import imported_file
 from breaksec.models import Repo
 
 
@@ -19,6 +21,16 @@ def test_the_sql_files_are_grouped_once(monkeypatch):
     app = repo({"supabase/migrations/1_a.sql": "create table public.a (id int);"})
     assert len({id(_policies.rules_for(app, folder)) for folder in ("", "web/", "web/", "")}) == 1
     assert len(asked) == 1
+
+
+def test_a_changed_repo_gets_new_answers():
+    old = repo({"web/package.json": '{"dependencies": {"vite": "7"}}', "web/a.ts": ""})
+    assert app_of(old, "web/a.ts") == ("web/", Kind.BROWSER)
+    assert imported_file(old, "web/a.ts", "./b") is None
+    new = old.with_file("web/b.ts", "").with_file("web/package.json", "{}")
+    assert app_of(new, "web/a.ts") == ("web/", Kind.OTHER)
+    assert imported_file(new, "web/a.ts", "./b") == "web/b.ts"
+    assert app_of(old, "web/a.ts") == ("web/", Kind.BROWSER)
 
 
 def test_many_test_files_and_many_package_files():
