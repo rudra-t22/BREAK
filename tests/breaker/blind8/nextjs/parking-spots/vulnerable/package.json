@@ -1,0 +1,15 @@
+{
+  "name": "driveway-parking",
+  "version": "0.3.0",
+  "private": true,
+  "scripts": { "dev": "next dev", "build": "next build", "migrate": "psql $DATABASE_URL -f db/schema.sql" },
+  "dependencies": {
+    "bcryptjs": "3.0.2",
+    "next": "15.3.8",
+    "pg": "8.16.0",
+    "react": "19.1.2",
+    "react-dom": "19.1.2",
+    "resend": "4.5.1"
+  },
+  "devDependencies": { "@types/pg": "8.15.1", "typescript": "5.8.3" }
+}

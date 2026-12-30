@@ -1,0 +1,5 @@
+lib/auth.js:5 t03
+app/shows/[id]/page.js:18 t11
+app/shows/actions.js:21 t01
+app/api/jingles/route.js:20 t12
+app/api/moderation-text/route.js:22 t10
