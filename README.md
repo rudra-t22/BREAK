@@ -33,7 +33,7 @@ This is real output from one computer, shortened: the logo, the line about the s
 list are left out. The IDs are different on every computer.
 
 - [How it works](https://github.com/rudra-t22/BREAK/blob/main/docs/HOW-IT-WORKS.md): what each problem means, and what BREAK does and can't do
-- [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md): in 33 test apps that it had never seen, it found 70% of 158 mistakes
+- [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md): in 35 test apps that it had never seen, it found 64% of 168 mistakes
 
 > **Status: early.** BREAK knows 14 kinds of mistakes and misses some of those too. A clean result does not
 > mean that your app is secure.
@@ -45,9 +45,9 @@ list are left out. The IDs are different on every computer.
 | Next.js | Good |
 | Vite + React with Supabase | Good |
 | TanStack Start with Supabase | Good |
-| Firebase | Good. Needs your rules file (such as `firestore.rules`) in the folder |
-| Express, Hono, Fastify | Good |
-| Python: Flask, FastAPI, Django, Streamlit | Basic: it misses more than half |
+| Firebase | Basic: it misses about half. Needs your rules file (such as `firestore.rules`) in the folder |
+| Express, Hono, Fastify | Fair |
+| Python: Flask, FastAPI, Django, Streamlit | Basic: it misses about half |
 | Vue, Svelte, Astro | The scripts in each page, and unsafe HTML |
 
 BREAK warns about languages and frameworks that it knows it can't judge, and can miss one that it has never
@@ -193,7 +193,7 @@ it offers:
 
 ## Limits
 
-- **It misses problems,** 3 in 10 in our last test. It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md).
+- **It misses problems,** about 1 in 3 in our last test, and most often missing admin checks. It only knows the patterns it was written for. See [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md).
 - **It raises false alarms.** Read the code before you act on a finding.
 - **A checked fix can still break something.** BREAK checks that the problem is gone, not that your app works.
 - **It doesn't read Git history.** Replace every key that was ever committed. A tool such as
