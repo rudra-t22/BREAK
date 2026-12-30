@@ -9,6 +9,7 @@ not check everything.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections import Counter
@@ -333,6 +334,12 @@ def _run(args: argparse.Namespace) -> int:
                 "Could not read or save dismissals. Check the project and local data folder.",
                 file=sys.stderr,
             )
+            return 2
+    if args.command == "fix" and (patch := args.patch_out):
+        # Say it now, not after all the scans. _save_patch still refuses to overwrite.
+        if os.path.lexists(patch) or not patch.parent.is_dir():
+            why = "it exists already" if os.path.lexists(patch) else "there is no such folder"
+            print(f"breaksec: can't save {printable_name(str(patch))}: {why}", file=sys.stderr)
             return 2
     screen = Screen(args.plain)
     start = time.monotonic()
