@@ -10,11 +10,13 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call: # release.yml runs these tests before it publishes
 
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The name too: tests that a release calls must not cancel those of a push, or the other way.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:

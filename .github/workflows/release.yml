@@ -13,7 +13,14 @@ concurrency:
   group: release
 
 jobs:
+  # All of CI, on the very commit that is released. Nothing is built unless it passes.
+  test:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
+    needs: test
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

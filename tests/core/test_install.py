@@ -285,9 +285,13 @@ def test_workflows_are_hardened(file):
     content = YAML(typ="safe").load(text)
     assert "secrets" not in re.sub(r"#.*", "", text)
     assert "pull_request_target" not in text
-    jobs = content["jobs"].values() if "jobs" in content else [content["runs"]]
+    jobs = list(content["jobs"].values()) if "jobs" in content else [content["runs"]]
     if "jobs" in content:
         assert content["permissions"] == {}
+        # A job that only calls a workflow of this repo can't have steps or a time limit.
+        calls = [job for job in jobs if "uses" in job]
+        assert all(job["uses"].startswith("./.github/workflows/") for job in calls)
+        jobs = [job for job in jobs if "uses" not in job]
         assert all("timeout-minutes" in job for job in jobs)
     for step in (step for job in jobs for step in job["steps"]):
         # Text from outside, put into a script, could add commands to it.
@@ -485,3 +489,20 @@ def test_python_m_ignores_the_folders_of_pythonpath_as_the_command_does(tmp_path
     assert done.returncode == 0, done.stdout + done.stderr
     assert "PLANTED" not in done.stdout
     assert done.stdout.startswith("BREAK ")
+
+
+def test_publishing_needs_the_tests_of_the_same_commit():
+    release = YAML(typ="safe").load(_read(".github/workflows/release.yml"))
+    ci = YAML(typ="safe").load(_read(".github/workflows/ci.yml"))
+    jobs = release["jobs"]
+    # A workflow of this repo, called like this, runs on the commit that is being released.
+    assert jobs["test"] == {
+        "uses": "./.github/workflows/ci.yml",
+        "permissions": {"contents": "read"},
+    }
+    assert jobs["build"]["needs"] == "test"
+    assert jobs["publish"]["needs"] == "build"
+    assert all("always()" not in str(job.get("if")) for job in jobs.values())
+    assert "workflow_call" in ci["on"]
+    # Else a push to main while releasing would cancel the release's tests, or the other way.
+    assert "github.workflow" in ci["concurrency"]["group"]
