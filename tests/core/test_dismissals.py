@@ -47,12 +47,12 @@ def test_dismiss_list_prompt_restore_and_move(app, capsys, monkeypatch):
     assert cli.main(["scan", root, "--format", "json"]) == 1  # plain scan exit unchanged
     after = json.loads(capsys.readouterr().out)
     assert after["findings"] == [] and after["dismissed"] == 1
-    assert cli.main(["prompt", root]) == 0
+    assert cli.main(["prompt", root]) == 1  # as scan: dismissed problems are still problems
     prompt = capsys.readouterr()
     assert "1 dismissed" in prompt.err
     assert "a.js" not in prompt.out and "Checked" not in prompt.out
     monkeypatch.setattr(cli, "propose", lambda *_: pytest.fail("dismissed fix offered"))
-    assert cli.main(["fix", root, "--plain"]) == 0
+    assert cli.main(["fix", root, "--plain"]) == 1
     assert "1 dismissed" in capsys.readouterr().out
     assert not list(app.root.iterdir())
     saved = (local_state.folder() / "dismissals.dat").read_bytes()
@@ -258,3 +258,11 @@ def test_an_interrupted_save_does_not_block_forever(app):
 
 def test_damaged_data_does_not_spoil_a_clean_scan(app):
     assert not visible(app, ScanResult([]), None).warnings
+
+
+def test_fix_with_everything_dismissed_gives_1_as_scan_does(app, capsys):
+    root = str(app.root)
+    assert cli.main(["scan", root, "--format", "json"]) == 1
+    code = json.loads(capsys.readouterr().out)["findings"][0]["id"]
+    assert cli.main(["dismiss", code, root]) == 0
+    assert cli.main(["fix", root]) == 1

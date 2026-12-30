@@ -19,6 +19,7 @@ from pathlib import Path
 from breaksec import __version__, local_state
 from breaksec.diff import unified_diff
 from breaksec.dismissals import (
+    count,
     fingerprints,
     only_new,
     read_scan,
@@ -191,7 +192,7 @@ def _scan(repo: Repo, args: argparse.Namespace, screen: Screen, start: float) ->
 
 
 def _exit_code(result: ScanResult) -> int:
-    if result.findings:
+    if result.findings or count(result):  # dismissed problems are still problems
         return 1
     return 2 if result.warnings else 0
 
