@@ -1,0 +1,5 @@
+firestore.rules:18 t14
+functions/accounts.js:10 t08
+functions/rides.js:15 t05
+functions/rides.js:25 t02
+src/pages/Groups.jsx:6 t09

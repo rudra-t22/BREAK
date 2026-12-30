@@ -1,0 +1,15 @@
+{
+  "name": "stargazer-nights",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite dev", "build": "vite build" },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.81.0",
+    "@tanstack/react-router": "^1.160.0",
+    "@tanstack/react-start": "^1.160.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": { "@types/node": "^22.10.0", "typescript": "^5.9.0", "vite": "^7.3.0" }
+}

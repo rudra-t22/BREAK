@@ -1,0 +1,18 @@
+{
+  "name": "clipcast",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build", "lint": "eslint ." },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.1",
+    "openai": "^4.85.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-hot-toast": "^2.5.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "typescript": "^5.5.3",
+    "vite": "^5.4.2"
+  }
+}

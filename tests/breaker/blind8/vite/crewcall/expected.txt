@@ -1,0 +1,4 @@
+supabase/migrations/20260203_crew.sql:20 t09
+supabase/functions/update-profile/index.ts:6 t08
+supabase/functions/claim-reward/index.ts:12 t07
+supabase/functions/admin-volunteers/index.ts:3 t01
