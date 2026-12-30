@@ -38,8 +38,11 @@ def run(name):
     files = [f"{{name}}-child", f"{{name}}-grandchild"]
     run_program([sys.executable, "-c", {CHILD!r}, *files], Path.cwd(), 60)
 
-for name in ("one", "two"):
-    threading.Thread(target=run, args=(name,)).start()
+threads = [threading.Thread(target=run, args=(name,)) for name in ("one", "two")]
+for thread in threads:
+    thread.start()
+for thread in threads:  # as BREAK does: some Pythons start no threads after the main one ends
+    thread.join()
 """
 
 
