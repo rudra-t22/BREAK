@@ -24,7 +24,7 @@ from breaksec.checks.auth._routes import definitions, split
 from breaksec.checks.auth._t01_code import Piece, Source, parse
 from breaksec.checks.commerce._code import (
     Function,
-    helper_text,
+    helper_texts,
     is_entry,
     request_names,
     root,
@@ -60,9 +60,10 @@ class Helpers:
         """What goes wrong in the helpers that get a value from this function's request."""
         found: dict[tuple[str, int, str], Finding] = {}
         if is_entry(function) and not function.source.is_client:
-            text = function.text + helper_text(self.repo, function)
-            names = request_names(function)
-            self._follow(function, names, not _LIMIT.search(text), found, 0)
+            # A limit counts only if it is there on every way to the function.
+            texts = helper_texts(self.repo, function)
+            unlimited = any(not _LIMIT.search(function.text + text) for _, text in texts)
+            self._follow(function, request_names(function), unlimited, found, 0)
         return list(found.values())
 
     def _follow(self, function: Function, names, unlimited: bool, found, depth: int) -> None:
