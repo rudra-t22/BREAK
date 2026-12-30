@@ -107,7 +107,8 @@ def may_have_sanitizer(text: str) -> bool:
     )
 
 
-# The slowest rules first.
+# Roughly the slowest rules first: _parts starts with the files that need them. The order only
+# changes speed, never what is found.
 NEEDED: dict[str, Callable[[str], bool]] = {
     "t04-t05-request-values.yaml": may_have_amounts,
     "t10-prompt-injection.yaml": may_have_ai,
