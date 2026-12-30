@@ -39,8 +39,12 @@ class Door:
     def look(self) -> str:
         """Why the owner should look at this door, or "" if it is ordinary."""
         writes = self.does in (Does.CHANGES, Does.DELETES)
-        if _ORDINARY.search(self.name) or _SIGN_IN.search(self.name):
+        ordinary = _ORDINARY.search(self.name) or _SIGN_IN.search(self.name)
+        # Everyone may add a contact message, but nobody should read or delete them all.
+        if ordinary and (self.kind != "table" or self.name.startswith("add to ")):
             return ""
+        if self.kind == "table" and self.opens is Opens.EVERYONE and self.does is Does.READS:
+            return "reads what looks like private data" if _PRIVATE.search(self.name) else ""
         if self.opens is Opens.EVERYONE and writes:
             return f"{self.does} data without a login"
         if self.opens is Opens.ACCOUNT and not self.personal and self.does is not Does.SHOWS:
@@ -49,6 +53,12 @@ class Door:
         return ""
 
 
+# Tables that rarely belong to everyone. Only the name tells, so it is only a hint to look.
+_PRIVATE = re.compile(
+    r"(?i)order|invoice|payment|booking|reservation|message|conversation|ticket|purchase|patient"
+    r"|medical|prescription|appointment|transaction|journal|diar|customer|contact|address|payout"
+    r"|salar|secret|token|invite|waitlist|subscriber|lead|application|submission"
+)
 # Doors that have to be open to everyone, although they store something.
 _ORDINARY = re.compile(
     r"(?i)(?:^|[/\s_.-])(?:log_?-?(?:in|out)|sign_?-?(?:in|up|out)|register|auth|oauth|callback|session"

@@ -13,6 +13,10 @@ def door(name="/boats", opens=Opens.ACCOUNT, does=Does.CHANGES, **more):
     return Door(name, "page", opens, does, "app/page.tsx", 3, **more)
 
 
+def table(name, does):
+    return Door(name, "table", Opens.EVERYONE, does, "schema.sql", 1)
+
+
 @pytest.mark.parametrize(
     "found, look",
     [
@@ -27,6 +31,11 @@ def door(name="/boats", opens=Opens.ACCOUNT, does=Does.CHANGES, **more):
         (door("POST /api/auth/sign-up", Opens.EVERYONE), ""),
         (door("POST /api/webhooks/stripe", Opens.EVERYONE), ""),
         (door("signInAction", Opens.EVERYONE), ""),
+        # A table needs a closer look: adding a message is fine, reading or deleting all is not.
+        (table("add to contact_messages", Does.CHANGES), ""),
+        (table("delete from contact_messages", Does.DELETES), "deletes data without a login"),
+        (table("read table bookings", Does.READS), "private data"),
+        (table("read table boats", Does.READS), ""),
         # But a word inside another one proves nothing.
         (door("POST /api/authors", Opens.EVERYONE), "changes data without a login"),
         (door("POST /api/contacts-export", Opens.EVERYONE), "changes data without a login"),
