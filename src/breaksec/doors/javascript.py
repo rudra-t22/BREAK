@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from dataclasses import replace
+from functools import cached_property
 from itertools import islice, pairwise
 from pathlib import PurePosixPath
 
-from breaksec.app_code import test_files
+from breaksec.app_code import _TOOL, test_files
 from breaksec.checks.auth._app_kind import Kind, app_of, packages_in
 from breaksec.checks.auth._browser_pages import _ELEMENT, _LAZY, _ROUTE_PATH
 from breaksec.checks.auth._routes import Route, routes_of
+from breaksec.checks.auth._t01_access import Level
 from breaksec.checks.auth._t01_code import (
     INLINE_ACTION,
     Source,
@@ -32,7 +35,7 @@ from breaksec.doors._js_checks import Checks, Pass, Place
 from breaksec.doors._js_code import Span
 from breaksec.doors._js_data import Data
 from breaksec.models import Repo
-from breaksec.safety import is_test_code
+from breaksec.safety import MAX_FILE_BYTES, is_test_code
 
 _OPENS = {
     Pass.ANYONE: Opens.EVERYONE,
@@ -47,9 +50,24 @@ _NEXT_FILE = re.compile(r"(?:src/)?(app|pages)/((?:[^@]*/)?)([^/@]+)\.(?:tsx|ts|
 _MIDDLEWARE = [f"{a}{b}.{c}" for a in ("", "src/") for b in ("middleware", "proxy")
                for c in ("ts", "js", "mjs")]  # fmt: skip
 # export { GET, POST } from "./x", export { handler as GET }, export const { GET } = handlers
+# Like _PIECE in _t01_code.py: export can follow spaces, ";" or "}".
+_AT_START = r"(?:^|(?<=[;}]))[ \t]*"
+# No limit on the list: it ends at the next brace, so this stays quick.
 _EXPORTED = re.compile(
-    r"^export\s+(?:const\s+)?\{([^{}]{1,500})\}(?:\s*from\s*[\"']([^\"'\n]{1,300}))?", re.M
+    _AT_START + r"export\s+(?:const\s+)?\{([^{}]*)\}(?:\s*from\s*[\"']([^\"'\n]{1,300}))?", re.M
 )
+# export * from "./x": what it passes on is in that file
+_EXPORTS_ALL = re.compile(
+    _AT_START + r"export\s*\*[^\"';\n]{0,100}from\s*[\"']([^\"'\n]{1,300})", re.M
+)
+# export function GET, also indented or behind a comment
+_DECLARES_METHOD = re.compile(
+    r"\bexport\s+(?:async\s+)?(?:function|const|let|var)\s+(GET|POST|PUT|PATCH|DELETE)\b"
+)
+# export default save;
+_DEFAULT_IMPORTED = re.compile(_AT_START + r"export\s+default\s+(\w+)[ \t]*;?[ \t]*$", re.M)
+# "use server" as the first thing in a function or a file. Group 1 is the quote before it.
+_DIRECTIVE = re.compile(r"(?:^|[{;])[ \t]{0,40}([\"'])use server\1", re.M)
 _FUNCTION = re.compile(r"\bfunction\b|=>|=\s*(?!z\.)\w[\w.]*\(")
 _ACTION_NAME = re.compile(
     r"(?:\bfunction\s*(\w+)\s*|\b(?:const|let)\s+(\w+)\s*(?::[^=\n]{1,100})?=\s*(?:async\s*)?)$"
@@ -74,11 +92,13 @@ _TAG_END = re.compile(r"[{>]")
 _EDGE = re.compile(r"(?:^|/)supabase/functions/([^/_][^/]{0,100})/index\.(?:ts|js|tsx|mts)$")
 _SERVES = re.compile(r"\b(?:Deno\.|(?<!\.))serve\s?(?=\()")
 _FIREBASE = re.compile(
-    r"^(?:export\s+const\s+(\w{1,80})|(?:module\.)?exports\.(\w{1,80}))\s?=\s?"
+    _AT_START + r"(?:export\s+const\s+(\w{1,80})|(?:module\.)?exports\.(\w{1,80}))\s?=\s?"
     r"(?=[^;=]{0,400}?\bon(?:Call|Request)(?:<[^<>()]{0,100}>)?\()", re.M,
 )  # fmt: skip
 _OTHERS = {"@remix-run/react", "@react-router/dev", "@sveltejs/kit", "nuxt", "astro"}
-_MAX = 3_000  # doors of one kind; only matters in hostile repos
+# These only matter in huge or hostile repos. When one is reached, a warning says so.
+_MAX_ACTIONS = 1_000  # server actions in one file, written inside a function or passed on
+_MAX_PAGES = 5_000  # <Route> tags and route objects in one file
 # Vercel makes a public function of each such file in api/. A helper without one of these exports
 # can't answer: export default, module.exports, export function GET, export { handler as POST }
 _METHOD = f"(?:{'|'.join((*_METHODS, 'HEAD', 'OPTIONS'))})"
@@ -86,10 +106,33 @@ _HANDLER = re.compile(
     r"^[ \t]{0,20}(?:export\s+default\b(?!\s+(?:interface|type)\b)"
     rf"|(?:module\.)?exports(?:\.(?:default|{_METHOD}))?\s?=(?!\s{{0,20}}\{{)"
     rf"|export\s+(?:async\s+)?(?:function|const)\s+{_METHOD}\b"
-    rf"|export\s+(?:const\s+)?\{{(?=[^{{}}]{{0,500}}?\b(?:default|{_METHOD})\b))",
+    rf"|export\s+(?:const\s+)?\{{(?=[^{{}}]*?\b(?:default|{_METHOD})\b))",
     re.M,
 )
 _LOADS = re.compile(r"(?:\bfrom|\brequire\(|\bimport\(?)\s?[\"']([^\"'\n]{1,300})[\"']")
+# Ways to answer requests that BREAK doesn't read. Netlify functions:
+_NETLIFY = re.compile(r"(?:^|/)netlify/(?:edge-)?functions/")
+_NETLIFY_HANDLER = re.compile(
+    r"\bexport\s+(?:default\b|(?:async\s+)?(?:function|const)\s+handler\b|\{[^{}]*\bhandler\b)"
+    r"|\bexports\.handler\s?="
+)
+# Cloudflare: export default { fetch(request, env) }, and onRequest in Pages Functions
+_WORKER_FETCH = re.compile(
+    r"\bfetch\s{0,9}(?::\s{0,9}(?:async\s{1,9})?(?:function\s{0,9})?)?\(\s{0,20}\w{1,40}\s?"
+    r"(?::[^,()=]{0,60})?,\s{0,20}_?env\b|\bExportedHandler\b"
+)
+_PAGES_FUNCTION = re.compile(
+    _AT_START
+    + r"export\s+(?:async\s+)?(?:function|const)\s+onRequest(?:Get|Post|Put|Patch|Delete)?\b",
+    re.M,
+)
+_WORKER_PACKAGES = {"wrangler", "@cloudflare/workers-types"}
+# A server without a framework: Deno.serve, Bun.serve, or createServer of Node's http
+_SERVE = re.compile(r"\b(?:Deno|Bun)\.serve\s?\(")
+_CREATE_SERVER = re.compile(r"\bcreate(?:Secure)?Server\s?\(")
+_NODE_HTTP = re.compile(
+    r"(?:\bfrom|\brequire\(|\bimport\(?)\s?[\"'](?:node:)?(?:https?|http2)[\"']"
+)
 
 
 class _Doors:
@@ -97,6 +140,17 @@ class _Doors:
         self.repo, self.routes, self.checks = repo, routes_of(repo), Checks(repo)
         self.data, tests = Data(self.checks), test_files(repo)
         self.paths = [path for path in repo.files if is_code(path) and path not in tests]
+        self.unread: set[str] = set()  # files with doors that are not in the list
+        # A package.json without packages, such as {"type": "module"}, starts no app of its own.
+        self.apps = replace(repo, files={
+            path: text for path, text in repo.files.items()
+            if PurePosixPath(path).name != "package.json" or packages_in(text)
+        })  # fmt: skip
+
+    @cached_property
+    def listed(self) -> list[Door]:
+        found = [*self.next_app(), *self.servers(), *self.cloud(), *self.browser()]
+        return list(dict.fromkeys(found))
 
     def door(
         self, name: str, kind: str, path: str, at: int, places: list[Place], *others: Pass,
@@ -123,9 +177,11 @@ class _Doors:
 
     def next_app(self) -> Iterator[Door]:
         for path in self.paths:
-            folder, kind = app_of(self.repo, path)
-            manifest = self.repo.files.get(f"{folder}package.json")
-            if kind is not Kind.OTHER or manifest and "next" not in packages_in(manifest):
+            # Any package can hold server actions that the Next.js app uses.
+            if "use server" in self.repo.files[path]:
+                yield from self._actions(path)
+            folder = self._next_folder(path)
+            if folder is None:
                 continue
             place = _NEXT_FILE.match(path[len(folder) :])
             if place and "(." not in place[2]:
@@ -136,17 +192,33 @@ class _Doors:
                     yield from self._handlers(folder, path, url)
                 elif is_app and file == "page" or not is_app and not re.match(r"_|[45]\d\d$", file):
                     yield from self._page(folder, path, url, is_app)
-            if "use server" in self.repo.files[path]:
-                yield from self._actions(path)
+
+    def _next_folder(self, path: str) -> str | None:
+        """The folder of the Next.js app that this file is in, or None."""
+        # Next.js serves all of its app/ and pages/, whatever package.json files are inside them.
+        for parent in list(PurePosixPath(path).parents)[:30]:
+            folder = "" if parent == PurePosixPath(".") else f"{parent}/"
+            manifest = self.repo.files.get(f"{folder}package.json", "")
+            if "next" in packages_in(manifest) and _NEXT_FILE.match(path[len(folder) :]):
+                return folder
+        folder, kind = app_of(self.apps, path)
+        manifest = self.apps.files.get(f"{folder}package.json")
+        is_next = manifest is None or "next" in packages_in(manifest)
+        return folder if kind is Kind.OTHER and is_next else None
 
     def _page(self, folder: str, path: str, url: str, is_app: bool) -> Iterator[Door]:
         """A page, or a function in pages/api."""
         source, before = parse(self.repo.files[path]), [self._middleware(folder, url)]
         places = [(path, *place) for place in default_export(source)]
-        if passed := _EXPORTED.search(source.code) if not places else None:
-            places = self._exported(path, "default", passed[2])  # export { default } from "./x"
+        passed = None if places else _export_lists(source).get("default")
+        if passed:  # export { default } from "./x", export { Page as default }
+            places = self._exported(path, passed[1], passed[2])
         if not places:
+            # Each page in app/ has a default export. In pages/ a file can also be a helper.
+            if passed or is_app and "export" in source.bare:
+                self.unread.add(path)
             return
+        shown = places[0]
         at = places[0][1] if places[0][0] == path else 0
         if re.match(r"/api(?:/|$)", url) and not is_app:
             for method, skip in _by_method(source, places[0][1:]):
@@ -161,24 +233,34 @@ class _Doors:
         if places and not source.is_client:
             yield self.door(url, "page", path, at, places, *before)
         else:
-            yield self.browser_door(url, path, *default_export(source)[0], max(before))
+            yield self.browser_door(url, *shown, max(before))
 
     def _handlers(self, folder: str, path: str, url: str) -> Iterator[Door]:
         """GET, POST... in a route.ts"""
         source, before = parse(self.repo.files[path]), self._middleware(folder, url)
         found = {p.name: (p.start, p.name, None) for p in source.pieces if p.exported}
-        for match in _EXPORTED.finditer(source.code):
-            for part in match[1].split(","):
-                if words := re.findall(r"\w+", part):
-                    found[words[-1]] = match.start(), words[0], match[2]
+        found.update(_export_lists(source))
+        listed = set()
         for method in _METHODS:
             if method in found:
+                listed.add(method)
                 at, name, origin = found[method]
                 places = self._exported(path, name, origin)
                 origin = origin or source.imports.get(name, ("", ""))[1]
                 is_lost = not places and origin.startswith((".", "@/", "~/"))
                 unknown = Pass.WEAK if is_lost else Pass.ANYONE  # a file that BREAK can't find
                 yield self.door(f"{method} {url}", "address", path, at, places, before, unknown)
+            else:
+                file, name = exported_by(self.repo, path, method)  # export * from "./x"
+                if file != path:
+                    listed.add(method)
+                    places = self.checks.declared(file, name)[:1]
+                    yield self.door(f"{method} {url}", "address", path, 0, places, before)
+        declared = set(_DECLARES_METHOD.findall(source.bare))
+        passed = [m[1] for m in _EXPORTS_ALL.finditer(source.code)]
+        lost = any(not imported_file(self.repo, path, origin) for origin in passed)
+        if declared - listed or lost or passed and not listed:
+            self.unread.add(path)
 
     def _exported(self, path: str, name: str, origin: str | None) -> list[Place]:
         """The code of an export, also if this file only passes it on from another one."""
@@ -207,19 +289,54 @@ class _Doors:
         """Server actions: anyone can call them, also without opening the page."""
         source = parse(self.repo.files[path])
         if source.is_server_actions:
-            listed = " ".join(m[1] for m in _EXPORTED.finditer(source.code) if not m[2])
-            for piece in source.pieces:
-                is_exported = piece.exported or piece.name in re.findall(r"\w+", listed)
-                if is_exported and _is_function(self, path, piece):
-                    name = piece.name or PurePosixPath(path).stem
-                    places = self._with_named([(path, piece.start, piece.end)])
-                    yield self.door(name, "action", path, piece.start, places)
+            yield from self._exported_actions(path, source)
             return
-        for match in islice(INLINE_ACTION.finditer(source.code), 100):
+        inline = list(islice(INLINE_ACTION.finditer(source.code), _MAX_ACTIONS + 1))
+        # A "use server" that isn't one of these, or too many of them: some are not listed.
+        ends = {match.end() for match in inline}
+        written = (m for m in _DIRECTIVE.finditer(source.code) if source.bare[m.start(1)] == m[1])
+        if len(inline) > _MAX_ACTIONS or any(m.end() not in ends for m in written):
+            self.unread.add(path)
+        read = 0
+        for match in inline[:_MAX_ACTIONS]:
             start, end = match.start(), source.pairs.get(match.start(2), match.end())
+            # Actions written inside each other would be read again and again, for hours.
+            read += end - start
+            if read > MAX_FILE_BYTES:
+                self.unread.add(path)
+                return
             named = _ACTION_NAME.search(source.bare[max(start - 150, 0) : start])
             name = named[1] or named[2] if named else f"form in {PurePosixPath(path).name}"
             yield self.door(name, "action", path, start, [(path, start, end)])
+
+    def _exported_actions(self, path: str, source: Source) -> Iterator[Door]:
+        """The actions of a file that starts with "use server": all that it exports."""
+        lists = _export_lists(source)
+        if named := _DEFAULT_IMPORTED.search(source.bare):
+            lists["default"] = named.start(), named[1], None
+        for new, (at, name, origin) in lists.items():
+            if not origin and name in source.imports:  # import { a } from "./x"; export { a }
+                lists[new] = at, *source.imports[name]
+        listed = {name for _, name, origin in lists.values() if not origin}
+        default = set(default_export(source))  # export default save
+        for piece in source.pieces:
+            is_default = (piece.start, piece.end) in default
+            is_exported = piece.exported or piece.name in listed or is_default
+            if is_exported and _is_function(self, path, piece):
+                name = piece.name or PurePosixPath(path).stem
+                places = self._with_named([(path, piece.start, piece.end)])
+                yield self.door(name, "action", path, piece.start, places)
+        passed = [(new, *found) for new, found in lists.items() if found[2]]  # ... from "./x"
+        if len(passed) > _MAX_ACTIONS or _EXPORTS_ALL.search(source.code):
+            self.unread.add(path)
+        read = 0  # one long function under many names would be read again and again
+        for new, at, name, origin in passed[:_MAX_ACTIONS]:
+            places = self._exported(path, name, origin)
+            read += sum(end - start for _, start, end in places)
+            if places and read <= MAX_FILE_BYTES:
+                yield self.door(new, "action", path, at, places)
+            else:
+                self.unread.add(path)
 
     def _layouts(self, path: str) -> Pass:
         """The strictest check in the layouts above a page in app/."""
@@ -255,10 +372,11 @@ class _Doors:
     # --- Express, Hono, Fastify, and the server routes and functions of TanStack Start ---
 
     def servers(self) -> Iterator[Door]:
-        for route in self.routes.all[:_MAX]:
-            if route.path in self.paths and route.url and route.address_known:
-                if app_of(self.repo, route.path)[1] is not Kind.BROWSER:
-                    yield self._route(route)
+        # Also in a Vite app: its server.js often lies next to the pages.
+        paths = set(self.paths)
+        for route in self.routes.all:
+            if route.path in paths and route.url and route.address_known:
+                yield self._route(route)
         for path in self.paths:
             if "createServerFn" in self.repo.files[path]:
                 source = parse(self.repo.files[path])
@@ -304,7 +422,7 @@ class _Doors:
         """React Router and TanStack Router. Their pages can't protect anything: the tables can."""
         guarded, files = set(), []
         for path in self.paths:
-            text, (folder, kind) = self.repo.files[path], app_of(self.repo, path)
+            text, (folder, kind) = self.repo.files[path], app_of(self.apps, path)
             if kind is not Kind.OTHER and (route := _FILE_ROUTE.search(text)):
                 files.append((path, folder, route[1]))
                 if _BROWSER_CHECK.search(text):
@@ -327,7 +445,11 @@ class _Doors:
         """<Route path="/x" element={<Guard><X /></Guard>} /> or { path: "/x", element: ... }"""
         source = parse(self.repo.files[path])
         above: list[tuple[str, bool]] = []  # the address and guard of each <Route> around this one
+        if next(islice(_ROUTE_START.finditer(source.bare), _MAX_PAGES, None), None):
+            self.unread.add(path)
         for start, head, nested in _routes_in(source):
+            if head == "<Route":  # the end of the tag is too far away to be read
+                self.unread.add(path)
             if not head:
                 above = above[:-1]
                 continue
@@ -363,6 +485,17 @@ class _Doors:
         return None
 
 
+def _export_lists(source: Source) -> dict[str, tuple[int, str, str | None]]:
+    """Each name in `export { a as b }`: b -> (where, a, the other file, if it has `from`)."""
+    found = {}
+    for match in _EXPORTED.finditer(source.code):
+        for part in match[1].split(","):
+            words = re.findall(r"\w+", part)
+            if words and not (words[0] == "type" and words[1:]):
+                found[words[-1]] = match.start(), words[0], match[2]
+    return found
+
+
 def _is_function(doors: _Doors, path: str, piece) -> bool:
     text = parse(doors.repo.files[path]).bare[piece.start : piece.end]
     is_type = re.match(r"(?:export\s+)?(?:type|interface|enum)\b", text)
@@ -382,7 +515,7 @@ def _by_method(source: Source, place: Span) -> list[tuple[str, tuple[Span, ...]]
 
 def _routes_in(source: Source) -> Iterator[tuple[int, str, bool]]:
     """(start, its own code, are there routes inside it) of each route. No code: </Route>"""
-    for match in islice(_ROUTE_START.finditer(source.bare), 2_000):
+    for match in islice(_ROUTE_START.finditer(source.bare), _MAX_PAGES):
         at, limit = match.end(), match.end() + 5000
         if match[0] == "</Route>":
             yield match.start(), "", False
@@ -408,35 +541,63 @@ def _doors_of(repo: Repo) -> _Doors:
 def check(repo: Repo) -> list[Door]:
     if not any(map(is_code, repo.files)):
         return []
-    doors = _doors_of(repo)
-    return list(
-        dict.fromkeys([*doors.next_app(), *doors.servers(), *doors.cloud(), *doors.browser()])
-    )
+    return _doors_of(repo).listed
 
 
 def _vercel_functions(doors: _Doors) -> int:
     """How many public functions in a top-level api/ folder are missing from the list."""
-    manifests = (p for p in doors.repo.files if PurePosixPath(p).name == "package.json")
-    projects = {p.rpartition("/")[0] for p in manifests} | {""}
-    routed = {route.path for route in doors.routes.all}
-    count = 0
+    folders = [  # with a package.json, and those whose package.json asks for packages
+        {p.rpartition("/")[0] for p in files if PurePosixPath(p).name == "package.json"}
+        for files in (doors.repo.files, doors.apps.files)
+    ]
+    projects, separate = folders[0] | {""}, folders[1] | {""}
+    found = []
     for path in doors.paths:
         parts = path.split("/")
-        # <project>/api/... An api/ with its own package.json is a separate server, not this.
+        # <project>/api/... An api/ with its own packages is a separate server, not this.
         inside = next(
             (parts[n + 1 :] for n, part in enumerate(parts[:30]) if part == "api"
-             and "/".join(parts[:n]) in projects and "/".join(parts[: n + 1]) not in projects),
+             and "/".join(parts[:n]) in projects and "/".join(parts[: n + 1]) not in separate),
             [],
         )  # fmt: skip
         if not inside or any(name.startswith(("_", ".")) for name in inside):
             continue  # not in api/, or Vercel leaves it out
         if not path.endswith((".js", ".mjs", ".ts", ".tsx")) or path.endswith(".d.ts"):
             continue
-        if is_test_code(path) or not _HANDLER.search(parse(doors.repo.files[path]).bare):
+        if not is_test_code(path) and _HANDLER.search(parse(doors.repo.files[path]).bare):
+            found.append(path)
+    return _not_listed(doors, found)
+
+
+def _other_servers(doors: _Doors) -> int:
+    """How many files answer requests in a way that BREAK doesn't read, and list no route."""
+    manifests = (p for p in doors.repo.files if PurePosixPath(p).name == "package.json")
+    wrangler = any(_WORKER_PACKAGES & packages_in(doors.repo.files[p]) for p in manifests)
+    found = []
+    for path in doors.paths:
+        # supabase/functions is listed already. Tools for developers are not part of the app.
+        if "supabase/functions/" in path or is_test_code(path) or _TOOL.search(path):
             continue
-        # Following imports costs time, so only for the first files of a huge repo
-        count += count >= 200 or not _leads_to(doors.repo, path, routed)
-    return count
+        if path.endswith(".d.ts"):
+            continue
+        source = parse(doors.repo.files[path])
+        netlify = _NETLIFY.search(path) and _NETLIFY_HANDLER.search(source.bare)
+        worker = "export default" in source.bare and (
+            _WORKER_FETCH.search(source.bare) or wrangler and "fetch" in source.bare
+        )
+        server = _SERVE.search(source.bare) or (
+            _CREATE_SERVER.search(source.bare) and _NODE_HTTP.search(source.code)
+        )
+        if netlify or worker or server or _PAGES_FUNCTION.search(source.bare):
+            found.append(path)
+    return _not_listed(doors, found)
+
+
+def _not_listed(doors: _Doors, paths: list[str]) -> int:
+    """How many of these files lead to no route that is in the list."""
+    routed = {route.path for route in doors.routes.all}
+    # Following imports costs time, so only for the first files of a huge repo.
+    return sum(n >= 200 or not _leads_to(doors.repo, path, routed) for n, path in enumerate(paths))
 
 
 def _leads_to(repo: Repo, path: str, routed: set[str]) -> bool:
@@ -459,8 +620,30 @@ def not_checked(repo: Repo) -> list[str]:
     if not any(map(is_code, repo.files)):
         return []
     doors, notes = _doors_of(repo), []
-    if lost := sum(n for path, n in doors.routes.not_followed().items() if path in doors.paths):
-        notes.append(f"ONLY PARTLY CHECKED: {lost} route(s) whose address or code BREAK can't find")
+    _ = doors.listed  # reading the doors finds what can't be read
+    lost = sum(n for path, n in doors.routes.not_followed().items() if path in doors.paths)
+    # not_followed() leaves out staff routes. Without an address they are still not in the list.
+    lost += sum(
+        not route.address_known
+        and route.path in doors.paths
+        and doors.routes.guard_level(route) is Level.ADMIN
+        for route in doors.routes.all
+    )
+    if lost:
+        notes.append(
+            f"ONLY PARTLY CHECKED: {lost} route(s) whose address or code BREAK can't find, "
+            "or there are too many"
+        )
+    if doors.unread:
+        notes.append(
+            "ONLY PARTLY CHECKED: BREAK could not read every page, route or action in "
+            f"{len(doors.unread)} file(s), so some are not in this list"
+        )
+    if found := _other_servers(doors):
+        notes.append(
+            f"NOT CHECKED: {found} file(s) answer requests without a framework that BREAK reads, "
+            "such as a Netlify function, a Cloudflare Worker or a plain http server"
+        )
     if found := _vercel_functions(doors):
         notes.append(
             f"NOT CHECKED: {found} file(s) in api/ are not in this list. "
@@ -469,7 +652,7 @@ def not_checked(repo: Repo) -> list[str]:
     if any("initTRPC" in repo.files[path] for path in doors.paths):
         notes.append("NOT CHECKED: the procedures of tRPC are not in this list")
     if any(
-        re.search(r"(?m)^\s*type\s+Mutation\b|\btypeDefs\b", repo.files[p]) for p in doors.paths
+        re.search(r"(?m)^[ \t]*type\s+Mutation\b|\btypeDefs\b", repo.files[p]) for p in doors.paths
     ):
         notes.append("NOT CHECKED: GraphQL queries and mutations are not in this list")
     manifests = [text for path, text in repo.files.items() if path.endswith("package.json")]
