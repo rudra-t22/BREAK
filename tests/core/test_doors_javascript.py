@@ -361,3 +361,86 @@ def test_hostile_files_are_quick(text):
     start = time.process_time()
     javascript.check(Repo(Path(), files))
     assert time.process_time() - start < 10
+
+
+VITE = {"package.json": '{"dependencies": {"vite": "7.0.0"}}'}
+SEND = "export default async function handler(req, res) {\n  res.send('ok');\n}\n"
+EXPRESS = "import express from 'express';\nconst app = express();\n"
+ROUTED = EXPRESS + "app.get('/api/boats', (req, res) => res.json([]));\nexport default app;\n"
+
+
+def vercel_notes(files):
+    notes = javascript.not_checked(Repo(Path(), {**VITE, **files}))
+    return [note for note in notes if "Vercel" in note]
+
+
+@pytest.mark.parametrize(
+    "path, code",
+    [
+        ("api/send.ts", SEND),
+        ("api/mail/send.js", "module.exports = async (req, res) => res.end();\n"),
+        ("api/send.js", "module.exports = handler;\n"),
+        ("api/send.mjs", "export default { fetch: () => new Response('ok') };\n"),
+        ("api/send.ts", "export async function POST(request: Request) {}\n"),
+        ("api/send.ts", "export const GET = () => new Response('ok');\n"),
+        ("api/send.ts", "const handler = () => {};\nexport { handler as POST };\n"),
+        ("api/send.ts", "export { default } from '../lib/send';\n"),
+        ("api/tests/send.ts", SEND),
+    ],
+)  # fmt: skip
+def test_vercel_functions_are_reported(path, code):
+    (note,) = vercel_notes({path: code})
+    assert note.startswith("NOT CHECKED: 1 file(s) in api/")
+
+
+def test_vercel_functions_of_an_app_in_a_monorepo_are_counted():
+    files = {"apps/web/package.json": VITE["package.json"]}
+    files |= {"apps/web/api/a.ts": SEND, "apps/web/api/b.ts": SEND}
+    (note,) = vercel_notes(files)
+    assert " 2 file(s) " in note and "apps/web" not in note
+
+
+def test_vercel_function_next_to_a_listed_server():
+    (note,) = vercel_notes({"api/index.ts": ROUTED, "api/send.ts": SEND})
+    assert " 1 file(s) " in note
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"app/api/send/route.ts": "export async function POST() {}\n", **NEXT},
+        {"pages/api/send.ts": SEND, **NEXT},
+        {"src/api/client.ts": "export default axios.create();\n"},
+        {"api/send.test.ts": SEND},
+        {"api/types.d.ts": "export default function handler(): void;\n"},
+        {"api/_auth.ts": SEND},
+        {"api/_lib/auth.ts": SEND},
+        {"api/.old/send.ts": SEND},
+        {"api/db.ts": "export const db = connect();\nexport function getBoats() {}\n"},
+        {"api/db.js": "module.exports = { getBoats };\n"},
+        {"api/types.ts": "export default interface Boat {}\n"},
+        {"api/send.ts": "// export default handler\nconst text = 'module.exports = x';\n"},
+        # A server in api/ whose routes are listed
+        {"api/index.ts": ROUTED},
+        {"api/index.ts": "import app from '../server/app';\nexport default app;\n",
+         "server/app.ts": ROUTED},
+        {"api/index.js": "module.exports = require('../server');\n",
+         "server/index.js": "const app = require('./app');\nmodule.exports = app;\n",
+         "server/app.js": ROUTED},
+        # A separate server with its own package.json
+        {"api/package.json": '{"dependencies": {"express": "5.0.0"}}',
+         "api/controllers/boats.js": "module.exports = listBoats;\n"},
+    ],
+)  # fmt: skip
+def test_no_vercel_warning(files):
+    assert vercel_notes(files) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["export {" * 50_000, "export {" + " GET" * 100_000, " " * 200_000, "export " * 50_000],
+)
+def test_hostile_api_files_are_quick(text):
+    start = time.process_time()
+    vercel_notes({f"api/f{n}.ts": text for n in range(3)})
+    assert time.process_time() - start < 10

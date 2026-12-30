@@ -170,7 +170,8 @@ So `breaksec doors` lists every way into your app:
 
 It is a list for you to look through. A door without a mark can be wrong too, and a marked one can be fine.
 It reads Next.js, Express, Hono, Fastify, TanStack Start, Flask, FastAPI, Django, Streamlit, Supabase and Firebase. It doesn't
-know tRPC, GraphQL, Remix, SvelteKit, Nuxt and Astro servers, or a folder `api/` on Vercel.
+know tRPC, GraphQL, Remix, SvelteKit, Nuxt and Astro servers. It doesn't read the files in a folder `api/`
+that Vercel turns into public addresses either, but it warns you about the JavaScript and TypeScript ones.
 
 ## How a fix is checked
 

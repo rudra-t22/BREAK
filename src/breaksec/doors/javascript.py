@@ -32,6 +32,7 @@ from breaksec.doors._js_checks import Checks, Pass, Place
 from breaksec.doors._js_code import Span
 from breaksec.doors._js_data import Data
 from breaksec.models import Repo
+from breaksec.safety import is_test_code
 
 _OPENS = {
     Pass.ANYONE: Opens.EVERYONE,
@@ -78,6 +79,17 @@ _FIREBASE = re.compile(
 )  # fmt: skip
 _OTHERS = {"@remix-run/react", "@react-router/dev", "@sveltejs/kit", "nuxt", "astro"}
 _MAX = 3_000  # doors of one kind; only matters in hostile repos
+# Vercel makes a public function of each such file in api/. A helper without one of these exports
+# can't answer: export default, module.exports, export function GET, export { handler as POST }
+_METHOD = f"(?:{'|'.join((*_METHODS, 'HEAD', 'OPTIONS'))})"
+_HANDLER = re.compile(
+    r"^[ \t]{0,20}(?:export\s+default\b(?!\s+(?:interface|type)\b)"
+    rf"|(?:module\.)?exports(?:\.(?:default|{_METHOD}))?\s?=(?!\s{{0,20}}\{{)"
+    rf"|export\s+(?:async\s+)?(?:function|const)\s+{_METHOD}\b"
+    rf"|export\s+(?:const\s+)?\{{(?=[^{{}}]{{0,500}}?\b(?:default|{_METHOD})\b))",
+    re.M,
+)
+_LOADS = re.compile(r"(?:\bfrom|\brequire\(|\bimport\(?)\s?[\"']([^\"'\n]{1,300})[\"']")
 
 
 class _Doors:
@@ -402,6 +414,46 @@ def check(repo: Repo) -> list[Door]:
     )
 
 
+def _vercel_functions(doors: _Doors) -> int:
+    """How many public functions in a top-level api/ folder are missing from the list."""
+    manifests = (p for p in doors.repo.files if PurePosixPath(p).name == "package.json")
+    projects = {p.rpartition("/")[0] for p in manifests} | {""}
+    routed = {route.path for route in doors.routes.all}
+    count = 0
+    for path in doors.paths:
+        parts = path.split("/")
+        # <project>/api/... An api/ with its own package.json is a separate server, not this.
+        inside = next(
+            (parts[n + 1 :] for n, part in enumerate(parts[:30]) if part == "api"
+             and "/".join(parts[:n]) in projects and "/".join(parts[: n + 1]) not in projects),
+            [],
+        )  # fmt: skip
+        if not inside or any(name.startswith(("_", ".")) for name in inside):
+            continue  # not in api/, or Vercel leaves it out
+        if not path.endswith((".js", ".mjs", ".ts", ".tsx")) or path.endswith(".d.ts"):
+            continue
+        if is_test_code(path) or not _HANDLER.search(parse(doors.repo.files[path]).bare):
+            continue
+        # Following imports costs time, so only for the first files of a huge repo
+        count += count >= 200 or not _leads_to(doors.repo, path, routed)
+    return count
+
+
+def _leads_to(repo: Repo, path: str, routed: set[str]) -> bool:
+    """Does this file have listed routes, or load a server that has them? Two imports deep."""
+    files = [path]
+    for _ in range(3):
+        if not routed.isdisjoint(files):
+            return True
+        files = [
+            found
+            for file in files[:10]
+            for match in islice(_LOADS.finditer(parse(repo.files[file]).code), 20)
+            if (found := imported_file(repo, file, match[1]))
+        ]
+    return False
+
+
 def not_checked(repo: Repo) -> list[str]:
     """Doors that are missing from the list, so that the owner doesn't think it is complete."""
     if not any(map(is_code, repo.files)):
@@ -409,6 +461,11 @@ def not_checked(repo: Repo) -> list[str]:
     doors, notes = _doors_of(repo), []
     if lost := sum(n for path, n in doors.routes.not_followed().items() if path in doors.paths):
         notes.append(f"ONLY PARTLY CHECKED: {lost} route(s) whose address or code BREAK can't find")
+    if found := _vercel_functions(doors):
+        notes.append(
+            f"NOT CHECKED: {found} file(s) in api/ are not in this list. "
+            "On Vercel, anyone can call them"
+        )
     if any("initTRPC" in repo.files[path] for path in doors.paths):
         notes.append("NOT CHECKED: the procedures of tRPC are not in this list")
     if any(
