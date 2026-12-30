@@ -28,6 +28,7 @@ _KINDS = ("visitor", "mine", "token", "row")  # the most telling first
 _DEPTH = 5  # how many functions deep we follow calls
 _MAX_STEPS = 3_000_000  # for the whole app, so that a hostile repo stays quick
 _DOOR_STEPS = 60_000  # for one door, so that one strange function doesn't hide the others
+_MAX_ACTS = 300  # different things that one function does, with the functions it calls
 _MAX_CHAIN = 100  # a(1).b(2).c(3)... has this many parts at most
 _ADDRESS = re.compile(
     r"(^|\.)(request\.(path|path_info|full_path|url|endpoint|blueprint)|url_name)"
@@ -84,6 +85,9 @@ class Reader:
         self.notes: list[str] = []  # what we could not check
         self.next_door()
         self._known: dict[tuple, Story] = {}
+        # Both are asked at every call, and reading a long function each time takes minutes.
+        self._turns_away: dict[int, bool] = {}
+        self._asks_address: dict[int, bool] = {}
         # `g.person`, if the function that sets it looks at the session or a token
         self.request_fields = {
             node.attr
@@ -102,7 +106,12 @@ class Reader:
     def step(self) -> None:
         self.steps += 1
         if self.steps > _MAX_STEPS or self.steps > self.door_steps:
-            raise TooMuchCode
+            self.give_up()
+
+    def give_up(self) -> None:
+        """The door becomes "not sure". The note says so too: we have not seen all it does."""
+        self.notes.append("NOT CHECKED: some Python code is too much to follow to the end")
+        raise TooMuchCode
 
     def read(
         self,
@@ -125,20 +134,34 @@ class Reader:
                 raise
         return self._known[key]
 
+    def asks_address(self, function: t.Function) -> bool:
+        """Could it look at the address, such as `request.path`?"""
+        if id(function) not in self._asks_address:
+            words = {"path", "url", "endpoint", "blueprint"}
+            self._asks_address[id(function)] = bool(t.names(function) & words)
+        return self._asks_address[id(function)]
+
     def refuses(self, path: str, nodes: Iterable[ast.AST], only_403: bool = False) -> bool:
         """Does this code send people away, also with `raise no_login()` from a helper?"""
         nodes = list(nodes)
+        helpers = {}  # each once: 3,000 calls of a long function would copy it 3,000 times
         for node in [n for n in nodes if isinstance(n, ast.Raise | ast.Return | ast.Expr)]:
             call = node.exc if isinstance(node, ast.Raise) else node.value
             found = self.app.find(path, t.dotted(call)) if isinstance(call, ast.Call) else None
             if found and isinstance(found[1], t.Function):
-                nodes += t.walk(found[1])
+                helpers[id(found[1])] = found[1]
+        for helper in helpers.values():
+            nodes += t.walk(helper)
         return w.refuses(nodes, only_403)
 
     def proof(self, path: str, function: t.Function, story: Story) -> Gate:
         """What is proven if this check lets somebody pass? It may have a way out that we can't
         explain, for guests or for development: then it is no open door, but we are not sure."""
-        if story.passes.opens is not Opens.EVERYONE or not self.refuses(path, t.walk(function)):
+        if story.passes.opens is not Opens.EVERYONE:
+            return story.passes
+        if id(function) not in self._turns_away:
+            self._turns_away[id(function)] = self.refuses(path, t.walk(function))
+        if not self._turns_away[id(function)]:
             return story.passes
         ways_out = [value for value, gate in story.returns if gate.opens is Opens.EVERYONE]
         if story.kind and not any(map(w.is_something, ways_out)):
@@ -155,6 +178,7 @@ class Reading:
         self.scope: dict[str, str] = dict(kinds)  # what each variable holds
         self.tests: dict[str, ast.expr] = {}  # is_owner = a == b: what the variable stands for
         self.story = Story()
+        self.noted: set[tuple] = set()  # the acts that are in the story already
         self.around = env.around  # the class that `self` belongs to
         self.written_in: ast.ClassDef | None = None
         self.cursors: dict[str, str] = {}  # cur.execute(..): whose rows does `cur` hold now?
@@ -180,8 +204,18 @@ class Reading:
         opens = any(isinstance(n, ast.Yield) for n in t.walk(function))
         if self.commits and not writes and not opens:
             mine = "mine" in self.scope.values()  # user.from_dict(data); db.session.commit()
-            story.acts.append(Act(Does.CHANGES, either(self.commits), mine))
+            self.note(Act(Does.CHANGES, either(self.commits), mine))
         return story
+
+    def note(self, act: Act) -> None:
+        """Keep each different act once. A copy says nothing new, and functions that call each
+        other again and again would otherwise pass on millions of copies."""
+        key = (act, act.gate.asked)  # `==` doesn't compare `asked`
+        if key not in self.noted:
+            if len(self.noted) >= _MAX_ACTS:
+                self.reader.give_up()
+            self.noted.add(key)
+            self.story.acts.append(act)
 
     # What runs after what
 
@@ -299,7 +333,9 @@ class Reading:
                 self.story.reached.append(gate)
             if found := self.target(link):
                 inside = self.inside(link, found)
-                self.story.acts += [replace(a, gate=both(gate, a.gate)) for a in inside.acts]
+                for act in inside.acts:
+                    self.reader.step()  # copying is work too
+                    self.note(replace(act, gate=both(gate, act.gate)))
                 gate = both(gate, self.reader.proof(*found, inside))
             elif w.CHECKS_SIGNATURE.search(t.dotted(link)):
                 gate = both(gate, CERTAIN)
@@ -331,7 +367,7 @@ class Reading:
         if not own and (kind := self.kind(_before(call))):
             kinds["self"] = kind  # current_user.follow(..) changes the visitor's own row
         env = replace(self.env, around=self.around if own else None)
-        if not t.names(function) & {"path", "url", "endpoint", "blueprint"}:
+        if not self.reader.asks_address(function):
             env = replace(env, url="", endpoint="")  # then it is read once for all doors
         return self.reader.read(path, function, kinds, env, "", self.depth + 1)
 
@@ -360,7 +396,7 @@ class Reading:
             self.scope[holder] = "mine"  # item.author = request.user
             held = held and "mine"
         if held and (self.stores or holder == "self"):
-            self.story.acts.append(Act(Does.CHANGES, gate, held != "row"))
+            self.note(Act(Does.CHANGES, gate, held != "row"))
         self.kinds.clear()
 
     # Who is that?
@@ -507,7 +543,7 @@ class Reading:
             return  # to look up the visitor is part of the login
         names = {n for a in node.args for n in t.names(a)}
         log = bool(w.LOGS.search(f"{t.dotted(node)} {sql} {' '.join(names)}"))
-        self.story.acts.append(Act(max(found, key=list(Does).index), gate, personal, log))
+        self.note(Act(max(found, key=list(Does).index), gate, personal, log))
 
     # What does a test prove?
 

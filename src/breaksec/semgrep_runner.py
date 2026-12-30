@@ -31,6 +31,7 @@ from ruamel.yaml.error import YAMLError
 
 from breaksec.app_code import test_files
 from breaksec.models import Finding, Label, Repo, ScanResult
+from breaksec.processes import computer_memory as _memory
 from breaksec.processes import run_program
 from breaksec.rule_words import NEEDED
 from breaksec.rule_words import may_have_amounts as may_have_amounts  # a test uses it from here
@@ -160,20 +161,6 @@ def _parts(repo: Repo, code: list[str]) -> list[Part]:
 
 def _part(paths: list[str], needs: dict[str, list[Path]], rules: list[Path], seconds: int) -> Part:
     return Part([r for r in rules if any(r in needs[p] for p in paths)], paths, seconds)
-
-
-def _memory() -> int:
-    """This computer's memory in gigabytes. 8 if it doesn't say."""
-    try:
-        if sys.platform != "win32":
-            return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9)
-        import ctypes
-
-        kilobytes = ctypes.c_ulonglong()
-        ctypes.windll.kernel32.GetPhysicallyInstalledSystemMemory(ctypes.byref(kilobytes))
-        return round(kilobytes.value / 1e6) or 8
-    except (OSError, ValueError, AttributeError):
-        return 8
 
 
 def _process_count() -> int:

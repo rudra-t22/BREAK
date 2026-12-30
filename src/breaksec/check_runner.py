@@ -4,6 +4,9 @@ Semgrep has its own time limit. A slow regular expression in Python can't be int
 except by ending the process that it runs in. So the checks run in other processes: one for a
 small repo, a few for a large one. BREAK gives each process the name of one check at a time and
 gets its findings back.
+
+A hostile file can also make a check use gigabytes. So each process has a limit on its memory
+(see processes.limit_memory, also for what macOS can't do).
 """
 
 from __future__ import annotations
@@ -17,11 +20,15 @@ from importlib import import_module
 from multiprocessing.connection import Connection, wait
 
 from breaksec.models import Finding, Repo
+from breaksec.processes import computer_memory, limit_memory
 
 CHECKS_TIMEOUT_SECONDS = 120  # for all checks together...
 SECONDS_PER_MEGABYTE = 10  # ...and more for a large repo
 BYTES_PER_PROCESS = 500_000  # a start takes about half a second, so a small repo gets only one
 MAX_PROCESSES = 4
+# What one process may use at least. The Python checks need about 80 times the size of the
+# Python code, so this is enough for an app with 30 MB of it (some 700,000 lines).
+PROCESS_BYTES = 3_000_000_000
 
 # "spawn" starts a fresh Python on every system.
 _PROCESSES = multiprocessing.get_context("spawn")
@@ -33,7 +40,11 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
         return [], []
     size = sum(map(len, repo.files.values()))
     limit = CHECKS_TIMEOUT_SECONDS + size // 1_000_000 * SECONDS_PER_MEGABYTE
+    gigabytes = computer_memory()
     count = min(1 + size // BYTES_PER_PROCESS, MAX_PROCESSES, max((os.cpu_count() or 1) // 2, 1))
+    count = min(count, max(gigabytes // 4, 1))  # a computer with little memory gets fewer
+    # All processes together may use half of the computer's memory, or more if that is little.
+    memory = max(PROCESS_BYTES, gigabytes * 1_000_000_000 // 2 // count)
     # The new Python must not load modules from the current folder: that can be the scanned
     # repo, with a planted multiprocessing.py. This is the same as starting it with -P.
     os.environ["PYTHONSAFEPATH"] = "1"
@@ -45,7 +56,8 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
 
     def start_process() -> None:
         ours, theirs = _PROCESSES.Pipe()
-        worker = _PROCESSES.Process(target=_work, args=(repo, theirs), daemon=True)
+        args = (repo, theirs, memory)
+        worker = _PROCESSES.Process(target=_work, args=args, daemon=True)
         worker.start()
         workers.append(worker)
         theirs.close()  # the process has its own copy; now we notice when it dies
@@ -71,7 +83,9 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
                 if error:
                     notes = [f"NOT CHECKED: {_short(name)} crashed ({error})"]
                 answers[name] = (found, notes)
-                if todo:
+                if todo and error == "MemoryError":
+                    start_process()  # that one ends itself: see _work
+                elif todo:
                     busy[ours] = _give(ours, todo)
     finally:
         for worker in workers:
@@ -99,7 +113,8 @@ def _short(name: str) -> str:
     return name.rsplit(".", 1)[-1]
 
 
-def _work(repo: Repo, connection: Connection) -> None:
+def _work(repo: Repo, connection: Connection, memory: int) -> None:
+    limit_memory(memory)
     # Python's search for unused memory takes a third of the time here, and this process ends soon.
     gc.disable()
     while True:
@@ -116,3 +131,5 @@ def _work(repo: Repo, connection: Connection) -> None:
         except Exception as error:  # a hostile file must not be able to stop the scan
             answer = ([], [], type(error).__name__)  # not its text, which can quote the repo
         connection.send(answer)
+        if answer[2] == "MemoryError":
+            return  # what is remembered may fill the memory, and then every check would fail

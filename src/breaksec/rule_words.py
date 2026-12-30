@@ -41,8 +41,11 @@ _AI = re.compile(
     r"(?i:system|developer|instructions|\bmodel\b|choices|output_text|generateContent"
     r"|(?:generate|stream)(?:Text|Object)|use(?:Chat|Completion|Object)|\btool\s*\(|openai"
     r"|anthropic|openrouter|groq|googleapis|mistral)"
-    r"|(?:ask|call|query|run|prompt|get|fetch|generate)\w*?"
-    r"(?:AI|Ai|LLM|Llm|GPT|Gpt|Claude|Gemini|Anthropic|Model)"
+    # A name such as askOurAI. Without \b and (?>...), a long word such as getgetget... would be
+    # read to its end again from every "get" in it: 20,000 characters took 2 seconds. Now each
+    # word is read once: from its start to its first such verb, and from there to its end.
+    r"|\b(?>\w*?(?:ask|call|query|run|prompt|get|fetch|generate))"
+    r"\w*?(?:AI|Ai|LLM|Llm|GPT|Gpt|Claude|Gemini|Anthropic|Model)"
 )
 
 
