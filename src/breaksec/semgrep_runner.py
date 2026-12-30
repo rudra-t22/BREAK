@@ -2,8 +2,7 @@
 
 Semgrep never sees the scanned repo. It gets a temporary folder of copies with
 neutral names (f000000.tsx). So the repo's ignore files, odd file names and
-links cannot hide code from Semgrep or attack it. If BREAK is killed, these copies stay behind, so
-a later start deletes them: see scan_folder.
+links cannot hide code from Semgrep or attack it. See temp_copies.py for where the copies are.
 
 The work is cut into parts, and several Semgrep processes work on them at the same time. That
 is much faster than one process with many threads. See _parts for how the work is cut.
@@ -15,16 +14,13 @@ import json
 import os
 import queue
 import re
-import shutil
-import stat
 import subprocess
 import sys
 import sysconfig
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -45,6 +41,7 @@ from breaksec.safety import (
     PYTHON_SUFFIXES,
     script_of,
 )
+from breaksec.temp_copies import scan_folder
 
 BLOCKED_BY_WINDOWS = 0xC0E90002  # what a program returns if Windows refuses to load it
 START_BLOCKED_BY_WINDOWS = 4551  # the error if it may not even start
@@ -67,14 +64,6 @@ MAX_RETRIES = 20  # parts that we cut in two after they failed
 RULE_SECONDS, LARGE_FILE_RULE_SECONDS = 10, 60
 LARGE_FILE_BYTES = 100_000
 MAX_NESTING = 1_000
-# The folders for the copies of the code. Only what has this name and this file in it is ever
-# deleted.
-FOLDER_PREFIX = "breaksec-scan-"
-_FOLDER_NAME = re.compile(FOLDER_PREFIX + r"[a-z0-9_]{8}")  # as tempfile makes them
-MARKER = "made-by-breaksec"
-_SIGN = b"BREAK made this folder for copies of scanned code. It is safe to delete.\n"
-LEFTOVER_SECONDS = 24 * 60 * 60  # much longer than any scan
-MAX_LEFTOVERS = 20  # for one start, so that a start never takes long
 
 
 class SemgrepError(RuntimeError):
@@ -181,92 +170,6 @@ def _process_count() -> int:
     return max(1, min((cores or 1) // THREADS, _memory() // 2 // GIGABYTES))
 
 
-@contextmanager
-def scan_folder() -> Iterator[Path]:
-    """A new temporary folder for copies of the code. First deletes what killed scans left."""
-    with suppress(Exception):  # tidying up must never stop a scan
-        _delete_leftovers(Path(tempfile.gettempdir()))
-    folder = Path(tempfile.mkdtemp(prefix=FOLDER_PREFIX))  # only for this user
-    try:
-        with open(folder / MARKER, "wb") as marker:
-            marker.write(_SIGN)
-            marker.flush()
-            # Held until this file is closed, also by the system if BREAK is killed.
-            with suppress(OSError):
-                _lock(marker.fileno())
-            yield folder
-    finally:
-        with suppress(OSError):  # if something stays, it goes at a later start
-            _delete(folder)
-
-
-def _lock(file: int) -> None:
-    """Lock an open file, without waiting. OSError if somebody else has locked it."""
-    os.lseek(file, 0, os.SEEK_SET)
-    if sys.platform == "win32":
-        import msvcrt
-
-        msvcrt.locking(file, msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def _delete_leftovers(temp: Path) -> None:
-    """Delete the folders of scans that were killed. Other users can also write to the temporary
-    folder, so everything is checked, and whatever is unexpected stays."""
-    # Windows has no simple way to ask whose a folder is. In the user's own folder, where the
-    # temporary folder normally is, nobody else can write. Some programs move it to a shared one.
-    if sys.platform == "win32" and not temp.resolve().is_relative_to(Path.home().resolve()):
-        return
-    deleted = 0
-    with os.scandir(temp) as entries:
-        for entry in entries:
-            if deleted >= MAX_LEFTOVERS:
-                return
-            if _FOLDER_NAME.fullmatch(entry.name):
-                with suppress(Exception):  # then on to the next folder
-                    if _is_leftover(Path(entry.path)):
-                        _delete(Path(entry.path))
-                        deleted += 1
-
-
-def _is_leftover(folder: Path) -> bool:
-    """Is it a folder that BREAK made more than a day ago, and that no running scan holds?"""
-    top, marker = os.lstat(folder), os.lstat(folder / MARKER)
-    # lstat looks at a link itself. On Windows a junction looks like a folder, so ask for that.
-    if not stat.S_ISDIR(top.st_mode) or os.path.isjunction(folder):
-        return False
-    if not stat.S_ISREG(marker.st_mode) or time.time() - marker.st_mtime < LEFTOVER_SECONDS:
-        return False
-    if sys.platform != "win32":
-        ours = top.st_uid == marker.st_uid == os.getuid()
-        if not ours or top.st_mode & 0o022:  # or others could put things into it
-            return False
-    file = os.open(folder / MARKER, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
-    try:
-        _lock(file)  # fails while its scan runs, however old it is
-        os.lseek(file, 0, os.SEEK_SET)
-        return os.read(file, len(_SIGN) + 1) == _SIGN
-    finally:
-        os.close(file)
-
-
-def _delete(folder: Path) -> None:
-    """Delete one of our folders, without following any link. The sign goes last: if something
-    can't be deleted, a later start still knows the folder."""
-    with os.scandir(folder) as entries:
-        inside = [entry for entry in entries if entry.name != MARKER]
-    for entry in inside:
-        if entry.is_dir(follow_symlinks=False) and not entry.is_junction():
-            shutil.rmtree(entry.path)  # it doesn't follow links or junctions either
-        else:
-            os.unlink(entry.path)  # for a link, only the link
-    (folder / MARKER).unlink(missing_ok=True)
-    folder.rmdir()
-
-
 def _is_page(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in PAGE_SUFFIXES
 
@@ -339,7 +242,7 @@ def _run_parts(
     retries = 0
     results: list[ScanResult] = []
     failed: list[tuple[Part, SemgrepError]] = []
-    with scan_folder() as folder:
+    with scan_folder(repo.root) as folder:
         # "daemon": after Ctrl+C, BREAK ends without waiting for them, and Semgrep ends with it.
         threads = [
             threading.Thread(target=work, args=(folder,), daemon=True)
@@ -424,6 +327,11 @@ def _environment(semgrep: str, work: Path) -> dict[str, str]:
         system = ["/usr/bin", "/bin"]
     # PYTHONPATH and similar settings could make Semgrep load other code too.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SEMGREP_", "PYTHON"))}
+    # On Windows, Semgrep's own temporary files go into our private folder too: the one that holds
+    # the scan folders. Not deeper: Semgrep makes a socket there, whose whole path must stay short,
+    # and a TEMP of 80 characters is already too long for it.
+    if sys.platform == "win32":
+        env |= dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(work.parent.parent))
     return env | {
         "PATH": os.pathsep.join([str(Path(semgrep).parent), *system]),
         "SEMGREP_SETTINGS_FILE": str(work / "settings.yml"),
@@ -457,6 +365,11 @@ def _run(work: Path, part: Part, deadline: float) -> dict[str, Any]:
         raise SemgrepUnusable(f"Semgrep could not start ({error}). Install BREAK again.") from None
     if status & 0xFFFFFFFF == BLOCKED_BY_WINDOWS:
         raise SemgrepUnusable(BLOCKED)
+    if sys.platform == "win32" and status != 0 and b" socketpair" in err:
+        raise SemgrepUnusable(
+            f"Semgrep could not make its socket below {work.parent.parent}. That happens when this "
+            "path is too long, at about 80 characters: set LOCALAPPDATA to a shorter folder"
+        )
     if status != 0:
         details = (err or out).decode("utf-8", "replace")[-2000:]
         raise SemgrepError(f"Semgrep exited with status {status}: {details}")

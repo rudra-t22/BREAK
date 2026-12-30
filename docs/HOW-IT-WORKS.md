@@ -235,6 +235,10 @@ danger itself. So BREAK assumes that the folder wants to harm you:
 | use file names with hidden control characters to fake output | It makes those characters visible |
 | use file names as instructions for your AI tool | `breaksec prompt` leaves out names that look unusual |
 
+The temporary copies go into a folder that other users of the computer can't open: on Windows below
+`%LOCALAPPDATA%`, whatever `TEMP` says, and on macOS and Linux a folder of their own in the system's temporary
+folder.
+
 What was skipped because of these limits is listed in the result. BREAK also names folders that it left out
 because they look like a tool's cache or build output, such as `.cache` or `dist`.
 

@@ -506,3 +506,25 @@ def test_publishing_needs_the_tests_of_the_same_commit():
     assert "workflow_call" in ci["on"]
     # Else a push to main while releasing would cancel the release's tests, or the other way.
     assert "github.workflow" in ci["concurrency"]["group"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="elsewhere these folders are already private")
+def test_programs_are_unpacked_in_a_folder_of_our_own(tmp_path, monkeypatch):
+    """ensurepip and pip unpack programs into TEMP and run them from there."""
+    shared = str(tmp_path / "shared")
+    for name in ("TEMP", "TMP"):
+        monkeypatch.setenv(name, shared)
+    monkeypatch.delenv("TMPDIR", raising=False)
+    folder = tmp_path / "breaksec"
+    seen = []
+
+    def note(*args, **kwargs):
+        used = {os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
+        seen.append(used == {str(folder / "temp")} and (folder / "temp").is_dir())
+
+    monkeypatch.setattr(install.venv, "create", note)
+    monkeypatch.setattr(install, "_pip", note)
+    install.install(folder)
+    assert seen == [True] * 4  # the environment, the two lock files and BREAK
+    assert not (folder / "temp").exists()
+    assert (os.environ["TEMP"], os.environ.get("TMPDIR")) == (shared, None)

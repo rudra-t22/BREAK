@@ -30,7 +30,7 @@ import sys
 import sysconfig
 import tempfile
 import venv
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
@@ -116,8 +116,38 @@ def prepare(folder: Path) -> None:
     (folder / "bin").mkdir(exist_ok=True)
 
 
+@contextmanager
+def own_temp(folder: Path):
+    """Use a temporary folder inside our own folder, on Windows.
+
+    Python and pip unpack programs into the temporary folder and run them from there. Some programs
+    set TEMP, TMP or TMPDIR to a folder that everyone on the computer can change, and there
+    somebody else could swap those files.
+    """
+    if not WINDOWS:  # macOS and Linux make each of these folders for one user only
+        yield
+        return
+    temp = folder / "temp"
+    temp.mkdir(exist_ok=True)
+    before = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
+    os.environ.update(dict.fromkeys(before, str(temp)))  # for the programs that we start
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            os.environ.pop(name)
+            if value is not None:
+                os.environ[name] = value
+        shutil.rmtree(temp, ignore_errors=True)
+
+
 def install(folder: Path) -> None:
     prepare(folder)
+    with own_temp(folder):
+        _install_into(folder)
+
+
+def _install_into(folder: Path) -> None:
     print("1/3 Making a Python environment...")
     # Links to Python on macOS and Linux, as `python -m venv` does. A copy may not start there.
     venv.create(folder / "venv", clear=True, with_pip=True, symlinks=not WINDOWS)
