@@ -73,9 +73,13 @@ class Catalogue:
                 # With Supabase's public key, "all rows" can mean only the visitor's own ones.
                 if not any(not q.supabase or skips_rls(self.repo, path, source) for q in lists):
                     continue
-                admin = self.routes.access.level(path, *span) is Level.ADMIN or any(
-                    r.is_admin or r.for_staff or self.routes.guard_level(r) is Level.ADMIN
-                    for r in handles
+                # Every way to it must be for admins: one open mount shows the list to all.
+                admin = self.routes.access.level(path, *span) is Level.ADMIN or (
+                    bool(handles)
+                    and all(
+                        r.is_admin or r.for_staff or self.routes.guard_level(r) is Level.ADMIN
+                        for r in handles
+                    )
                 )
                 if not admin:
                     return True

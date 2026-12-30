@@ -16,6 +16,7 @@ from dataclasses import replace
 from functools import lru_cache
 from itertools import islice
 
+from breaksec.checks.auth._routes import Route
 from breaksec.checks.auth._t01_code import parse
 from breaksec.checks.commerce._code import (
     OTHER_METHODS,
@@ -23,7 +24,7 @@ from breaksec.checks.commerce._code import (
     Proofs,
     code_files_by_name,
     functions,
-    helper_text,
+    helper_texts,
     imported_names,
     is_entry,
     line_of,
@@ -173,9 +174,19 @@ def _check_routes(repo: Repo, proofs: Proofs) -> Iterator[Finding]:
     for function in functions(repo):
         if not (function.routes and is_webhook(function)):
             continue
-        route, code, helpers = function.routes[0], function.text, helper_text(repo, function)
-        if _checks_sender(helpers) and not _is_hollow(helpers):
+        hooks = replace(function, routes=_webhook_routes(function))
+        # The first way on which nothing before the handler, and nothing it calls, checks.
+        route = next(
+            (
+                route
+                for route, helpers in helper_texts(repo, hooks)
+                if not _checks_sender(helpers) or _is_hollow(helpers)
+            ),
+            None,
+        )
+        if not route:
             continue  # in middleware, or in a function that gets the message
+        code = function.text
         line = parse(repo.files[route.path]).line(route.start)
         finding = _judge([], route.path, code, line, proofs.has(function))
         if finding and route.in_start:
@@ -188,11 +199,20 @@ def _check_routes(repo: Repo, proofs: Proofs) -> Iterator[Finding]:
 def is_webhook(function: Function) -> bool:
     """Does the payment provider call this function? Then this check judges it, not t06_paid.py."""
     if function.routes:
-        posts = [route for route in function.routes if route.method in ("POST", "ALL")]
-        return any(_is_payment_webhook(route.url, function.text) for route in posts)
+        return bool(_webhook_routes(function))
     if function.piece.name in OTHER_METHODS:
         return False
     return is_webhook_file(function.path, function.source.code)
+
+
+def _webhook_routes(function: Function) -> tuple[Route, ...]:
+    """Every way for a POST to this function, if one of them is a payment webhook's address.
+
+    The others count too: /open/webhook leads to the same code as /stripe/webhook.
+    """
+    posts = tuple(route for route in function.routes if route.method in ("POST", "ALL"))
+    money = any(_is_payment_webhook(route.url, function.text) for route in posts)
+    return posts if money else ()
 
 
 @lru_cache(maxsize=1_000)  # asked once for every function of a file

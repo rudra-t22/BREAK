@@ -190,7 +190,7 @@ def not_checked(repo: Repo) -> list[str]:
     lost = routes_of(repo).not_followed()
     warnings = [
         f"ONLY PARTLY CHECKED: {count} route(s) in {path}: BREAK can't work out their address or "
-        "find their code. Check yourself who may use them"
+        "find their code, or there are too many routes. Check yourself who may use them"
         for path, count in list(lost.items())[:_MAX_WARNINGS]
     ]
     if len(lost) > _MAX_WARNINGS:

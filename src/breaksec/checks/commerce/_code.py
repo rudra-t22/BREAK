@@ -361,6 +361,7 @@ _CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})\s{0,9}\(")
 _METHOD_CALL = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})\.[\w$]{1,60}\(")
 _PASSED = re.compile(r"[(,]\s{0,9}([A-Za-z_$][\w$]{0,60})\s{0,9}(?=[,)])")
 _NOT_APP_CODE = re.compile(r"(?:^|/)scripts/|seed\.\w+$")  # and test code
+MAX_WAYS = 50  # different sets of middleware before one function; only matters in hostile files
 
 
 @dataclass(frozen=True)
@@ -426,15 +427,33 @@ def _helpers(repo: Repo, function: Function) -> list[HelperCall]:
     return list(helper_calls(repo, *place))[:60]
 
 
-def helper_text(repo: Repo, function: Function) -> str:
-    """The code of what a route calls, and of what runs before it."""
-    pieces = [(call.path, call.piece) for call in _helpers(repo, function)]
-    for path, start, end in {guard for route in function.routes for guard in route.guards}:
-        guard = parse(repo.files[path])
-        pieces.append((path, Piece("", start, end, False, False)))
-        name = re.compile(r"[\w.]{1,99}").match(guard.bare, start, end)
-        pieces += definitions(repo, path, name[0]) if name else []
-    return "\n".join(parse(repo.files[p]).code[q.start : q.end] for p, q in pieces)
+def helper_texts(repo: Repo, function: Function) -> list[tuple[Route | None, str]]:
+    """For each way to this function: (its route, the code of what it calls and of what runs
+    before it on that way).
+
+    A router that is mounted twice can have a check on one way and none on the other. So a check
+    counts only if every one of these texts has it. A function without routes has one text.
+    """
+    calls = [(call.path, call.piece) for call in _helpers(repo, function)]
+    ways: dict[tuple, Route | None] = {}  # what runs before the handler -> a route with that
+    for route in function.routes:
+        ways.setdefault(route.guards, route)
+    # Those with the least before them come first: a check is most likely to be missing there.
+    fewest = sorted(ways.items(), key=lambda way: len(way[0]))[:MAX_WAYS] or [((), None)]
+    found: dict[tuple[str, int, int], list[tuple[str, Piece]]] = {}  # guard -> its code
+    texts = []
+    for guards, route in fewest:
+        pieces = list(calls)
+        for place in guards:
+            if place not in found:
+                path, start, end = place
+                name = re.compile(r"[\w.]{1,99}").match(parse(repo.files[path]).bare, start, end)
+                found[place] = [(path, Piece("", start, end, False, False))]
+                found[place] += definitions(repo, path, name[0]) if name else []
+            pieces += found[place]
+        code = (parse(repo.files[p]).code[q.start : q.end] for p, q in pieces)
+        texts.append((route, "\n".join(code)))
+    return texts
 
 
 def all_writes(repo: Repo, function: Function) -> list[Write]:
