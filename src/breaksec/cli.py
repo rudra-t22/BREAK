@@ -313,6 +313,9 @@ def main(argv: list[str] | None = None) -> int:
     use_safe_encoding()
     try:
         return _run(args)
+    except KeyboardInterrupt:  # Ctrl+C
+        print("breaksec: stopped.", file=sys.stderr)
+        return 130  # what programs use for "stopped by the user"
     except OSError as error:
         print(f"breaksec: {printable_name(str(error))}", file=sys.stderr)
         return 2
