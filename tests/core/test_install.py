@@ -443,3 +443,13 @@ def test_uninstall_does_not_follow_a_link_out_of_its_folder(tmp_path, monkeypatc
     install.uninstall(folder)
     assert not folder.exists()
     assert (outside / "photo.jpg").exists()
+
+
+def test_python_m_ignores_the_folders_of_pythonpath_as_the_command_does(tmp_path):
+    (tmp_path / "argparse.py").write_text("print('PLANTED')\nraise SystemExit(7)\n")
+    env = os.environ | {"PYTHONPATH": os.pathsep.join([".", str(ROOT / "src")])}
+    command = [sys.executable, "-P", "-m", "breaksec", "--version"]
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "PLANTED" not in done.stdout
+    assert done.stdout.startswith("BREAK ")
