@@ -1,18 +1,25 @@
 """A hostile file must not keep BREAK busy, or make it use all of the computer's memory."""
 
 import ast
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from breaksec import check_runner
 from breaksec.checks.python import _tree as t
+from breaksec.checks.python import unreadable
 from breaksec.doors import _python_words as w
 from breaksec.doors import python
 from breaksec.doors._python_app import PythonApp
 from breaksec.doors._python_reader import Reader
 from breaksec.models import Repo
 from breaksec.rule_words import may_have_ai
+
+SRC = Path(check_runner.__file__).parents[1]
 
 
 def test_one_long_word_is_read_quickly():
@@ -78,6 +85,43 @@ def test_a_long_function_is_not_read_again_at_every_call(monkeypatch):
     assert doors(repo) == [("everyone", "shows")]
     assert max(sizes) < 3_000
     assert named.count("helper") < 5
+
+
+def test_code_that_is_nested_too_deeply_is_named_as_unreadable():
+    repo = Repo(Path(), {"deep.py": "x = " + "-" * 100_000 + "1\n"})  # a MemoryError in Python
+    assert t.parse(repo.files["deep.py"]) is None
+    assert unreadable.not_checked(repo) == [
+        "not fully analysed (this Python can't read it): deep.py"
+    ]
+
+
+# Takes memory until there is almost none left, and then reads a file that needs more.
+FULL = """
+from breaksec.checks.python import _tree as t
+from breaksec.processes import limit_memory
+
+limit_memory(600_000_000)
+taken = []
+try:
+    while True:
+        taken.append(bytearray(10_000_000))
+except MemoryError:
+    del taken[-2:]
+try:
+    print(t.parse("x = 1\\n" * 80_000))
+except MemoryError:
+    taken.clear()
+    print("MemoryError")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS applies no memory limit")
+def test_a_file_is_not_left_out_in_silence_when_memory_is_short(tmp_path):
+    env = os.environ | {"PYTHONPATH": str(SRC)}
+    done = subprocess.run(
+        [sys.executable, "-c", FULL], cwd=tmp_path, env=env, capture_output=True, timeout=60
+    )
+    assert (done.stdout.strip(), done.returncode) == (b"MemoryError", 0), done.stderr
 
 
 # Checks for the runner. Each asks for much more memory than the test allows, or less.
