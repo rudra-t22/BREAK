@@ -74,7 +74,7 @@ _CONSTANT = re.compile(
     r"\b(\w{1,80})(?:\s?:\s?string)?\s?[=:]\s?[\"'`]([^\"'`$\n]{0,300})[\"'`](?!\s{0,3}\+)"
 )
 _SERVERS = ("express", "hono", "fastify")
-_DOTTED = re.compile(r"[\s.]*((?:[A-Za-z_$][\w$]{0,60}[?!]?\.){0,3}[A-Za-z_$][\w$]{0,60})")
+_DOTTED = re.compile(r"[\s.]{0,200}+((?:[A-Za-z_$][\w$]{0,60}[?!]?\.){0,3}[A-Za-z_$][\w$]{0,60})")
 _SPLITTER = re.compile(r"[,(\[{]")
 _PARAMETER = re.compile(r"(\w{1,60})")
 _HOOKS = ("onRequest", "preValidation", "preHandler")
