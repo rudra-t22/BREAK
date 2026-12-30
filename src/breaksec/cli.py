@@ -77,6 +77,13 @@ def fix_repo(
         if fix is None:
             screen.note("No automatic fix. Follow the advice above.")
             continue
+        if fix.path not in repo.files and os.path.lexists(repo.root / fix.path):
+            # The fixer thinks that there is no such file, so its text would replace yours.
+            screen.note(
+                f"No automatic fix: {printable_name(fix.path)} exists, but BREAK could not read "
+                "it. If it is not saved as UTF-8 text, save it that way and try again."
+            )
+            continue
         if checked == MAX_FIXES:
             screen.note(
                 f"Stopped: BREAK checks at most {MAX_FIXES} fixes at a time. There may be more. "
