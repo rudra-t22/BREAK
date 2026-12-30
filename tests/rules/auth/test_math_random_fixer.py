@@ -187,3 +187,24 @@ def test_hostile_files_are_not_slow(start, piece):
     run(f"export const a = {FLOOR};\n{hostile(190_000)}")
     run(f"export const a = {FLOOR};", app__page=f'"use client";{hostile(1_000_000)}')
     assert time.process_time() - began < 5
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["public/otp.js", "public/js/otp.mjs", "public/login.html", "widgets/login.html", "a.vue"],
+)
+def test_no_fix_for_a_file_that_the_browser_gets_as_it_is(path):
+    assert run(f'import a from "./a.js";\nexport const otp = {FLOOR};\n', path) is None
+
+
+def test_the_public_folder_of_an_app_in_a_subfolder():
+    text = f"export const otp = {FLOOR};\n"
+    others = {"web/package.json": NEXT}
+    at = text.index("Math.random()")
+    finding = Finding(RULES[0], "web/public/otp.js", 1, "", "", Label.AUTO_FIX, "", "", at, at + 13)
+    assert fix(Repo(Path(), {"web/public/otp.js": text} | others), finding) is None
+
+
+@pytest.mark.parametrize("path", ["app/api/public/route.ts", "lib/public/otp.ts"])
+def test_server_code_in_a_folder_called_public_is_still_fixed(path):
+    assert run(f"export const otp = {FLOOR};\n", path)

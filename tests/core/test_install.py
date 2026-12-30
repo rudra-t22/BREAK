@@ -390,3 +390,56 @@ def test_the_command_of_pip_ignores_the_current_folder(tmp_path, path):
         text=True,
     )
     assert "BREAK" in result.stdout and not marker.exists()
+
+
+def installed(folder):
+    """A folder as the installer makes it."""
+    for name in (install.MARKER, "bin/breaksec", "venv/held/python"):
+        file = folder / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("x")
+    return folder
+
+
+@pytest.mark.parametrize("stopped_by", [PermissionError, KeyboardInterrupt])
+def test_an_interrupted_uninstall_can_be_repeated(tmp_path, monkeypatch, stopped_by):
+    folder = installed(tmp_path / "breaksec")
+    monkeypatch.setattr(install, "yes", lambda question: True)
+    # Never touch this computer's PATH or a real `breaksec` command.
+    monkeypatch.setattr(install, "change_path", lambda *args, **kwargs: None)
+    monkeypatch.setattr(install, "remove_unix_command", lambda folder: None)
+    real = os.unlink
+
+    def unlink(path, *args, **kwargs):
+        # As when BREAK is still running: this file in venv can't be deleted.
+        if Path(path).name == "python":
+            raise stopped_by
+        real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises((SystemExit, stopped_by)):
+        install.uninstall(folder)
+    assert (folder / install.MARKER).exists()
+
+    monkeypatch.setattr(os, "unlink", real)
+    install.uninstall(folder)
+    assert not folder.exists()
+
+
+def test_uninstall_does_not_follow_a_link_out_of_its_folder(tmp_path, monkeypatch):
+    outside = tmp_path / "mine"
+    outside.mkdir()
+    (outside / "photo.jpg").write_text("x")
+    folder = installed(tmp_path / "breaksec")
+    if sys.platform == "win32":  # junctions, unlike symlinks, need no admin rights
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(folder / "link"))
+    else:
+        (folder / "link").symlink_to(outside, target_is_directory=True)
+    monkeypatch.setattr(install, "yes", lambda question: True)
+    monkeypatch.setattr(install, "change_path", lambda *args, **kwargs: None)
+    monkeypatch.setattr(install, "remove_unix_command", lambda folder: None)
+    install.uninstall(folder)
+    assert not folder.exists()
+    assert (outside / "photo.jpg").exists()

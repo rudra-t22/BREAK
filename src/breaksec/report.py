@@ -6,9 +6,11 @@ Reports never quote the matched code, because it may contain a secret.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from datetime import UTC, datetime
 
+from breaksec.checks.secrets.t03_browser_secrets import secret_provider
 from breaksec.dismissals import View, badge, comparison, count
 from breaksec.doors import Does, Door, Opens
 from breaksec.models import Finding, ScanResult
@@ -129,6 +131,14 @@ DOORS_NOTE = (
 )
 
 
+def door_name(door: Door) -> str:
+    """The door's name, without a secret key that somebody wrote into its address."""
+    pieces = re.split(r"([/ ?&=])", door.name)  # the signs stay, between the parts
+    name = "".join("(secret hidden)" if secret_provider(part) else part for part in pieces)
+    # A database address with its password has "/" inside, so no single part shows it.
+    return "(secret hidden)" if secret_provider(name) else name
+
+
 def door_place(door: Door) -> str:
     return f"{printable_name(door.path)}:{door.line}"
 
@@ -142,7 +152,8 @@ def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
             for door in group:
                 look = f"  <- look at this: {door.look}" if door.look else ""
                 what = "" if door.look or door.does is Does.SHOWS else f"  {door.does} data"
-                lines.append(f"  {printable_name(door.name)}{what}{look}  {door_place(door)}")
+                name = printable_name(door_name(door))
+                lines.append(f"  {name}{what}{look}  {door_place(door)}")
             lines.append("")
     lines += [f"warning: {printable_name(warning)}" for warning in warnings]
     lines.append(f"{len(doors)} door(s). {DOORS_NOTE}")
@@ -150,5 +161,5 @@ def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
 
 
 def doors_as_json(doors: list[Door], warnings: list[str]) -> str:
-    found = [{**asdict(door), "look": door.look} for door in doors]
+    found = [{**asdict(door), "name": door_name(door), "look": door.look} for door in doors]
     return json.dumps({"doors": found, "warnings": warnings, "note": DOORS_NOTE}, indent=2)

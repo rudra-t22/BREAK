@@ -64,3 +64,4 @@ class ScanResult:
     code_findings: tuple[Finding, ...] = ()  # the part that came from Semgrep
     test_files: int = 0  # searched for secret keys only, because visitors never run them
     skipped: tuple[str, ...] = ()  # see Repo
+    code_warnings: tuple[str, ...] = ()  # the warnings that came from Semgrep

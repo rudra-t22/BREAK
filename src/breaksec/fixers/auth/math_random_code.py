@@ -114,6 +114,8 @@ def _import_line(text: str, path: str) -> str | None:
 
 def _runs_on_node(repo: Repo, path: str) -> bool:
     """node:crypto does not exist in the browser or in Next.js's "edge" runtime."""
+    if PurePosixPath(path).suffix.lower() not in CODE_SUFFIXES:
+        return False  # a page such as .html or .vue: its script runs in the browser
     if not _in_nextjs_app(repo, path):
         return False  # we only know which files reach the browser in Next.js apps
     code = {p: t for p, t in repo.files.items() if PurePosixPath(p).suffix in CODE_SUFFIXES}
@@ -124,10 +126,12 @@ def _runs_on_node(repo: Repo, path: str) -> bool:
 
 
 def _in_nextjs_app(repo: Repo, path: str) -> bool:
-    """Does the nearest package.json above the file list Next.js as a dependency?"""
+    """Is this code of a Next.js app, judging by the nearest package.json above the file?"""
     for folder in PurePosixPath(path).parents:
         package = repo.files.get((folder / "package.json").as_posix())
         if package is not None:
+            if PurePosixPath(path).is_relative_to(folder / "public"):
+                return False  # Next.js sends these files to the browser as they are
             try:
                 return "next" in json.loads(package)["dependencies"]
             except (ValueError, KeyError, TypeError, RecursionError):
