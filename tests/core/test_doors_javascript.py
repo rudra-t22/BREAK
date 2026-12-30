@@ -44,7 +44,7 @@ LOGIN = "const session = await auth();\nif (!session) return new Response('', { 
         ("const session = await auth();\nconsole.log(session.user.role === 'admin');", E),
         ("const session = await auth();\nif (!session) console.log('nobody');", E),
         ("const session = await auth();\nif (session.user.role === 'admin') return listAll();", E),
-        ("const session = await auth();\nif (!session && price > 5) return redirect('/login');", E),
+        ("const session = await auth();\nif (!session && price > 5) return redirect('/login');", U),
         (LOGIN + "if (session.user.role === 'banned') return new Response('', { status: 403 });", U),  # noqa: E501
         (LOGIN + "if (session.user.role !== 'member') return new Response('', { status: 403 });", A),  # noqa: E501
         # It only holds for some requests
@@ -186,10 +186,75 @@ def test_servers():
     }  # fmt: skip
     found = {name: (d.opens, d.does) for name, d in doors(files).items()}
     assert found == {
-        "GET /boats": (E, Does.READS),
+        "GET /boats": (U, Does.READS),  # load() lets guests in, and nobody knows whom else
         "POST /boats": (A, Does.CHANGES),
         "DELETE /boats/:id": (C, Does.DELETES),
     }
+
+
+LOGIN_OR_THROW = "const user = await currentUser();\n  if (!user) throw unauthorized();\n"
+SHAPES = {
+    "a function that returns middleware": (
+        "export const need = (role) => async (req, res, next) => {\n"
+        "  if (req.user.role !== role) return res.status(403).end();\n  next();\n};\n",
+        "need('supervisor')", C),
+    "the same with a name inside": (
+        "export function need(role) {\n  const check = async (req, res, next) => {\n"
+        "    if (req.user.role !== role) return res.status(403).end();\n    next();\n  };\n"
+        "  return check;\n}\n",
+        "need('supervisor')", C),
+    "everyone has this role": (
+        "export const need = (role) => (req, res, next) => {\n"
+        "  if (req.user.role !== role) return res.status(403).end();\n  next();\n};\n",
+        "need('customer')", A),
+    "a helper refuses": (
+        "const stop = () => { throw new HttpError(401); };\nexport const need = (req, res, next) => {\n"  # noqa: E501
+        "  if (!req.user) stop();\n  next();\n};\n", "need", A),
+    "open during development": (
+        "export const need = (req, res, next) => {\n"
+        "  if (process.env.NODE_ENV === 'development') return next();\n"
+        "  if (!req.user) return res.status(401).end();\n  next();\n};\n", "need", U),
+    "guests may pass": (
+        "export const need = (req, res, next) => {\n  if (req.query.guest) return next();\n"
+        "  if (!req.user) return res.status(401).end();\n  next();\n};\n", "need", U),
+    "only the name says it": (
+        "export const requireUser = (req, res, next) => magic(req, res, next);\n"
+        "export { requireUser as need };\n", "requireUser", U),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize(
+    "index", ["export * from './guard';\n", "import { NAME } from './guard';\nexport { NAME };\n"]
+)  # noqa: E501
+def test_shapes_of_guards(shape, index):
+    code, use, opens = SHAPES[shape]
+    name = use.partition("(")[0]
+    files = {
+        "package.json": '{"dependencies": {"express": "5.0.0"}}',
+        "src/auth/guard.ts": code,
+        "src/auth/index.ts": index.replace("NAME", name),
+        "src/app.ts": f"import express from 'express';\nimport {{ {name} }} from './auth';\n"
+        f"const app = express();\napp.post('/boats', {use}, (req, res) => prisma.boat.create({{ data }}));\n",  # noqa: E501
+    }
+    assert doors(files)["POST /boats"].opens is opens
+
+
+@pytest.mark.parametrize(
+    "wrap, opens", [("withRole('vet', save)", C), ("withRole('user', save)", A)]
+)
+def test_wrappers_from_an_index(wrap, opens):
+    files = {
+        **NEXT,
+        "lib/auth/index.ts": "export * from './wrap';\n",
+        "lib/auth/wrap.ts": "export function withRole(role, handler) {\n  return async (req) => {\n"
+        f"  {LOGIN_OR_THROW}    if (user.role !== role) return new Response('', {{ status: 403 }});\n"  # noqa: E501
+        "    return handler(req, user);\n  };\n}\n",
+        "app/api/boats/route.ts": "import { withRole } from '@/lib/auth';\n"
+        f"async function save(req, user) {{\n  {SAVE}\n}}\nexport const POST = {wrap};\n",
+    }
+    found = doors(files)["POST /api/boats"]
+    assert (found.opens, found.does) == (opens, Does.CHANGES)
 
 
 def test_functions_in_the_cloud():
