@@ -1,0 +1,9 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    // everything goes through the Express server
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

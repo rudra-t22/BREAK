@@ -1,0 +1,5 @@
+supabase/migrations/20251104101500_humble_meadow.sql:28 t14
+supabase/migrations/20251104101500_humble_meadow.sql:67 t14
+supabase/functions/reserve-jars/index.ts:38 t05
+src/lib/clubStats.ts:6 t03
+src/components/HiveLog.tsx:42 t11

@@ -1,0 +1,26 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "radios": {
+      ".read": true,
+      "$radioId": {
+        ".write": "auth != null && ((!data.exists() && newData.child('sellerId').val() === auth.uid) || (data.child('sellerId').val() === auth.uid && (!newData.exists() || newData.child('sellerId').val() === auth.uid)))",
+        ".validate": "newData.child('priceCents').isNumber() && newData.child('priceCents').val() > 0"
+      }
+    },
+    "offers": {
+      "$radioId": {
+        ".read": "auth != null && root.child('radios').child($radioId).child('sellerId').val() === auth.uid",
+        "$offerId": {
+          ".write": "auth != null && !data.exists() && newData.child('buyerId').val() === auth.uid",
+          ".validate": "newData.child('euros').isNumber() && newData.child('euros').val() > 0"
+        }
+      }
+    },
+    "orders": {
+      ".read": "auth != null && query.orderByChild === 'buyerId' && query.equalTo === auth.uid",
+      ".indexOn": ["buyerId"]
+    }
+  }
+}

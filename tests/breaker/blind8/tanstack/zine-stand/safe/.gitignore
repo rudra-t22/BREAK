@@ -1,0 +1,12 @@
+# dependencies
+node_modules
+
+# local settings
+.env
+.env.local
+
+# build
+dist
+.output
+.tanstack
+.wrangler
