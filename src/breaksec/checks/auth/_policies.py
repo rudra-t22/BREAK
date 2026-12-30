@@ -232,3 +232,14 @@ def rules_for(repo: Repo, app: str) -> Rules:
     files = tuple((p, repo.files[p]) for p in paths if not _NOT_REPLAYED.search(p))
     too_much = sum(len(text) for _, text in files) > MAX_SQL_CHARS
     return _rules(() if too_much else files)
+
+
+def databases(repo: Repo) -> list[Rules]:
+    """All databases in the repo. Too much SQL gives none: threat 14 then says so."""
+    projects = [
+        tuple((path, repo.files[path]) for path in paths if not _NOT_REPLAYED.search(path))
+        for paths in _projects(repo.files).values()
+    ]
+    if sum(len(text) for files in projects for _, text in files) > MAX_SQL_CHARS:
+        return []
+    return [_rules(files) for files in projects]
