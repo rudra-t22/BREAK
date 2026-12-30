@@ -15,8 +15,11 @@ from breaksec.checks.secrets._t14_replay import VISITORS, Database, Place, Polic
 from breaksec.checks.secrets.t14_public_database import (
     _NOT_REPLAYED,
     MAX_SQL_CHARS,
+    _cut,
+    _lets_write,
     _passes,
     _projects,
+    _unbracket,
 )
 from breaksec.models import Repo
 
@@ -51,26 +54,7 @@ def _judge(words: list[str]) -> Who:
     """Who gets through a condition such as `auth.uid() = user_id or is_admin()`?"""
     if len(words) > MAX_WORDS:
         return Who.UNKNOWN
-    while words[:1] == ["("] and words[-1:] == [")"] and _closes_at_end(words):
-        words = words[1:-1]
-    parts: list[list[str]] = [[]]
-    depth = 0
-    for word in words:
-        depth += (word == "(") - (word == ")")
-        if word == "or" and depth == 0:
-            parts.append([])
-        else:
-            parts[-1].append(word)
-    return max(map(_judge_part, parts))
-
-
-def _closes_at_end(words: list[str]) -> bool:
-    depth = 0
-    for i, word in enumerate(words):
-        depth += (word == "(") - (word == ")")
-        if depth == 0:
-            return i == len(words) - 1
-    return False
+    return max(map(_judge_part, _cut(_unbracket(words), "or")))
 
 
 def _judge_part(words: list[str]) -> Who:
@@ -159,8 +143,13 @@ class Rules:
         allowed, limits = [Who.ADMIN], [Who.OPEN]  # without any policy, nobody gets in
         for policy in found.policies.values():
             if _applies(policy, command):
-                restrictive = "restrictive" in policy.clauses.get("as", [])
-                (limits if restrictive else allowed).append(_judge(_condition(policy, command)))
+                words = _condition(policy, command)
+                if "restrictive" in policy.clauses.get("as", []):
+                    limits.append(_judge(words))
+                elif command != "select" and _lets_write(words, command):
+                    allowed.append(Who.OPEN)  # for reading, a public branch is normal
+                else:
+                    allowed.append(_judge(words))
         return min(max(allowed), *limits)
 
     def who_calls(self, function: str) -> Who:

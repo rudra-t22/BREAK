@@ -19,6 +19,7 @@ from breaksec.checks.secrets._t14_replay import (
     Database,
     Place,
     Policy,
+    Table,
     is_migration,
 )
 from breaksec.models import Finding, Label, Repo
@@ -118,6 +119,84 @@ def _passes(words: list[str]) -> str:
     return ""
 
 
+# From the widest to "it limits who can write"
+_WIDTH = ("everyone", "signed-in", "")
+# A condition with one of these may look at who is asking, or at rows that other rules guard.
+_MAY_ASK = {"auth", "current_user", "session_user", "current_setting", "exists", "from", "case"}
+# Before a "(", these words don't call a function that could ask who is asking.
+_NOT_ASKING = set(
+    "and or not in any all is between like ilike array row select length char_length lower upper "
+    "trim btrim now coalesce nullif array_length cardinality greatest least abs round date_trunc "
+    "extract to_char starts_with position substring split_part foldername filename extension "
+    "jsonb_typeof concat replace varchar numeric interval".split()
+)
+
+
+def _writers(words: list[str], depth: int = 0) -> str:
+    """Who can write through this condition: "everyone", "signed-in", or "" if it limits them.
+
+    Each side of an "or" is a way in of its own, so the widest one counts. Of an "and" all
+    sides must hold, so the narrowest one counts.
+    """
+    if depth > 12 or len(words) > 2_000:  # only in hostile files
+        return ""
+    words = _unbracket(words)
+    for operator, pick in (("or", min), ("and", max)):
+        parts = _cut(words, operator)
+        if len(parts) > 1:
+            return pick((_writers(part, depth + 1) for part in parts), key=_WIDTH.index)
+    if whole := _passes(words):
+        return whole
+    text = " ".join(w for w in words if w not in ("(", ")", "select"))
+    if text in ("auth . uid is null", "auth . role = 'anon"):
+        return "everyone"
+    if text in ("", "false", "null", "1 = 0") or _may_ask(words):
+        return ""
+    return "everyone"  # it is only about the row, such as `published`
+
+
+def _lets_write(words: list[str], command: str) -> str:
+    """Like _writers. But a new row has no owner yet: a form that anyone may send often checks
+    only what is written, such as its length. So for "insert" the condition counts if it is
+    simply open, or if it does ask about the writer and still has a way around that."""
+    if command == "insert" and not (_passes(words) or _may_ask(words)):
+        return ""
+    return _writers(words)
+
+
+def _may_ask(words: list[str]) -> bool:
+    names = [word.removeprefix('"') for word in words]
+    calls = (name for name, after in zip(names, names[1:], strict=False) if after == "(")
+    return bool(_MAY_ASK & set(names)) or any(
+        name.isidentifier() and name not in _NOT_ASKING for name in calls
+    )
+
+
+def _unbracket(words: list[str]) -> list[str]:
+    """`((a or b))` -> `a or b`"""
+    while words[:1] == ["("] and words[-1:] == [")"]:
+        depth = 0
+        for word in words[1:-1]:
+            depth += (word == "(") - (word == ")")
+            if depth < 0:  # `(a) or (b)`
+                return words
+        words = words[1:-1]
+    return words
+
+
+def _cut(words: list[str], operator: str) -> list[list[str]]:
+    """Cut at each "or" (or "and") that is not inside brackets."""
+    parts: list[list[str]] = [[]]
+    depth = 0
+    for word in words:
+        depth += (word == "(") - (word == ")")
+        if word == operator and depth == 0:
+            parts.append([])
+        else:
+            parts[-1].append(word)
+    return parts
+
+
 # Forms that visitors fill in without an account
 _FORM = re.compile(
     r"contact|feedback|inquir|enquir|newsletter|wait_?list|subscriber|leads?$|rsvp|requests?$"
@@ -133,25 +212,46 @@ def _policy_problem(policy: Policy) -> tuple[str, str]:
     roles = {w.removeprefix('"') for w in clauses.get("to", ["public"])}
     everyone = bool(roles & {"public", "anon"})
     # `using` picks the existing rows, `with check` judges the new ones.
-    change = _passes(clauses.get("using", [])) if command in ("all", "update", "delete") else ""
-    add = _passes(clauses.get("with", [])[1:]) if command in ("all", "insert") else ""
+    using = clauses.get("using", []) if command in ("all", "update", "delete") else []
+    check = clauses.get("with", [])[1:] if command in ("all", "insert") else []
+    change, add = _writers(using), _lets_write(check, "insert")
     what = {"update": "change", "delete": "delete"}.get(command, "change or delete")
+    # The whole condition is open, or only one way through it: then not every row is.
+    rows = "every row" if _passes(using) else "rows without asking whose they are"
     if change == "everyone" and everyone:
         return (
-            f"This policy lets anyone on the internet {what} every row. The public key it "
+            f"This policy lets anyone on the internet {what} {rows}. The public key it "
             "needs is in every visitor's browser."
         ), "using"
     if change and roles & {"public", "authenticated"}:
+        others = ", including other people's" if rows == "every row" else ""
         return (
-            f"This policy lets every signed-in user {what} every row, including other "
-            "people's. Usually anyone can sign up."
+            f"This policy lets every signed-in user {what} {rows}{others}. Usually anyone "
+            "can sign up."
         ), "using"
     if add == "everyone" and everyone:
+        how = "with any content and as " if _passes(check) else "as "
         return (
-            "This policy lets anyone on the internet add rows, with any content and as "
+            f"This policy lets anyone on the internet add rows, {how}"
             "many as they like. That can be intended, for example for a contact form."
         ), "with check"
     return "", ""
+
+
+def _held_back(table: Table, policy: Policy, clause: str) -> bool:
+    """Only one way through this condition is open, and a restrictive policy of the table
+    limits the writer: then the two together may be fine."""
+    words = policy.clauses.get("using" if clause == "using" else "with", [])
+    if _passes(words if clause == "using" else words[1:]):
+        return False
+    command = (policy.clauses.get("for") or ["all"])[0]
+    return any(
+        "restrictive" in other.clauses.get("as", [])
+        and (other.clauses.get("for") or ["all"])[0] in ("all", command)
+        and other.clauses.get("using")
+        and not _writers(other.clauses["using"])
+        for other in table.policies.values()
+    )
 
 
 def _report(db: Database) -> Iterator[Finding]:
@@ -163,6 +263,8 @@ def _report(db: Database) -> Iterator[Finding]:
             for policy in table.policies.values():
                 problem, clause = _policy_problem(policy)
                 if clause == "with check" and _FORM.search(name) and schema != "storage":
+                    continue
+                if problem and _held_back(table, policy, clause):
                     continue
                 if problem:
                     guidance = _TIGHTEN.format(clause) + _FILES_ONLY
