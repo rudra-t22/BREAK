@@ -217,7 +217,7 @@ class Django:
             return [Door(a.url, "address", UNSURE.opens, Does.SHOWS, path, node.lineno)]
         found = []
         for method in methods:
-            env = Env(method, node)
+            env = Env(method, around=node)
             handler = self.app.method(path, node, method.lower())
             marks = handler[1].decorator_list if handler else []
             gates = [self.checks.decorator(handler[0], d, env) for d in marks]

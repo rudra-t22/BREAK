@@ -30,7 +30,8 @@ _MAX_STEPS = 3_000_000  # for the whole app, so that a hostile repo stays quick
 _DOOR_STEPS = 60_000  # for one door, so that one strange function doesn't hide the others
 _MAX_CHAIN = 100  # a(1).b(2).c(3)... has this many parts at most
 _ADDRESS = re.compile(
-    r"(^|\.)(request\.(path|path_info|full_path|url|endpoint|blueprint)|url_name)$"
+    r"(^|\.)(request\.(path|path_info|full_path|url|endpoint|blueprint)|url_name)"
+    r"(\.(path|lower|strip|rstrip))*$"
 )
 
 
@@ -53,6 +54,8 @@ class Env:
     """The door through which the code is reached, for tests like `request.method == "POST"`."""
 
     method: str = ""
+    url: str = ""  # only for hooks, which may have a list of open addresses
+    endpoint: str = ""  # its name in Flask: "shop.start"
     around: ast.ClassDef | None = None  # the class of the door itself, not of a parent class
 
 
@@ -328,6 +331,8 @@ class Reading:
         if not own and (kind := self.kind(_before(call))):
             kinds["self"] = kind  # current_user.follow(..) changes the visitor's own row
         env = replace(self.env, around=self.around if own else None)
+        if not t.names(function) & {"path", "url", "endpoint", "blueprint"}:
+            env = replace(env, url="", endpoint="")  # then it is read once for all doors
         return self.reader.read(path, function, kinds, env, "", self.depth + 1)
 
     def bind(self, target: ast.expr, value: ast.expr, gate: Gate) -> None:
@@ -521,13 +526,60 @@ class Reading:
         if isinstance(test, ast.Constant):
             return bool(test.value)
         if isinstance(test, ast.Compare) and len(test.ops) == 1:
-            op = test.ops[0]
-            value = self.env.method if t.dotted(test.left).endswith("request.method") else ""
-            texts = {t.text_of(n) for n in ast.walk(test.comparators[0])} - {""}
-            if value and texts and isinstance(op, ast.Eq | ast.NotEq | ast.In | ast.NotIn):
-                return (value in texts) is isinstance(op, ast.Eq | ast.In)
+            op, value = test.ops[0], self.door_value(test.left)
+            texts = self.constants(test.comparators[0])
+            if value and texts and not isinstance(op, ast.Lt | ast.LtE | ast.Gt | ast.GtE):
+                same = self.matches(value, texts, whole=True)
+                return None if same is None else same is isinstance(op, ast.Eq | ast.In | ast.Is)
+        if isinstance(test, ast.Call) and w.last(test) == "startswith" and test.args:
+            value, texts = self.door_value(_before(test)), self.constants(test.args[0])
+            return self.matches(value, texts, whole=False) if value and texts else None
+        if isinstance(test, ast.Call) and w.last(test) == "any" and test.args:
+            loop = test.args[0]  # any(request.path.startswith(p) for p in OPEN)
+            if isinstance(loop, ast.GeneratorExp) and len(loop.generators) == 1:
+                part, inner = loop.generators[0], loop.elt
+                if isinstance(inner, ast.Call) and inner.args and not part.ifs:
+                    if t.dotted(inner.args[0]) == t.dotted(part.target):
+                        return self.decide(ast.Call(inner.func, [part.iter], []))
+        if isinstance(test, ast.Attribute) and self.door_value(test):
+            return True  # if request.endpoint and ..
         form = t.dotted(test).endswith((".validate_on_submit", ".is_valid", "request.POST"))
         return False if form and self.env.method == "GET" else None
+
+    def door_value(self, node: ast.AST | None) -> str:
+        """What `request.path` is for this door, or "" if we don't know."""
+        name = t.dotted(self.tests.get(t.dotted(node), node)) if node else ""
+        if name.endswith("request.method"):
+            return self.env.method
+        found = _ADDRESS.search(name)
+        if not found or "endpoint" in found[2]:
+            return self.env.endpoint if found else ""
+        if "blueprint" in found[2]:
+            return self.env.endpoint.rpartition(".")[0]
+        return self.env.url if "path" in found[0] else ""
+
+    def constants(self, node: ast.expr, depth: int = 0) -> list[str]:
+        """["/login", "/signup"], also if it is written in another place. [] if we can't read it."""
+        if isinstance(node, ast.Constant):
+            return [str(node.value)]
+        if isinstance(node, ast.Call) and w.last(node) in ("set", "frozenset", "tuple", "list"):
+            return self.constants(node.args[0], depth) if node.args else []
+        if isinstance(node, ast.List | ast.Tuple | ast.Set):
+            found = [self.app.text(self.path, e) for e in node.elts]
+            return [] if None in found else found
+        name = t.dotted(node) if isinstance(node, ast.Name | ast.Attribute) else ""
+        there = (self.path, self.tests[name]) if name in self.tests else None
+        there = there or (self.app.find(self.path, name) if name else None)
+        if not there or depth > 3 or self.app.grows(there[0], name.split(".")[-1]):
+            return []
+        return self.constants(there[1], depth + 1)
+
+    def matches(self, value: str, texts: list[str], whole: bool) -> bool | None:
+        """Is this address in the list? /boats/<id> could be any number, so that may be unknown."""
+        fixed = value.partition("<")[0]
+        if value in texts or (not whole and fixed.startswith(tuple(texts))):
+            return True
+        return None if fixed != value and any(x.startswith(fixed) for x in texts) else False
 
     def proves(self, test: ast.expr, truth: bool, forbids: bool = False, depth: int = 0) -> Gate:
         """What do we know about the visitor if this test is true (or false)? `forbids`: the

@@ -127,6 +127,17 @@ class PythonApp:
             return self.member(file, node, method) if isinstance(node, ast.ClassDef) else None
         return (file, node) if node else None
 
+    def grows(self, path: str, name: str) -> bool:
+        """Is something added to this list later on, with OPEN += [..] or OPEN.add("x")?"""
+        adds = re.compile(rf"(^|\.){re.escape(name)}\.(add|append|extend|update|remove|discard)$")
+        return any(
+            isinstance(n, ast.AugAssign)
+            and t.dotted(n.target) == name
+            or isinstance(n, ast.Call)
+            and adds.search(t.dotted(n))
+            for n in t.everything(self.trees[path])
+        )
+
     def library_name(self, path: str, name: str) -> str:
         """The full name of something that isn't in this repo, or ""."""
         file, full = self.trace(path, name)

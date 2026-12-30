@@ -128,10 +128,92 @@ def boats():
     return Boat.query.all()
 """,
     )
-    # BREAK doesn't work out which addresses are in such a list.
-    assert short(found["GET /shop/"]) == "unsure reads"
-    assert short(found["GET /shop/boats"]) == "unsure reads"
+    assert short(found["GET /shop/"]) == "everyone reads"
+    assert short(found["GET /shop/boats"]) == "account reads"
     assert "DELETE /shop/boats" in found
+
+
+HOOK = """
+from flask import Flask, request, session, redirect
+app = Flask(__name__)
+OPEN = ("/public", "/login")
+
+@app.before_request
+def guard():
+    CODE
+
+@app.get("/public/boats")
+def start(): return Boat.query.all()
+
+@app.get("/office")
+def office(): return Boat.query.all()
+
+@app.get("/<page>")
+def page(page): return Boat.query.all()
+"""
+
+
+@pytest.mark.parametrize(
+    "code, expected",
+    [
+        # /<page> could be /login, so BREAK can't tell for that one.
+        (
+            'if request.path.startswith(OPEN): return\n    if not session.get("user"): abort(401)',
+            ["everyone", "account", "unsure"],
+        ),
+        (
+            "path = request.path\n    if any(path.startswith(p) for p in OPEN): return"
+            '\n    if not session.get("user"): abort(401)',
+            ["everyone", "account", "unsure"],
+        ),
+        (
+            'if not session.get("user") and request.endpoint not in ["start", "static"]:'
+            '\n        return redirect("/login")',
+            ["everyone", "account", "account"],
+        ),
+        # Lists that can't be read
+        (
+            'if request.path in config["OPEN"]: return\n    if "user" not in session: abort(401)',
+            ["unsure"] * 3,
+        ),
+        (
+            'if request.path.startswith(OPEN): return\n    if "user" not in session: abort(401)'
+            '\nOPEN += ("/office",)',
+            ["unsure"] * 3,
+        ),
+    ],
+)
+def test_flask_hook_with_a_list_in_another_shape(code, expected):
+    found = doors(app=HOOK.replace("CODE", code))
+    assert [
+        str(found[f"GET {x}"].opens) for x in ("/public/boats", "/office", "/<page>")
+    ] == expected
+
+
+def test_fastapi_middleware_with_open_addresses():
+    found = doors(
+        main="""
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+app = FastAPI()
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    if request.url.path in {"/", "/login"}:
+        return await call_next(request)
+    if not request.session.get("user"):
+        return JSONResponse({}, status_code=401)
+    return await call_next(request)
+
+@app.get("/")
+def start(): return db.query(Boat).all()
+
+@app.get("/boats")
+def boats(): return db.query(Boat).all()
+"""
+    )
+    assert short(found["GET /"]) == "everyone reads"
+    assert short(found["GET /boats"]) == "account reads"
 
 
 FASTAPI = """

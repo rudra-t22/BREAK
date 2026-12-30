@@ -34,6 +34,7 @@ class Part:
 
     is_app: bool
     prefix: str = ""
+    name: str = ""  # of a Flask blueprint
     checks: list[tuple[str, ast.Call]] = field(default_factory=list)  # Depends(..)
     hooks: list[tuple[str, t.Function, str]] = field(default_factory=list)  # and the call to watch
     parent: Key | None = None
@@ -67,12 +68,18 @@ class Routes:
         if w.last(call) in _APPS | _PARTS:
             prefix = self._prefix(path, call) or ""
             checks = _depends(path, t.keyword(call, "dependencies"))
-            part = Part(w.last(call) in _APPS, prefix, checks)
+            name = t.text_of(call.args[0]) if call.args else ""
+            part = Part(w.last(call) in _APPS, prefix, name, checks)
             self.parts.update(((path, t.dotted(x)), part) for x in names)
 
     def _prefix(self, path: str, call: ast.Call) -> str | None:
         given = [t.keyword(call, n) for n in ("prefix", "url_prefix", "path")]
-        return next((self.app.text(path, g) or "" for g in given if g), None)
+        return next((self._text(path, g) for g in given if g), None)
+
+    def _text(self, path: str, node: ast.expr | None) -> str:
+        """An address that we can't read is like a part that may be anything: "<unknown>"."""
+        text = self.app.text(path, node)
+        return "/<unknown>" if text is None else text
 
     def key(self, path: str, node: ast.AST) -> Key | None:
         """The router that `users.router` means in this file."""
@@ -108,7 +115,7 @@ class Routes:
         parent = self.key(path, getattr(call.func, "value", call.func))
         if not child or not parent or child == parent or self.parts[child].parent:
             return  # a router that is included twice is shown at its first address
-        prefix = self.app.text(path, call.args[0]) if mount else self._prefix(path, call)
+        prefix = self._text(path, call.args[0]) if mount else self._prefix(path, call)
         part = self.parts[child]
         # Flask: the prefix at registration replaces the blueprint's own. FastAPI joins them.
         replaces = prefix is not None and "blueprint" in w.last(call)
@@ -155,14 +162,21 @@ class Routes:
         page = any(isinstance(n, ast.Call) and _PAGE.search(t.dotted(n)) for n in t.walk(function))
         page = page or "HTMLResponse" in t.names(route)
         found = []
-        url = "/" + _URL_PART.sub(r"<\1>", (prefix + (text or ""))[:300]).lstrip("/")
+        url = "/" + _URL_PART.sub(
+            r"<\1>", (prefix + ("/<unknown>" if text is None else text))[:300]
+        ).lstrip("/")
+        endpoint = t.text_of(t.keyword(route, "endpoint")) or function.name
+        if key and not self.parts[key].is_app:
+            name = self.parts[key].name
+            endpoint = f"{name}.{endpoint}" if name else ""
         for method in _methods(route):
             self.reader.next_door()
             env = Env(method)
             try:
                 gates = [self.checks.decorator(path, d, env) for d in decorators]
                 gates += [self.dependency(file, d)[0] for file, d in checks]
-                gates += [self.checks.hook(*h, env) for h in hooks]
+                asked = Env(method, url, endpoint)  # only the hooks look at the address
+                gates += [self.checks.hook(*h, asked) for h in hooks]
                 gates += [UNSURE for h in others if self.checks.hook(*h, env) != OPEN]
                 kinds, own = self.parameters(path, function)
                 story = self.reader.read(path, function, kinds, env)
