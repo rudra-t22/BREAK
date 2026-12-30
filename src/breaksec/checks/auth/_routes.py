@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from itertools import chain, islice
 from typing import NamedTuple
@@ -100,8 +100,10 @@ _LOGIN_GUARD = re.compile(r"(?i)auth|log_?in|logged|signed|session|jwt|token|pro
 # These only tell the visitor whether they are an admin, or let them become one.
 _ABOUT_ME = re.compile(r"(?i)admin/(?:check|me|session|status|verify|whoami)/?$")
 
-MAX_ROUTES = 3_000  # these two only matter in hostile files
-MAX_CALLS = 200  # middleware of one router, or helpers called by one handler
+MAX_ROUTES = 3_000  # these limits only matter in hostile files; reaching one gives a warning
+MAX_CALLS = 200  # middleware of one router, chained calls, or helpers called by one handler
+MAX_MOUNTS = 20  # places where one router is mounted
+MAX_PARTS = 50  # values between one pair of brackets
 MAX_GUARDS = 200  # for one route. With this many, we may not have seen all of them.
 
 Span = tuple[int, int]
@@ -141,11 +143,19 @@ class _Use(NamedTuple):
     guards: list[Place]
 
 
+class _Mount(NamedTuple):
+    """`app.use("/admin", requireAdmin, router)`: one way into `router`."""
+
+    parent: Router
+    use: _Use
+    scope: Span  # the routes of the child that this way leads to
+
+
 def split(source: Source, opener: int) -> list[Span]:
     """Where each part between the brackets at `opener` is: `(a, b(c, d))` has two parts."""
     end, parts = source.pairs.get(opener, opener), []
     begin = position = opener + 1
-    while position <= end and len(parts) < 50:
+    while position <= end and len(parts) < MAX_PARTS:
         found = _SPLITTER.search(source.bare, position, end)
         position = found.start() if found else end
         if found and found[0] != ",":
@@ -256,19 +266,31 @@ class Routes:
         self.access, self.repo = access, access.repo
         self._routers: dict[str, dict[str, list[int]]] = {}  # file -> name -> where it is made
         self._uses: dict[Router, list[_Use]] = {}
-        self._parents: dict[Router, tuple[Router, _Use]] = {}  # where a router is mounted
+        self._parents: dict[Router, list[_Mount]] = {}  # every place where a router is mounted
+        self._unmounted: set[Router] = set()  # routers with more mounts than we follow
+        self._tests = test_files(self.repo)
         self._bases: dict[Router, str] = {}  # new Hono().basePath("/api")
         self._lost: Counter[str] = Counter()  # file -> calls that we can't follow at all
+        self._over: Counter[str] = Counter()  # file -> routes above MAX_ROUTES, left out
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
             if path.endswith((".ts", ".js", ".mjs", ".cjs", ".mts", ".tsx", ".jsx")):
                 self._find_routers(path)
         for path in self._routers:
-            found += islice(self._read(path), MAX_ROUTES - len(found))
-        self.all = [self._route(*route) for route in found]
+            for registration in self._read(path):  # read all of it: it may mount routers
+                if len(found) < MAX_ROUTES:
+                    found.append(registration)
+                else:
+                    self._over[path] += 1
+        self.all: list[Route] = []
+        for registration in found:
+            if len(self.all) < MAX_ROUTES:
+                self._add(self._ways(*registration))
+            else:
+                self._over[registration[0][0]] += 1
         for path in self.repo.files:
-            if path.endswith((".ts", ".tsx", ".js", ".jsx")) and len(self.all) < MAX_ROUTES:
-                self.all += self._file_routes(path)
+            if path.endswith((".ts", ".tsx", ".js", ".jsx")):
+                self._add(self._file_routes(path))
         self._handlers: dict[str, dict[Span, list[Route]]] = {}  # file -> place -> its routes
         self._starts: dict[str, list[int]] = {}
         for route in self.all:
@@ -276,6 +298,13 @@ class Routes:
             for file, piece in route.handlers:
                 handlers = self._handlers.setdefault(file, {})
                 handlers.setdefault((piece.start, piece.end), []).append(route)
+
+    def _add(self, routes: Iterable[Route]) -> None:
+        for route in routes:
+            if len(self.all) < MAX_ROUTES:
+                self.all.append(route)
+            else:
+                self._over[route.path] += 1
 
     def pieces(self, path: str) -> Iterator[tuple[Piece, tuple[Route, ...]]]:
         """The top-level pieces of a file. One that registers routes is cut into its handlers."""
@@ -295,7 +324,7 @@ class Routes:
 
     def not_followed(self) -> dict[str, int]:
         """File -> how many of its routes BREAK can't judge: "nothing found" must not hide them."""
-        lost, tests = self._lost.copy(), test_files(self.repo)
+        lost, tests = self._lost.copy(), self._tests
         for route in self.all:
             found = route.address_known and (route.handlers or self._from_package(route))
             if found and len(route.guards) < MAX_GUARDS:
@@ -303,14 +332,14 @@ class Routes:
             if self.guard_level(route) is not Level.ADMIN:
                 lost[route.path] += 1
         installed = {name for text in self._manifests() for name in packages_in(text)}
-        return {
+        # A variable called `app` or `server` can also be something else.
+        sure = {
             path: count
-            for path, count in sorted(lost.items())
-            # A variable called `app` or `server` can also be something else.
-            if count
-            and path not in tests
-            and (installed & set(_SERVERS) or re.search("|".join(_SERVERS), self.repo.files[path]))
+            for path, count in lost.items()
+            if installed & set(_SERVERS) or re.search("|".join(_SERVERS), self.repo.files[path])
         }
+        total = Counter(sure) + self._over  # too many routes: say so in any case
+        return {path: count for path, count in sorted(total.items()) if path not in tests}
 
     def _manifests(self) -> list[str]:
         return [t for p, t in self.repo.files.items() if p.rpartition("/")[2] == "package.json"]
@@ -399,8 +428,9 @@ class Routes:
                         )
                         handler = fields.get("handler", handler)
                     method = method.replace("ANY", "ALL")
-                    route = self._route((path, ""), handler[0], method, url, guards + own, handler)
-                    yield route._replace(in_start=True)
+                    registration = (path, ""), handler[0], method, url, guards + own, handler
+                    for route in self._ways(*registration):
+                        yield route._replace(in_start=True)
 
     def _calls(self, path: str) -> Iterator[tuple[Router, int, str, int, str]]:
         """(router, start, verb, "(", path so far) for each call on a router, also chained."""
@@ -421,6 +451,9 @@ class Routes:
                 if not chained:
                     break
                 start, verb, opener = chained.end() - 1, chained[1], chained.end() - 1
+            else:
+                if name in names:  # more calls in one chain than we follow
+                    self._lost[path] += 1
 
     def _address(self, path: str, part: Span) -> str | None:
         """The address in "/x", ["/a", "/b"], `${API}/x`, API + "/x" or /^.x/.
@@ -459,14 +492,16 @@ class Routes:
         for match in _GIVES_APP.finditer(source.bare):
             for name in re.findall(r"\w+", match[2]):
                 if name in self._routers[path]:
-                    child = self._router(path, (match.start(1), match.end(1)))
-                    self._mount(child, (path, name), _Use(match.start(), "", []))
+                    child, scope = self._router(path, (match.start(1), match.end(1)))
+                    self._mount(child, (path, name), _Use(match.start(), "", []), scope)
         computed = _COMPUTED.finditer(source.bare)
         self._lost[path] += sum(match[1] in self._routers[path] for match in computed)
         for router, start, verb, opener, base in self._calls(path):
             parts = split(source, opener)
             if not parts:
                 continue
+            if len(parts) == MAX_PARTS:  # there may be more, and the handler comes last
+                self._lost[path] += 1
             address = self._address(path, parts[0])
             is_text = source.code[parts[0][0]] in "\"'`[" or bool(address)
             url = address or ""
@@ -508,9 +543,9 @@ class Routes:
             url, parts = prefix[1] if prefix else "", parts[:1]
         guards = []
         for part in parts:
-            child = self._router(path, part)
+            child, scope = self._router(path, part)
             if child:
-                self._mount(child, router, _Use(start, url, list(guards)))
+                self._mount(child, router, _Use(start, url, list(guards)), scope)
             elif part == parts[-1] and url and self._is_missing(path, part):
                 self._lost[path] += 1
             elif verb in ("use", "addHook"):
@@ -541,33 +576,48 @@ class Routes:
                 break
         return found[:MAX_GUARDS]
 
-    def _mount(self, child: Router | None, parent: Router, use: _Use) -> None:
-        if child and child != parent:
-            self._parents.setdefault(child, (parent, use))
+    def _mount(self, child: Router, parent: Router, use: _Use, scope: Span) -> None:
+        # A test that mounts a router of the app is not a way into the app.
+        if child == parent or parent[0] in self._tests and child[0] not in self._tests:
+            return
+        mounts = self._parents.setdefault(child, [])
+        if len(mounts) < MAX_MOUNTS:
+            mounts.append(_Mount(parent, use, scope))
+        else:
+            self._unmounted.add(child)
 
-    def _router(self, path: str, part: Span) -> Router | None:
-        """The router that `adminRouter`, `require("./admin")` or `makeRoutes()` means."""
+    def _scope(self, router: Router, place: Span) -> Span:
+        """Which routes of `router` a mount leads to. Two functions of one file can both call
+        their parameter `router`: then only those in the function that was mounted."""
+        positions = self._routers[router[0]][router[1]]
+        return place if len(positions) > 1 else (0, len(self.repo.files[router[0]]))
+
+    def _router(self, path: str, part: Span) -> tuple[Router | None, Span]:
+        """The router that `adminRouter`, `require("./admin")` or `makeRoutes()` means, and
+        where its routes are."""
         source = parse(self.repo.files[path])
         inline = _GIVEN.search(source.bare, part[0] - 60, min(part[0] + 200, part[1]))
         if inline and inline[3] and inline.start() < part[0] <= inline.start(3):
-            return path, inline[3]  # register(async (admin) => {...})
+            router = path, inline[3]  # register(async (admin) => {...})
+            return router, self._scope(router, part)
         required = _REQUIRED.match(source.code, *part)
         name = _DOTTED.match(source.bare, *part)
         if required:
             file = imported_file(self.repo, path, required[1])
             places = default_export(parse(self.repo.files[file])) if file else []
         elif name and name[1] in self._routers[path] and name[1] not in source.imports:
-            return path, name[1]
+            return (path, name[1]), (0, len(source.code))
         else:
             found = definitions(self.repo, path, name[1]) if name else []
             file = found[0][0] if found else None
             places = [(piece.start, piece.end) for _, piece in found]
         for name, positions in self._routers.get(file, {}).items():
-            if any(start <= at < end for start, end in places for at in positions):
-                return file, name
-        return None
+            for start, end in places:
+                if any(start <= at < end for at in positions):
+                    return (file, name), self._scope((file, name), (start, end))
+        return None, (0, 0)
 
-    def _route(
+    def _ways(
         self,
         router: Router,
         start: int,
@@ -575,19 +625,11 @@ class Routes:
         url: str | None,
         guards: list[Place],
         handler: Span,
-    ) -> Route:
-        path, at, place = router[0], start, router
+    ) -> Iterator[Route]:
+        """One registered handler: a Route for each way to it, because a router that is mounted
+        twice can be protected in one place and open in the other."""
+        path = router[0]
         address_known, url = url is not None, url or ""
-        for _ in range(6):  # a router in a router in a router
-            url = _join(url)
-            uses = [u for u in self._uses.get(place, []) if u.start < at and _covers(u.url, url)]
-            earlier = (guard for use in uses for guard in use.guards)
-            guards = list(islice(chain(earlier, guards), MAX_GUARDS))
-            url = _join(self._bases.get(place, ""), url)
-            if place not in self._parents:
-                break
-            place, use = self._parents[place]
-            guards, url, at = (use.guards + guards)[:MAX_GUARDS], _join(use.url, url), use.start
         source = parse(self.repo.files[path])
         text = source.bare[slice(*handler)]
         handlers = [(path, Piece(method, *handler, True, False))]
@@ -596,17 +638,55 @@ class Routes:
             names += [name.removesuffix(".bind") for name in names if name.endswith(".bind")]
             handlers = [place for name in names for place in definitions(self.repo, path, name)]
             handlers = handlers or self._required(path, handler)
-        return Route(
-            path,
-            start,
-            method,
-            url,
-            tuple(guards),
-            tuple(handlers[:5]),
-            handler=handler,
-            address_known=address_known,
-            for_staff=is_staff_area(self.repo, url),
-        )
+        found: set[tuple[str, tuple[Place, ...], bool]] = set()
+        followed, left_out = 0, False  # left_out: there are ways that we don't follow
+        # (router, position in its file, address so far, checks so far, routers passed)
+        todo = [(router, start, url, guards, (router,))]
+        while todo:
+            place, at, url, guards, passed = todo.pop()
+            url = _join(url)
+            uses = [u for u in self._uses.get(place, []) if u.start < at and _covers(u.url, url)]
+            earlier = (guard for use in uses for guard in use.guards)
+            guards = list(islice(chain(earlier, guards), MAX_GUARDS))
+            url = _join(self._bases.get(place, ""), url)
+            mounts = [
+                mount
+                for mount in self._parents.get(place, [])
+                if mount.parent not in passed and mount.scope[0] <= at < mount.scope[1]
+            ]
+            left_out = left_out or place in self._unmounted
+            if mounts and len(passed) <= 6:  # a router in a router in a router
+                todo += [
+                    (
+                        parent,
+                        use.start,
+                        _join(use.url, url),
+                        (use.guards + guards)[:MAX_GUARDS],
+                        (*passed, parent),
+                    )
+                    for parent, use, _ in reversed(mounts)
+                ]
+                continue
+            if followed == MAX_MOUNTS:  # routers mounted in routers: the ways multiply
+                left_out = True
+                break
+            followed += 1
+            way = url, tuple(guards), address_known and not mounts  # deeper: address unknown
+            if way in found:  # the same function mounted the router twice
+                continue
+            found.add(way)
+            yield Route(
+                path,
+                start,
+                method,
+                url,
+                way[1],
+                tuple(handlers[:5]),
+                handler=handler,
+                address_known=way[2],
+                for_staff=is_staff_area(self.repo, url),
+            )
+        self._lost[path] += left_out
 
     def _required(self, path: str, handler: Span) -> list[tuple[str, Piece]]:
         """The function in `require("./users")` or `require("./users").list`."""

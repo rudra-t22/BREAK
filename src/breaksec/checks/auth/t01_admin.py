@@ -221,4 +221,5 @@ def check(repo: Repo) -> list[Finding]:
             if (route.is_admin or route.for_staff) and not route.in_start
         ),
     )
-    return findings + _browser_pages.check_pages(repo)
+    # A router that is mounted twice gives the same route twice: report it once.
+    return list(dict.fromkeys(findings)) + _browser_pages.check_pages(repo)

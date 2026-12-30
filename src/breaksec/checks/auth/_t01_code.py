@@ -18,27 +18,37 @@ from posixpath import dirname, join, normpath
 from breaksec.models import Repo
 from breaksec.safety import CODE_SUFFIXES
 
-# Comments, strings and regular expressions, whichever starts first. The "+" after a "*"
-# means "never go back and try again", which keeps hostile files from taking long.
-# A "/*" right after a letter, "\" or "[" is no comment: image/* or .replace(/\/*$/, "").
-_TOKEN = re.compile(
-    r"""
-      (?P<comment> (?<!:)//[^\n]* | (?<![\w\\\[])/\*(?:[^*]|\*(?!/))*+(?P<closed>\*/)? )
-    | (?<!\\)"(?:[^"\\\n]|\\.)*+"
-    | (?<![\w\\])'(?:[^'\\\n]|\\.)*+'          # not the apostrophe in "don't"
-    | (?<!\\)`(?:[^`\\]|\\[\s\S])*+`
-    | (?<=[(,=:\[!&|?{;])\s{0,3}/(?![*/])(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.){0,99}\]){1,300}+/
-    """,
-    re.VERBOSE,
+# Where a comment, a string, a text in backticks or a regular expression may start.
+_START = re.compile(r"""//|/\*|["'`/]""")
+# Inside the ${...} of a text in backticks, braces count too: they tell where the text goes on.
+_START_INSIDE = re.compile(r"""//|/\*|["'`/{}]""")
+# The "+" after a "*" means "never go back and try again", which keeps hostile files from taking
+# long.
+_STRING = {
+    '"': re.compile(r'"(?:[^"\\\n]|\\.)*+"'),
+    "'": re.compile(r"'(?:[^'\\\n]|\\.)*+'"),
+}
+_REGEX = re.compile(r"/(?:[^/\\\[\n]++|\\.|\[(?:[^\]\\\n]++|\\.)*+\])++/")
+MAX_REGEX = 1_000  # characters; a longer one is not recognised
+_TEXT_PART = re.compile(r"(?:[^`\\$]++|\\[\s\S]|\$(?!\{))*+")  # up to "`" or "${"
+_WHOLE_PART = re.compile(r"(?:[^`\\]++|\\[\s\S])*+")  # up to "`"
+# After these words comes a value, so a "/" starts a regular expression.
+_KEYWORD = re.compile(
+    r"(?<![\w$.#])(?:return|typeof|instanceof|case|in|of|delete|void|new|throw|else|do|yield|await"
+    r"|default)$"
 )
+_AFTER_VALUE = re.compile(r"[\w$)\]]!+$")  # total! / count, in TypeScript
+_TESTED = re.compile(r"[dgimsuvy]{0,8}\.(?:test|exec)\(")  # if (x) /a/.test(y)
 _NOT_NEWLINE = re.compile(r"[^\n]")
 _EXPORT = re.compile(r"^export\b", re.MULTILINE)
 _BRACKET = re.compile(r"[()\[\]{}]|^(?:export|import|function|async)\b", re.MULTILINE)
 _CLOSES = {")": "(", "]": "[", "}": "{"}
+# export can't be inside a function, so it may also follow spaces, a comment, ";" or "}".
+_PIECE_START = r"(?:^(?:[^\S\n]++(?=export\b))?|(?<=[;}])[^\S\n]*+(?=export\b))(?P<at>)"
 
 # Formatted code starts only top-level declarations at the beginning of a line.
 _PIECE = re.compile(
-    r"^(?P<export>export\s+)?(?P<default>default\s+)?(?:async\s+)?"
+    _PIECE_START + r"(?P<export>export\s+)?(?P<default>default\s+)?(?:async\s+)?"
     r"(?:function\b\s*\*?\s*(\w+)?|(?:const|let|var|class)\s+(\w+)"
     r"|(?:type|interface|enum|import|declare)\b|(?<=default\s)|(?<=export\s)"
     r"|(?P<commonjs>(?:module\.)?exports(?:\.(\w+))?\s?=(?!=))"
@@ -47,7 +57,9 @@ _PIECE = re.compile(
     re.MULTILINE,
 )
 _NEXT_STATEMENT = re.compile(r";|\n\s*(?:(?:const|let|if|return|await|for|try|export)\b|\}|\n)")
-_IMPORT = re.compile(r"^import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,300})", re.M)
+_IMPORT = re.compile(
+    r"^[^\S\n]*+import\s([^;\"']{1,500}?)\sfrom\s{1,9}[\"']([^\"'\n]{1,300})", re.M
+)
 # (parameters) => { "use server"; ... }
 INLINE_ACTION = re.compile(
     r"(\([^()]{0,500}\))\s*(?::[^{}]{0,100})?(?:=>\s*)?(\{)\s*[\"']use server[\"']"
@@ -61,7 +73,7 @@ _DEFAULT_NAME = re.compile(
 )
 # export * from "./a", export { a as b } from "./a", module.exports.a = require("./a")
 _PASSED_ON = re.compile(
-    r"^(?:export\s(?:(\*)|\{([^{}]{1,500})\})\s?from\s|(?:module\.)?exports\.(\w{1,80})\s?=\s?"
+    r"^[^\S\n]*+(?:export\s(?:(\*)|\{([^{}]{1,500})\})\s?from\s|(?:module\.)?exports\.(\w{1,80})\s?=\s?"
     r"require\(\s?)[\"']([^\"'\n]{1,300})[\"']",
     re.MULTILINE,
 )
@@ -87,11 +99,14 @@ class Source:
 
     def __init__(self, text: str) -> None:
         text = text.removeprefix("\ufeff")  # an invisible mark that some editors add
-        self.code = _TOKEN.sub(lambda m: _blank(m) if m["comment"] else m[0], text)
-        self.bare = _TOKEN.sub(_blank, text)
+        tokens = _tokens(text)
+        self.code = _blank(text, [token for token in tokens if token[2]])
+        self.bare = _blank(text, tokens)
         self.pairs = _pairs(self.bare)
         # A directive such as "use client" has to come before any code.
         top = self.code.lstrip()[:200].replace("'", '"')
+        if top.startswith('"use strict"'):
+            top = top.removeprefix('"use strict"').lstrip("; \t\r\n")
         self.is_client = top.startswith('"use client"')
         self.is_server_actions = top.startswith('"use server"')
         self.pieces = _pieces(self.bare)
@@ -107,17 +122,126 @@ class Source:
         return end.start() if end else min(start + limit, len(self.bare))
 
 
-def _blank(token: re.Match[str]) -> str:
-    text = token[0]
-    if token["comment"]:
-        # "/*" that never ends is no comment: `app/*` in the text of a page, for example.
-        if text.startswith("/*") and not token["closed"]:
-            return text
-        return _NOT_NEWLINE.sub(" ", text)
-    # Two loose backticks in the text of a page must not hide the code between them.
-    if text[0] == "`" and _EXPORT.search(text):
-        return text
-    return text[0] + _NOT_NEWLINE.sub(" ", text[1:-1]) + text[-1]
+def _tokens(text: str, nested: bool = True) -> list[tuple[int, int, bool]]:
+    """Where each comment, string and regular expression is: (start, end, is it a comment).
+
+    With `nested`, the code in `${...}` is read as code, so that a backtick in it doesn't end the
+    text around it. If that leads nowhere, the file is read again without it.
+    """
+    tokens: list[tuple[int, int, bool]] = []
+    braces: list[int] = []  # for each ${...} we are in: how many "{" are open in it
+    outer = 0  # where the outermost text with a ${...} starts
+    before, new_line = "", False  # the last code, to tell "a / b" from the start of /b/
+    position, comments_end = 0, True
+
+    def add(start: int, end: int, comment: bool) -> None:
+        if not braces:  # everything in a ${...} belongs to the text around it
+            tokens.append((start, end, comment))
+
+    while match := (_START_INSIDE if braces else _START).search(text, position):
+        start, mark = match.start(), match[0]
+        code = text[position:start]
+        if last := code.rstrip():
+            before, new_line = last[-20:], "\n" in code[len(last) :]
+        else:
+            new_line = new_line or "\n" in code
+        previous = text[start - 1 : start]
+        position = match.end()
+
+        if mark == "//" and (previous != ":" or text[position : position + 1].isspace()):
+            newline = text.find("\n", position)  # "//" without a space after ":" is in a URL
+            position = len(text) if newline < 0 else newline
+            add(start, position, True)
+            continue
+        if mark == "/*" and comments_end:
+            # Right after a letter, "\" or "[" it is no comment: image/* in the text of a page.
+            if not (previous.isalnum() or previous in ("_", "\\", "[")):
+                closed = text.find("*/", position)
+                if closed >= 0:
+                    position = closed + 2
+                    new_line = new_line or "\n" in text[start:position]
+                    add(start, position, True)
+                    continue
+                comments_end = False  # nor does a later one end: don't search the rest again
+        elif mark in _STRING and previous != "\\":
+            # not the apostrophe in "don't", but return'a'
+            word = mark == "'" and (previous.isalnum() or previous == "_")
+            if not word or _KEYWORD.search(text, max(start - 20, 0), start):
+                if found := _STRING[mark].match(text, start):
+                    position = found.end()
+                    add(start, position, False)
+                    before, new_line = ")", False  # a value, like what ")" ends
+                    continue
+        elif mark == "/" and _starts_regex(text, start, before, new_line):
+            if found := _REGEX.match(text, start, start + MAX_REGEX):
+                position = found.end()
+                add(start, position, False)
+                before, new_line = ")", False
+                continue
+        elif mark == "{":
+            braces[-1] += 1
+        elif mark == "}" and braces[-1]:
+            braces[-1] -= 1
+        elif mark == "}" or mark == "`" and previous != "\\":  # a text starts, or goes on
+            opened = start
+            if mark == "}":
+                braces.pop()
+                opened = outer
+            stop = (_TEXT_PART if nested else _WHOLE_PART).match(text, position).end()
+            if text.startswith("`", stop):
+                position = stop + 1
+                add(opened, position, False)
+                before, new_line = ")", False
+                continue
+            if text.startswith("${", stop):
+                if not braces:
+                    outer = opened
+                braces.append(0)
+                position = stop + 2
+                before, new_line = "{", False
+                continue
+            if mark == "}":
+                return _tokens(text, nested=False)
+        before, new_line = mark, False
+    return _tokens(text, nested=False) if braces else tokens
+
+
+def _starts_regex(text: str, start: int, before: str, new_line: bool) -> bool:
+    """Is the "/" at `start` the start of a regular expression, or a division?
+
+    `before` is the code in front of it. If both are possible, it is a division, unless what
+    follows can only be a regular expression.
+    """
+    if not before or _KEYWORD.search(before) or before[-1] in "(,=:[&|?{;*%^~/":
+        return True
+    if before[-1] == "<":  # </div>
+        return False
+    if before[-1] in "+-":
+        return not before.endswith(("++", "--"))
+    if before[-1] == "!":
+        return not _AFTER_VALUE.search(before)
+    if before.endswith("=>"):
+        return True
+    # On a new line after "}", but not the "/>" that ends a tag
+    if before[-1] == "}" and new_line and text[start + 1 : start + 2] != ">":
+        return True
+    found = _REGEX.match(text, start, start + MAX_REGEX)
+    return bool(found and _TESTED.match(text, found.end()))
+
+
+def _blank(text: str, tokens: list[tuple[int, int, bool]]) -> str:
+    """The text with these parts blanked. Line breaks, and the quotes around a string, stay."""
+    parts, done = [], 0
+    for start, end, comment in tokens:
+        token = text[start:end]
+        if comment:
+            token = _NOT_NEWLINE.sub(" ", token)
+        # Two loose backticks in the text of a page must not hide the code between them.
+        elif token[0] != "`" or not _EXPORT.search(token):
+            token = token[0] + _NOT_NEWLINE.sub(" ", token[1:-1]) + token[-1]
+        parts += [text[done:start], token]
+        done = end
+    return "".join([*parts, text[done:]])
 
 
 def _pairs(bare: str) -> dict[int, int]:
@@ -138,15 +262,15 @@ def _pairs(bare: str) -> dict[int, int]:
 
 def _pieces(bare: str) -> list[Piece]:
     found = list(_PIECE.finditer(bare))
-    ends = [m.start() for m in found] + [len(bare)]
+    ends = [m.start("at") for m in found] + [len(bare)]
     # Code before the first declaration, such as `module.exports = ...`, is a piece too.
     return [Piece("", 0, ends[0], False, False)] + [
         Piece(
-            m[3] or m[4] or m[6] or "",
-            m.start(),
+            m[4] or m[5] or m[7] or "",
+            m.start("at"),
             end,
             bool(m["export"]),
-            bool(m["default"] or (m["commonjs"] and not m[6])),
+            bool(m["default"] or (m["commonjs"] and not m[7])),
         )
         for m, end in zip(found, ends[1:], strict=True)
     ]
