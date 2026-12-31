@@ -102,3 +102,23 @@ def test_an_admin_check_that_always_runs(check, end):
     guard = f"export async function requireAdmin() {{\n  const s = await auth();\n  {ROLE} throw new Error('no');\n}}\n"  # noqa: E501
     assert answers(app(f"{check}\n  {WIPE}", guard, end))[0] == []
 
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "const { userId } = await params;",
+        "const userId = params.userId;",
+        "const userId = (await params).userId;",
+    ],
+)
+def test_the_admin_id_from_the_address(read):
+    check = (
+        f"{read}\n  const row = await prisma.user.findUnique({{ where: {{ id: userId }} }});\n"
+        f"  if (row?.role !== 'admin') {NO}"
+    )
+    text = f"export async function DELETE(req: Request, {{ params }}: {{ params: {{ userId: string }} }}) {{\n  {check}\n  {WIPE}\n}}\n"  # noqa: E501
+    files = {"package.json": NEXT, "app/api/admin/[userId]/route.ts": text}
+    found, opens = answers(Repo(Path(), files))
+    assert found == ["admin-check-can-be-faked"]
+    assert opens is not Opens.CERTAIN
+

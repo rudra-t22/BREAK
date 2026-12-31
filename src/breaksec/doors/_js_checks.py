@@ -219,6 +219,8 @@ _PICKS_ROW = re.compile(r"\.(?:eq|match|filter|in|or|contains)\(")
 _SENT_BY_CALLER = re.compile(
     r"\breq(?:uest)?\??\.(?:body|query|params|headers|cookies|json|formData|nextUrl|data)\b"
     r"|\bsearchParams\b|\bformData\b|\bcookies\(\)"
+    # Next.js: the parts of the address, `const { userId } = await params`
+    r"|\bawait\s+(?:props\.)?params\b|(?<![\w.$])(?:props\.)?params\??\.|\A\s*params\b"
 )
 _EXPORTED = re.compile(
     r"\bexport\s+(?:default\s+)?(?:const\s+\w+\s?=\s?)?(?:async\s*)?(?:function\s*\w*\s?)?\($"
