@@ -4,6 +4,7 @@ import pytest
 from test_more_server_forms import EXPRESS, RUN, repo, urls
 
 from breaksec.checks.auth import t01_admin
+from breaksec.doors import javascript
 
 ADMIN = (
     f'{EXPRESS}const router = Router();\nrouter.delete("/users", {RUN});\nexport default router;\n'
@@ -89,3 +90,9 @@ OK = "(req, res) => res.send(1)"
 )
 def test_ordinary_mounts_stay_quiet(code):
     assert t01_admin.not_checked(repo(EXPRESS + code)) == []
+
+
+def test_a_router_that_nothing_mounts_stays_in_the_list_of_doors():
+    found = repo(APP.replace("index", "nothing"), **{"src__admin.route": ADMIN})
+    assert [door.name for door in javascript.check(found)] == ["DELETE /users"]
+    assert javascript.not_checked(found) != []

@@ -320,6 +320,7 @@ class Routes:
         self._over: Counter[str] = Counter()  # file -> routes above MAX_ROUTES, left out
         self._alias: dict[Router, str] = {}  # const api = app: (file, "api") -> "app"
         self._plain: set[Router] = set()  # Router(): without a mount it has no address
+        self._homeless: set[tuple[str, int]] = set()  # (file, start) of routes on such a router
         self._seen: set[tuple[str, int]] = set()  # (file, "(") of each call that was read
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
@@ -382,7 +383,8 @@ class Routes:
         lost, tests = self._lost.copy(), self._tests
         for route in self.all:
             found = route.address_known and (route.handlers or self._from_package(route))
-            if found and len(route.guards) < MAX_GUARDS:
+            placed = (route.path, route.start) not in self._homeless
+            if found and placed and len(route.guards) < MAX_GUARDS:
                 continue
             if self.guard_level(route) is not Level.ADMIN:
                 lost[route.path] += 1
@@ -921,9 +923,9 @@ class Routes:
                 left_out = True
                 break
             followed += 1
-            homeless = place in self._plain and place not in self._parents
-            known = address_known and not mounts and not homeless  # else: address unknown
-            way = url, tuple(guards), known
+            if place in self._plain and place not in self._parents:
+                self._homeless.add((path, start))  # still listed, at its own address
+            way = url, tuple(guards), address_known and not mounts  # deeper: address unknown
             if way in found:  # the same function mounted the router twice
                 continue
             found.add(way)
