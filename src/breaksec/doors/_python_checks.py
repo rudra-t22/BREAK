@@ -39,8 +39,11 @@ class Checks:
     def __init__(self, reader: Reader) -> None:
         self.reader, self.app = reader, reader.app
 
-    def decorator(self, path: str, node: ast.expr, env: Env, depth: int = 0) -> Gate:
-        """What does @login_required prove? The code of the app's own decorators is read."""
+    def decorator(
+        self, path: str, node: ast.expr, env: Env, depth: int = 0, page: dict | None = None
+    ) -> Gate:
+        """What does @login_required prove? The code of the app's own decorators is read.
+        `page`: what the parameters of the page hold, if that is known."""
         last = w.last(node)
         args = node.args if isinstance(node, ast.Call) else []
         if last == "method_decorator" and args:  # Django: for a class
@@ -50,7 +53,7 @@ class Checks:
             return self.test(path, args[0], env)
         found = self.app.find(path, t.dotted(node)) if depth < 4 else None
         if found and isinstance(found[1], t.Function):
-            gate = self.own_decorator(*found, env, depth)
+            gate = self.own_decorator(*found, env, depth, page or {})
             return LOGIN if gate.opens is CERTAIN.opens and w.only_ordinary(node) else gate
         if found and isinstance(found[1], ast.Call | ast.Name | ast.Attribute):
             return self.decorator(*found, env, depth + 1)  # staff_only = user_passes_test(..)
@@ -67,14 +70,17 @@ class Checks:
             return CERTAIN
         return unsure(Reason.CHECK, path, node, last)
 
-    def own_decorator(self, path: str, function: t.Function, env: Env, depth: int) -> Gate:
+    def own_decorator(
+        self, path: str, function: t.Function, env: Env, depth: int, page: dict
+    ) -> Gate:
         """It gets the page as its first argument. What is proven where it calls the page?"""
         reached = []
         for outer in [n for n in ast.walk(function) if isinstance(n, t.Function)][:20]:
             for view in t.view_arguments(outer)[:1]:
                 for n in outer.body:
                     if isinstance(n, t.Function):
-                        reached += self.reader.read(path, n, {}, env, watch=view).reached
+                        kinds = _handed_on(n, page)
+                        reached += self.reader.read(path, n, kinds, env, watch=view).reached
                     elif isinstance(n, ast.Return) and isinstance(n.value, ast.Call):
                         if view in t.names(n.value):  # return login_required(view)
                             reached.append(self.decorator(path, n.value.func, env, depth + 1))
@@ -108,6 +114,15 @@ class Checks:
         if gate == doubt and not self.reader.refuses(path, t.walk(function)):
             return OPEN  # it only treats some addresses in another way, such as their language
         return because(gate, Reason.ROLES, path, function.lineno, function.name)
+
+
+def _handed_on(wrapper: t.Function, page: dict[str, str]) -> dict[str, str]:
+    """def wrapper(*args, **kwargs) gets what the page gets: kwargs["user"] is the page's `user`."""
+    names = {a.arg for a in (*wrapper.args.args, *wrapper.args.kwonlyargs)}
+    rest = wrapper.args.kwarg
+    found = {name: kind for name, kind in page.items() if name in names}
+    others = {f"{rest.arg}[{n}]": k for n, k in page.items() if n not in names} if rest else {}
+    return found | others
 
 
 def make_door(

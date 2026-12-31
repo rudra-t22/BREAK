@@ -402,3 +402,316 @@ def test_a_hostile_app_stays_quick():
     found = doors(main=f"{code}\n@app.get('/calls')\ndef often():\n{calls}  return 1\n{routes}")
     assert time.monotonic() - start < 20
     assert {door.opens for door in found.values()} == {U} and len(found) == 1001
+
+
+# More ways to write a login in Python
+
+GATE = """
+import os
+import jwt
+from typing import Annotated
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+ROBOT_KEYS = {k for k in os.environ.get("ROBOT_KEYS", "").split(",") if k}
+FREE = {"/tide", "/signin"}
+FREE_START = ("/lamps/",)
+
+def gatekeeper(request: Request):
+    path = request.url.path
+    if path in FREE or path.startswith(FREE_START):
+        return
+    if path.startswith("/robots/"):
+        if request.headers.get("x-robot-key") not in ROBOT_KEYS:
+            raise HTTPException(401)
+        return
+    kind, _, sent = request.headers.get("authorization", "").partition(" ")
+    number = jwt.decode(sent, KEY, algorithms=["HS256"])["sub"]
+    sailor = store.sailors.get(number)
+    if sailor is None:
+        raise HTTPException(401)
+    request.state.sailor = sailor
+
+def sailor_of(request: Request):
+    return request.state.sailor
+
+app = FastAPI(dependencies=[Depends(gatekeeper)])
+Me = Annotated[Sailor, Depends(sailor_of)]
+
+def crew_rank(ship_id, sailor):
+    ship = store.ships.get(ship_id)
+    if ship is None or sailor.id not in ship.members:
+        raise HTTPException(404)
+    return RANKS[ship.members[sailor.id]]
+
+def rank(least):
+    def decorate(view):
+        def inner(*args, **kwargs):
+            if crew_rank(kwargs["ship_id"], kwargs["sailor"]) < RANKS[least]:
+                raise HTTPException(403)
+            return view(*args, **kwargs)
+        return inner
+    return decorate
+"""
+
+
+@pytest.mark.parametrize(
+    ("route", "opens"),
+    [
+        ("@app.get('/tide')\ndef x(): return 1", E),
+        ("@app.post('/lamps/{n}')\ndef x(n): return 1", E),
+        ("@app.post('/robots/start')\ndef x(): return 1", C),
+        ("@app.post('/ships')\ndef x(): return 1", A),
+        ("@app.get('/{anything}')\ndef x(anything): return 1", U),  # may be /tide
+        (
+            "@app.get('/s/{ship_id}')\ndef x(ship_id, sailor: Me):\n  crew_rank(ship_id, sailor)\n",
+            C,
+        ),
+        ("@app.get('/s/{ship_id}')\n@rank('mate')\ndef x(ship_id, sailor: Me): return 1", C),
+        ("@app.get('/s/{ship_id}')\n@rank('mate')\ndef x(ship_id, sailor): return 1", A),
+    ],
+)
+def test_a_check_for_the_whole_app_with_a_list_of_open_addresses(route, opens):
+    assert one(main=f"{GATE}\n{route}\n").opens is opens
+
+
+def test_a_check_that_break_doesnt_follow_stays_unsure_for_known_addresses():
+    unknown = GATE.replace("    if sailor is None:\n", "    if strange(sent):\n").replace(
+        'jwt.decode(sent, KEY, algorithms=["HS256"])["sub"]', "1"
+    )
+    assert one(main=f"{unknown}\n@app.get('/ships')\ndef x(): return 1\n").opens is U
+    assert one(main=f"{unknown}\n@app.get('/tide')\ndef x(): return 1\n").opens is E
+
+
+@pytest.mark.parametrize(
+    ("test", "opens"),
+    [
+        ('log["sailor_id"] != user.id and user.role not in ("warden", "pilot")', A),
+        ('log["sailor_id"] != user.id', A),
+        ("log.sailor_id != user.id", A),
+        ('user.role != "warden"', C),
+        ('user.role != roles["warden"]', C),
+        ('user.email != settings["ADMIN_EMAIL"]', C),
+    ],
+)
+def test_a_key_of_a_row_is_no_fixed_person(test, opens):
+    lines = "log = db.query(Log).get(number)|" + f"if {test}:|  raise HTTPException(404)"
+    assert fastapi(lines, "number, user: Me").opens is opens
+
+
+def test_a_key_in_a_header():
+    code = "from fastapi import *\napp = FastAPI()\n@app.post('/x')\n"
+    code += "def x(x_tide_key: str = Header()):\n  if x_tide_key != settings.tide_key:\n"
+    assert one(main=f"{code}    raise HTTPException(403)\n  return 1\n").opens is C
+    code = code.replace("settings.tide_key", "SORT").replace("x_tide_key", "x_order")
+    assert one(main=f"{code}    raise HTTPException(403)\n  return 1\n").opens is E
+
+
+@pytest.mark.parametrize("role, opens", [("'customer'", A), ("'warden'", C)])
+def test_a_helper_that_is_asked_for_an_ordinary_role(role, opens):
+    helper = "\ndef has_role(who, name):\n  return who.groups.filter(name=name).exists()\n"
+    check = f"if not has_role(user, {role}):|  raise HTTPException(403)"
+    assert fastapi(check, more=helper).opens is opens
+
+
+# Django REST framework
+
+REST_URLS = """
+from django.urls import include, path
+from rest_framework.routers import DefaultRouter
+from rest_framework_simplejwt.views import TokenObtainPairView
+from harbour import views
+router = DefaultRouter()
+router.register("ships", views.Ships)
+fleet = views.Ships.as_view({"get": "list", "post": "create"})
+fresh = views.Ships.as_view({"get": "fresh"}, **views.Ships.fresh.kwargs)
+stale = views.Ships.as_view({"get": "fresh"})
+urlpatterns = [
+    path("token/", TokenObtainPairView.as_view()),
+    path("api/", include(router.urls)),
+    path("fleet/", fleet),
+    path("fresh/", fresh),
+    path("stale/", stale),
+    path("piers/", views.Piers.as_view()),
+    path("piers/<int:pk>/", views.Pier.as_view()),
+    path("lamps/", views.Lamps.as_view()),
+    path("tide/", views.tide),
+]
+"""
+REST_VIEWS = """
+import hmac
+from rest_framework import generics, permissions, viewsets
+from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.permissions import SAFE_METHODS, BasePermission
+from rest_framework.views import APIView
+
+def is_in(user, name):
+    return bool(user and user.is_authenticated and user.groups.filter(name=name).exists())
+
+class Pilots(BasePermission):
+    def has_permission(self, request, view):
+        return is_in(request.user, "pilots")
+
+class PilotsOrLook(BasePermission):
+    def has_permission(self, request, view):
+        if request.method in SAFE_METHODS:
+            return True
+        return is_in(request.user, "pilots")
+
+class Own(BasePermission):
+    def has_object_permission(self, request, view, obj):
+        return obj.captain_id == request.user.id or is_in(request.user, "pilots")
+
+class Robot(BasePermission):
+    def has_permission(self, request, view):
+        return hmac.compare_digest(request.headers.get("X-Robot-Key", ""), settings.ROBOT_KEY)
+
+class Strange(BasePermission):
+    def has_permission(self, request, view):
+        if ask(request):
+            return False
+        return True
+
+class Ships(viewsets.ModelViewSet):
+    queryset = Ship.objects.all()
+    permission_classes = [PilotsOrLook]
+
+    @action(detail=False, methods=["get"], permission_classes=[permissions.AllowAny])
+    def fresh(self, request):
+        return Response(Ship.objects.all())
+
+class Piers(generics.ListCreateAPIView):
+    queryset = Pier.objects.all()
+
+class Pier(generics.RetrieveUpdateDestroyAPIView):
+    http_method_names = ["get", "delete"]
+    queryset = Pier.objects.all()
+    permission_classes = [Own]
+
+class Lamps(APIView):
+    permission_classes = []
+    def get(self, request):
+        return Response(Lamp.objects.all())
+
+@api_view(["POST"])
+@permission_classes([Robot])
+def tide(request):
+    Tide.objects.create(height=1)
+"""
+SETTINGS = 'REST_FRAMEWORK = {"DEFAULT_PERMISSION_CLASSES": [%s]}\n'
+SIGNED_IN = SETTINGS % '"rest_framework.permissions.IsAuthenticated"'
+
+
+def rest(views=REST_VIEWS, settings=SIGNED_IN, urls=REST_URLS) -> dict:
+    found = doors(site__settings=settings, site__urls=urls, harbour__views=views)
+    return {name: door.opens for name, door in found.items()}
+
+
+def test_the_doors_of_django_rest_framework():
+    assert rest() == {
+        "POST /token/": E,
+        "GET /api/ships/": E,
+        "POST /api/ships/": C,
+        "GET /api/ships/<pk>/": E,
+        "PUT /api/ships/<pk>/": C,
+        "PATCH /api/ships/<pk>/": C,
+        "DELETE /api/ships/<pk>/": C,
+        "GET /api/ships/fresh/": E,
+        "GET /fleet/": E,
+        "POST /fleet/": C,
+        "GET /fresh/": E,
+        "GET /stale/": E,  # the rule of the whole class, which lets everyone look
+        "GET /piers/": A,
+        "POST /piers/": A,
+        "GET /piers/<pk>/": A,
+        "DELETE /piers/<pk>/": A,
+        "GET /lamps/": E,
+        "POST /tide/": C,
+    }
+
+
+@pytest.mark.parametrize(
+    ("settings", "opens"),
+    [
+        (SIGNED_IN, A),
+        ("REST_FRAMEWORK = {}\n", E),  # Django REST framework itself asks for nothing
+        ("DEBUG = False\n", U),
+        ("REST_FRAMEWORK = {**COMMON}\n", U),
+        (SIGNED_IN + 'REST_FRAMEWORK["DEFAULT_PERMISSION_CLASSES"] = []\n', U),
+        (SIGNED_IN + "REST_FRAMEWORK.update(MORE)\n", U),
+        (SIGNED_IN + "REST_FRAMEWORK |= MORE\n", U),
+        (SETTINGS % "ONE", U),
+        (SETTINGS % '"harbour.views.Pilots"', C),
+        (SETTINGS % '"harbour.views.Lost"', U),
+    ],
+)
+def test_the_settings_of_django_rest_framework(settings, opens):
+    assert rest(settings=settings)["GET /piers/"] is opens
+
+
+def test_two_settings_files_that_differ():
+    found = doors(
+        site__settings=SIGNED_IN,
+        site__settings_local="REST_FRAMEWORK = {}\n",
+        site__urls=REST_URLS,
+        harbour__views=REST_VIEWS,
+    )
+    assert found["GET /piers/"].opens is U
+
+
+@pytest.mark.parametrize(
+    ("given", "get", "delete"),
+    [
+        ("[permissions.IsAuthenticated, Own]", A, A),
+        ("[permissions.IsAuthenticated & Pilots]", C, C),
+        ("[permissions.IsAuthenticated | Pilots]", A, A),
+        ("[~Pilots]", U, U),
+        ("[Strange]", U, U),
+        ("[permissions.IsAuthenticatedOrReadOnly]", E, A),
+        ("[permissions.DjangoModelPermissionsOrAnonReadOnly]", E, C),
+        ("[permissions.IsAdminUser]", C, C),
+        ("[Pilots if BIG else Own]", U, U),
+        ("SOMEWHERE", U, U),
+    ],
+)
+def test_permission_classes(given, get, delete):
+    found = rest(REST_VIEWS.replace("permission_classes = [Own]", f"permission_classes = {given}"))
+    assert (found["GET /piers/<pk>/"], found["DELETE /piers/<pk>/"]) == (get, delete)
+
+
+def test_a_rule_about_one_row_doesnt_guard_a_list():
+    found = rest(REST_VIEWS.replace("[PilotsOrLook]", "[Own]"))
+    assert found["GET /api/ships/"] is E and found["DELETE /api/ships/<pk>/"] is A
+    # Here BREAK can't see that the row is ever checked.
+    lamps = REST_VIEWS.replace("permission_classes = []", "permission_classes = [Own]")
+    assert rest(lamps)["GET /lamps/"] is U
+
+
+@pytest.mark.parametrize(
+    ("body", "get", "post"),
+    [
+        ('if self.action == "list":|  return [permissions.AllowAny()]|return [Pilots()]', E, C),
+        (
+            'if self.request.method in ("POST", "PUT"):|  rules = [Pilots]|else:|'
+            "  rules = [permissions.IsAuthenticated]|return [rule() for rule in rules]",
+            A,
+            C,
+        ),
+        (
+            'if self.action in {"create"}:|  return [Pilots()]|return super().get_permissions()',
+            E,
+            C,
+        ),
+        ("if ask(self):|  return [permissions.AllowAny()]|return [Pilots()]", U, U),
+        ("return build(self)", U, U),
+    ],
+)
+def test_a_view_that_chooses_its_permissions(body, get, post):
+    lines = "\n".join(f"        {line}" for line in body.split("|"))
+    chosen = f"[PilotsOrLook]\n    def get_permissions(self):\n{lines}\n"
+    found = rest(REST_VIEWS.replace("[PilotsOrLook]\n", chosen))
+    assert (found["GET /fleet/"], found["POST /fleet/"]) == (get, post)
+
+
+def test_a_view_set_that_break_cant_read_is_still_listed():
+    urls = REST_URLS.replace("views.Ships)", "make_ships())")
+    found = rest(urls=urls)
+    assert any(name.endswith("/api/ships/") and opens is U for name, opens in found.items())

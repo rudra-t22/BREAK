@@ -44,7 +44,7 @@ NOT_A_PERSON = re.compile(
 SIGN_IN_DATA = {"session", "cookies", "headers", "authorization", "token", "get_jwt_identity"}
 TOKEN_WORD = re.compile(
     r"(?i)token|auth|api_?key|secret|session|signature|passw|credential|bearer|sid$"
-    r"|(^|\W)(key|pin|pw)(\W|$)"
+    r"|(^|\W)(keys?|pin|pw)(\W|$)"
 )
 URL_CODE = re.compile(
     r"(?i)<(\w*(token|secret|signature|uidb64|hash)\w*|key|(invite|join|access|reset|verif\w*)_?code)>"
@@ -57,6 +57,11 @@ PERSON_FIELD = re.compile(r"^(email|username|name|login|sub|user|(\w{1,20}_)?u?i
 CONVERSIONS = re.compile(
     r"^(str|int|float|UUID|dict|list|cast|(Pydantic)?ObjectId|loads|strip|removeprefix|split"
     r"|partition|replace|lower|encode|model_dump)$"
+)
+
+# A list of people that belongs to one thing: team.members, branch.managers
+_PEOPLE = re.compile(
+    r"(?i)(^|_)(member|manager|admin|editor|moderator|organi[sz]er|collaborator)(s|_ids)$"
 )
 
 # Roles
@@ -150,7 +155,9 @@ def about_visitor(field: str | None, truth: bool, forbids: bool) -> Gate:
 
 def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
     """user.role == "warden", user.email in ADMINS, user.id == order.user_id"""
-    texts = {t.text_of(n).lower() for n in ast.walk(other)} - {""}
+    # In order["buyer_id"], the text is only the name of a column.
+    keys = {id(n.slice) for n in ast.walk(other) if isinstance(n, ast.Subscript)}
+    texts = {t.text_of(n).lower() for n in ast.walk(other) if id(n) not in keys} - {""}
     fixed = _FIXED.search(t.dotted(other)) or _FIXED.search(last(other))
     if last(other).lower() in ORDINARY_ROLES and ROLE.search(field):  # Role.CUSTOMER
         return LOGIN
@@ -165,6 +172,13 @@ def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
     return PERSONAL if other_kind or re.search(r"(?i)id$|^(email|username|sub|)$", field) else LOGIN
 
 
+def is_group(node: ast.expr) -> bool:
+    """team.members, but not a list of all accounts such as MEMBERS or db.members"""
+    if not isinstance(node, ast.Attribute) or not _PEOPLE.search(node.attr):
+        return False
+    return not _DATA.search(t.dotted(node.value)) and not _FIXED.search(t.dotted(node.value))
+
+
 def is_something(value: ast.expr | None) -> bool:
     """Not `return None` or `return False`"""
     return not (value is None or isinstance(value, ast.Constant) and not value.value)
@@ -174,7 +188,12 @@ def is_secret(node: ast.expr) -> bool:
     """settings.API_KEY, os.environ["CRON_SECRET"], API_KEY, st.secrets["password"]"""
     found = words(node)
     place = r"settings|config|environ|getenv|secrets|(^|\s)[A-Z][A-Z0-9_]+(\s|$)"
-    return bool(re.search(place, found) and TOKEN_WORD.search(found.replace("_", " _ ")))
+    return bool(re.search(place, found)) and is_token(found)
+
+
+def is_token(words: str) -> bool:
+    """Also x_reminder_key, where the word stands between underscores"""
+    return bool(TOKEN_WORD.search(words.replace("_", " _ ")))
 
 
 def words(node: ast.AST) -> str:

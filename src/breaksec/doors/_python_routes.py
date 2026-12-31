@@ -28,6 +28,7 @@ _TOKEN_LIBRARY = re.compile(
 )
 
 Key = tuple[str, str]  # (file, name of the variable)
+_ANY_DOOR = Env()
 _MAX_WAYS = 20  # ways in to one router that are followed, and routers inside each other
 
 
@@ -214,17 +215,17 @@ class Routes:
         for method in _methods(route):
             self.reader.next_door()
             env = Env(method)
+            asked = Env(method, url, endpoint)  # for checks that look at the address
             try:
-                gates = [self.checks.decorator(path, d, env) for d in decorators]
-                gates += [self.dependency(file, d)[0] for file, d in checks]
-                asked = Env(method, url, endpoint)  # only the hooks look at the address
+                kinds, own = self.parameters(path, function, env=asked)
+                gates = [self.checks.decorator(path, d, env, page=kinds) for d in decorators]
+                gates += [self.dependency(file, d, env=asked)[0] for file, d in checks]
                 gates += [self.checks.hook(*h, asked) for h in hooks]
                 gates += [
                     unsure(Reason.ELSEWHERE, h[0], h[1], h[1].name)
                     for h in others
                     if self.checks.hook(*h, env) != OPEN
                 ]
-                kinds, own = self.parameters(path, function)
                 story = self.reader.read(path, function, kinds, env)
                 gate = both(*gates, own)
             except (TooMuchCode, RecursionError):
@@ -234,7 +235,9 @@ class Routes:
 
     # FastAPI's Depends
 
-    def parameters(self, path: str, function: t.Function, depth: int = 0) -> tuple[dict, Gate]:
+    def parameters(
+        self, path: str, function: t.Function, depth: int = 0, env: Env = _ANY_DOOR
+    ) -> tuple[dict, Gate]:
         """What each parameter holds, and what is proven by getting it."""
         args = function.args
         every = [*args.posonlyargs, *args.args]
@@ -244,7 +247,7 @@ class Routes:
         for arg, default in pairs:
             wanted = _depends(path, default) or self.annotated(path, arg.annotation)
             for file, call in wanted[:1]:
-                gate, kinds[arg.arg] = self.dependency(file, call, arg.annotation, depth)
+                gate, kinds[arg.arg] = self.dependency(file, call, arg.annotation, depth, env)
                 gates.append(gate)
             sent = {w.last(n) for x in (default, arg.annotation) if x for n in ast.walk(x)}
             if not wanted and sent & {"Header", "Cookie"} and w.TOKEN_WORD.search(arg.arg):
@@ -261,7 +264,12 @@ class Routes:
         return found
 
     def dependency(
-        self, path: str, call: ast.Call, annotation: ast.expr | None = None, depth: int = 0
+        self,
+        path: str,
+        call: ast.Call,
+        annotation: ast.expr | None = None,
+        depth: int = 0,
+        env: Env = _ANY_DOOR,
     ) -> tuple[Gate, str]:
         """(what is proven, what the value is) of Depends(x)."""
         wanted = call.args[0] if call.args else t.keyword(call, "dependency") or annotation
@@ -291,8 +299,10 @@ class Routes:
                 return unsure(Reason.CHECK, file, node, node.name), ""
             filled = self._surely_filled(node, wanted)
             node = inner[-1]
-        kinds, gate = self.parameters(file, node, depth + 1)
-        story = self.reader.read(file, node, kinds, filled=filled)
+        kinds, gate = self.parameters(file, node, depth + 1, env)
+        # Most checks don't look at the address. Then they are read once for all doors.
+        used = env if self.reader.asks_address(node) else Env()
+        story = self.reader.read(file, node, kinds, used, filled=filled)
         gate = both(gate, self.reader.proof(file, node, story))
         # get_current_user() may ask for one of several roles, and each account has one.
         if w.CURRENT_USER.search(node.name) or (made and w.only_ordinary(wanted)):

@@ -32,6 +32,7 @@ from breaksec.doors._python_gate import (
     because,
     both,
     either,
+    for_accounts,
     needs_account,
     unsure,
     with_way_in,
@@ -71,6 +72,7 @@ class Env:
     method: str = ""
     url: str = ""  # only for hooks, which may have a list of open addresses
     endpoint: str = ""  # its name in Flask: "shop.start"
+    action: str = ""  # Django REST framework: "list", "destroy"
     around: ast.ClassDef | None = None  # the class of the door itself, not of a parent class
 
 
@@ -84,6 +86,8 @@ class Story:
     passes: Gate = OPEN  # proven if the function comes to an end, whatever it returns
     truthy: Gate = OPEN  # proven if it returns something else than None or False
     kind: str = ""  # what the result is
+    always: bool = False  # it says True for this door, whoever is asking
+    turns_away: bool | None = None  # the part that runs for this address. None: we don't know it
     given: bool = False  # it is told who is asking, so it doesn't find that out itself
     proof: Gate | None = None  # the answer of Reader.proof(), which is asked at every call
     forged: bool = False  # it reads a token without checking the signature
@@ -186,7 +190,8 @@ class Reader:
         if needs_account(gate) or gate.otherwise:
             return gate
         if gate.opens is Opens.EVERYONE:
-            if not self._sends_away(path, function):
+            away = story.turns_away
+            if not (self._sends_away(path, function) if away is None else away):
                 return gate
             ways_out = [value for value, g in story.returns if g.opens is Opens.EVERYONE]
             if story.kind and not any(map(w.is_something, ways_out)):
@@ -235,6 +240,7 @@ class Reading:
         self.written_in: ast.ClassDef | None = None
         self.cursors: dict[str, str] = {}  # cur.execute(..): whose rows does `cur` hold now?
         self.commits: list[Gate] = []
+        self.ran: list[ast.stmt] = []  # the simple statements that may run for this door
         self.kinds: dict[int, str] = {}
         self.stores = False  # a changed object only matters if it is stored
         self.unsigned: set[int] = set()  # calls that read a token and don't check it
@@ -259,6 +265,11 @@ class Reading:
         place = Reason.ROLES, self.path, getattr(function, "lineno", 1), function.name
         story.passes = because(story.passes, *place)
         story.truthy = because(story.truthy, *place)
+        stops = any(isinstance(node, ast.Raise) for node in self.ran)
+        said = [v is not None and self.decide(v) is True for v, _ in story.returns]
+        story.always = bool(said) and all(said) and not stops
+        if self.env.url:
+            story.turns_away = self.reader.refuses(self.path, _parts(self.ran))
         writes = any(a.does in (Does.CHANGES, Does.DELETES) for a in story.acts)
         # A helper that opens the database and commits (`yield cursor`) changes nothing itself.
         opens = any(isinstance(n, ast.Yield) for n in t.walk(function))
@@ -293,6 +304,8 @@ class Reading:
     def statement(self, node: ast.stmt, gate: Gate) -> Gate | None:
         if isinstance(node, ast.If):
             return self.branch(node, gate)
+        if not hasattr(node, "body"):
+            self.ran.append(node)
         if isinstance(node, ast.Return):
             gate = self.visit(node.value, gate)
             self.story.returns.append((node.value, gate))
@@ -387,7 +400,12 @@ class Reading:
             self.bind(node.target, node.value, gate)
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
             # session["user_id"] stops with an error if nobody is logged in.
-            if self.kind(node) == "visitor" and not w.ALWAYS_THERE.search(self.full(node.value)):
+            sure = not self.handed_on(node.value, t.text_of(node.slice))
+            if (
+                sure
+                and self.kind(node) == "visitor"
+                and not w.ALWAYS_THERE.search(self.full(node.value))
+            ):
                 gate = both(gate, LOGIN)
         return gate
 
@@ -407,7 +425,8 @@ class Reading:
                 for act in inside.acts:
                     self.reader.step()  # copying is work too
                     self.note(replace(act, gate=both(gate, act.gate)))
-                gate = both(gate, self.reader.proof(*found, inside))
+                proof = self.reader.proof(*found, inside)
+                gate = both(gate, for_accounts(proof) if w.only_ordinary(link) else proof)
             elif id(link) in self.unsigned:
                 self.story.forged = True  # anyone can write such a token
             elif w.CHECKS_SIGNATURE.search(t.dotted(link)):
@@ -533,11 +552,17 @@ class Reading:
 
     def from_request(self, source: ast.expr, word: str) -> str:
         """session["user_id"] is the visitor, request.headers["Authorization"] a token."""
+        if found := self.handed_on(source, word):
+            return found
         name = self.full(source)
         if w.SESSION.search(name) and name.split(".")[0] not in self.scope:
             return "visitor" if w.PERSON_KEY.search(word) else ""
         sent = re.search(r"(^|\.)(cookies|headers)$", name)
         return "token" if sent and w.TOKEN_WORD.search(word) else ""
+
+    def handed_on(self, source: ast.expr, word: str) -> str:
+        """kwargs["user"] in a decorator: what the page gets as `user`. It can be None."""
+        return self.scope.get(f"{t.dotted(source)}[{word}]", "")
 
     def call_kind(self, node: ast.Call) -> str:
         if id(node) in self.unsigned:
@@ -676,6 +701,8 @@ class Reading:
         name = t.dotted(self.tests.get(t.dotted(node), node)) if node else ""
         if name.endswith("request.method"):
             return self.env.method
+        if name in ("self.action", "view.action"):
+            return self.env.action
         found = _ADDRESS.search(name)
         if not found or "endpoint" in found[2]:
             return self.env.endpoint if found else ""
@@ -693,6 +720,8 @@ class Reading:
             found = [self.app.text(self.path, e) for e in node.elts]
             return [] if None in found else found
         name = t.dotted(node) if isinstance(node, ast.Name | ast.Attribute) else ""
+        if self.app.library_name(self.path, name).endswith("permissions.SAFE_METHODS"):
+            return ["GET", "HEAD", "OPTIONS"]
         there = (self.path, self.tests[name]) if name in self.tests else None
         there = there or (self.app.find(self.path, name) if name else None)
         if not there or depth > 3 or self.app.grows(there[0], name.split(".")[-1]):
@@ -769,8 +798,12 @@ class Reading:
         """Which detail of the visitor is this? "" for the visitor, and None for an object that is
         there without a login too, such as Django's request.user."""
         node = node.value if isinstance(node, ast.Await) else node
+        if isinstance(node, ast.Subscript) and self.handed_on(node.value, t.text_of(node.slice)):
+            return ""  # kwargs["user"]
         if isinstance(node, ast.Call):
             before = _before(node)
+            if node.args and before and self.handed_on(before, t.text_of(node.args[0])):
+                return ""  # kwargs.get("user")
             if node.args and before and self.from_request(before, t.text_of(node.args[0])):
                 return t.text_of(node.args[0])  # session.get("role")
             if before is None or self.kind(before) != "visitor" or self.target(node):
@@ -783,10 +816,13 @@ class Reading:
     def called(self, test: ast.Call, forbids: bool) -> Gate:
         """`if is_admin(user)`"""
         last = w.last(test)
+        if t.dotted(test) == "bool" and len(test.args) == 1:
+            return self.proves(test.args[0], True, forbids)
         about = test.args[0] if last in ("any", "all") and test.args else _before(test)
         if found := self.target(test):
             inside = self.inside(test, found)
             gate = LOGIN if inside.truthy == OPEN and inside.kind == "visitor" else inside.truthy
+            gate = for_accounts(gate) if w.only_ordinary(test) else gate  # has_role(user, "buyer")
         elif last in ("compare_digest", "verify_signature"):
             return CERTAIN
         elif self.kind(about) in ("visitor", "mine") and any(map(w.ROLE.search, t.names(test))):
@@ -814,10 +850,23 @@ class Reading:
             return OPEN
         if "visitor" in kinds:
             who, other = (left, right) if kinds[0] == "visitor" else (right, left)
+            if isinstance(op, ast.In | ast.NotIn) and other is right and self.one_group(right):
+                return CERTAIN
             return w.visitor_equals(self.detail(who) or "", other, self.kind(other))
         sides = [self.tests.get(t.dotted(n), n) for n in (left, right)]
-        tokens = all(w.TOKEN_WORD.search(w.words(n)) for n in sides)
+        tokens = all(w.is_token(w.words(n)) for n in sides)
         return CERTAIN if tokens and any(map(w.is_secret, sides)) else OPEN  # x_api_key == API_KEY
+
+    def one_group(self, node: ast.expr) -> bool:
+        """`user.id in team.members`, if the team was looked up: team = teams.get(team_id)"""
+        if not w.is_group(node):
+            return False
+        found = self.tests.get(t.dotted(node.value), node.value)
+        return isinstance(found, ast.Subscript) or bool(isinstance(found, ast.Call) and found.args)
+
+
+def _parts(statements: list[ast.stmt]) -> list[ast.AST]:
+    return [node for statement in statements for node in t.walk(statement)]
 
 
 def _swallows(node: ast.expr) -> bool:
