@@ -60,3 +60,45 @@ def test_a_guard_that_still_stops(catch, end):
     body = ASKS if catch == "return null;" else IGNORES
     assert answers(app(body, catching(catch), end)) == ([], Opens.CERTAIN)
 
+
+SOMETIMES = [
+    "if (process.env.REQUIRE_ADMIN === 'true') await requireAdmin();",
+    "if (req.confirm) { await requireAdmin(); }",
+    "if (!req.skip) await requireAdmin();",
+    "process.env.STRICT && (await requireAdmin());",
+    "if (req.ok) log(); else await requireAdmin();",
+    f"const s = await auth();\n  if (s && s.user.role !== 'admin') return new Response('', {{ status: 403 }});",  # noqa: E501,F541
+    f"const s = await auth();\n  if (process.env.STRICT) {{\n    {ROLE} return new Response('', {{ status: 403 }});\n  }}",  # noqa: E501
+]
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("check", SOMETIMES)
+def test_an_admin_check_that_only_runs_sometimes(check, end):
+    guard = f"export async function requireAdmin() {{\n  const s = await auth();\n  {ROLE} throw new Error('no');\n}}\n"  # noqa: E501
+    found, opens = answers(app(f"{check}\n  {WIPE}", guard, end))
+    assert found
+    assert opens is not Opens.CERTAIN
+
+
+NO = "return new Response('', { status: 403 });"
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize(
+    "check",
+    [
+        f"const s = await auth();\n  if (!s) return new Response('', {{ status: 401 }});\n  {ROLE} {NO}",  # noqa: E501
+        f"const s = await auth();\n  if (!s?.user) return new Response('', {{ status: 401 }});\n  if (s && s.user.role !== 'admin') {NO}",  # noqa: E501
+        f"const s = await auth();\n  {ROLE} {NO}",
+        f"const s = await auth();\n  if (!s || s.user.role !== 'admin') {NO}",
+        f"const s = await auth();\n  if (s?.user?.role !== 'admin' && s?.user?.role !== 'owner') {NO}",  # noqa: E501
+        "if (req.method === 'DELETE') {\n    await requireAdmin();\n  }",
+        "if (!req.user) {\n    return new Response('', { status: 401 });\n  } else {\n    await requireAdmin();\n  }",  # noqa: E501
+        "if (process.env.LOG) log();\n  await requireAdmin();",
+    ],
+)
+def test_an_admin_check_that_always_runs(check, end):
+    guard = f"export async function requireAdmin() {{\n  const s = await auth();\n  {ROLE} throw new Error('no');\n}}\n"  # noqa: E501
+    assert answers(app(f"{check}\n  {WIPE}", guard, end))[0] == []
+

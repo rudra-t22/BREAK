@@ -113,6 +113,15 @@ _PASSES_ON = re.compile(
     r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)\("
 )
 _USES_ANSWER = re.compile(r"(?:[=(:?&|,!+\[<>-]|\b(?:return|yield))$")
+# A condition about these may decide whether a check runs: they describe the visit or the visitor
+_ABOUT_THE_VISIT = re.compile(
+    r"(?i)admin|role|permission|staff|owner|moderator|superuser|method\b|pathname|nexturl"
+    r"|\bpath\b|req(?:uest)?\.(?:url|path)\b|route"
+)
+# `session`, `req.user`, `user !== null`: only asks whether somebody is there
+_PRESENT = re.compile(
+    r"(?:!!)?\s?\(?\s?([A-Za-z_$][\w$]*(?:\??\.[\w$]+)*)\s?\)?(?:\s?!==?\s?(?:null|undefined))?"
+)
 _ELSE = re.compile(r"[\s;]*else\b\s*")
 _SPACE = re.compile(r"[\s;]*")
 _CATCH = re.compile(r"\s*(?:catch\b\s*(?:\([^()]*\))?|finally\b)\s*(?=\{)")
@@ -259,6 +268,56 @@ def answer_ignored(helper: Source, start: int, end: int, source: Source, at: int
     return False
 
 
+def runs_sometimes(source: Source, at: int, start: int, end: int) -> bool:
+    """Is the line at `at` behind a condition that says nothing about who or what is asking?
+
+    `if (STRICT) await requireAdmin()`, `else`, `&&`, `? :`. A condition about the method, the
+    address or the role is fine, and so is the other half of an `if` that turns people away.
+    """
+    # Imported here: _js_code.py imports this file.
+    from breaksec.doors._js_code import choices, elses, ifs
+
+    def matters(condition: tuple[int, int]) -> bool:
+        # Without strings and names of settings: `process.env.REQUIRE_ADMIN` says nothing
+        text = re.sub(r"process\.env\.\w+", "", source.bare[slice(*condition)])
+        return not _ABOUT_THE_VISIT.search(text)
+
+    halting = lambda span: bool(_HALTS.search(source.code, *span))  # noqa: E731
+    others = elses(source, start, end)
+    refusing = {condition for condition, _, other in others if halting(other)}
+    for condition, body, _ in ifs(source, start, end):
+        if body[0] <= at < body[1] and condition not in refusing and matters(condition):
+            return True
+    for condition, body, other in others:
+        if other[0] <= at < other[1] and not halting(body) and matters(condition):
+            return True
+    return any(matters(condition) for condition, _ in choices(source, at, start))
+
+
+def lets_the_unknown_pass(source: Source, opener: int, start: int, end: int) -> bool:
+    """`if (session && session.user.role !== "admin")`: without a session, nobody is refused."""
+    from breaksec.doors._js_code import ifs, split_on
+
+    closer = source.pairs.get(opener, opener)
+    parts = split_on(source, opener + 1, closer, "&&")
+    for a, b in parts if len(parts) > 1 else ():
+        text = source.code[a:b].strip()
+        if "process.env" not in text:
+            present = _PRESENT.fullmatch(text)
+            if not present or _ABOUT_THE_VISIT.search(present[1]):
+                continue
+            gone = rf"!\s?{re.escape(present[1])}\b"  # an earlier `if (!session) return`
+            if any(
+                body[1] <= opener
+                and re.search(gone, source.code[slice(*condition)])
+                and _HALTS.search(source.code, *body)
+                for condition, body, _ in ifs(source, start, end)
+            ):
+                continue
+        return True
+    return False
+
+
 def first_change(source: Source, start: int, end: int) -> int:
     """Where this code first changes data that is not only the visitor's own. `end` if nowhere."""
     # Imported here: these two import _routes.py, which imports this file.
@@ -399,7 +458,12 @@ class Access:
                 found = max(found, judge.condition(match.start(1), match.end(1)))
         for match in _IF.finditer(source.bare, start, end):
             level = judge.if_statement(match.end(), end)
-            late = match.start() > changes or swallowed(source, match.start(), start, end)
+            late = (
+                match.start() > changes
+                or swallowed(source, match.start(), start, end)
+                or runs_sometimes(source, match.start(), start, end)
+                or lets_the_unknown_pass(source, match.end(), start, end)
+            )
             found = max(found, min(level, Level.UNCLEAR) if late else level)
         return found
 
@@ -407,6 +471,8 @@ class Access:
         """Does this call of a check happen in time, and does its refusal reach the caller?"""
         source = parse(self.repo.files[path])
         if at > changes or swallowed(source, at, start, end):
+            return False
+        if runs_sometimes(source, at, start, end):
             return False
         helper = find_declaration(self.repo, path, name)
         if not helper or source.bare[at] == "<":
@@ -480,6 +546,11 @@ class _Judge:
             return Level.UNCLEAR  # res.status(403) without return: the next lines still run
         # The answer can also show what an unknown condition was about.
         if level is Level.NONE and _FORBIDDEN.search(after):
+            from breaksec.doors._js_code import own_text  # that file imports this one
+
+            stop = source.pairs.get(body) or source.statement_end(body)
+            if not _FORBIDDEN.search(own_text(source, (body, stop))):
+                return level  # an `if` inside refuses, and that one is judged itself
             names = [m.start() for m in _NAME.finditer(source.bare, opener, closer)]
             if all(map(self.request.follows, names)):
                 return level
