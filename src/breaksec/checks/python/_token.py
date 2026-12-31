@@ -8,6 +8,12 @@ import re
 from breaksec.checks.python import _tree as t
 
 _DECODES = re.compile(r"(^|\.)jwt\.decode$")
+# python-jose and PyJWT: these say in their name that they check nothing.
+_UNVERIFIED = re.compile(r"(^|\.)get_unverified_(claims|header|headers)$")
+_BASE64 = re.compile(
+    r"(^|\.)(b64decode|urlsafe_b64decode|decodebytes|b64url_decode|base64url_decode)$"
+)
+_VERIFIES = re.compile(r"(?i)(?<!un)verif|compare_digest|signature|valid")  # a function's name
 
 
 def signature_off(call: ast.Call, tree: ast.Module, seen: tuple = ()) -> bool | None:
@@ -25,9 +31,44 @@ def signature_off(call: ast.Call, tree: ast.Module, seen: tuple = ()) -> bool | 
     return given if given or off is False else None
 
 
-def unchecked(call: ast.Call, tree: ast.Module) -> bool:
-    """Does this call read a token and not check who signed it?"""
-    return bool(_DECODES.search(t.dotted(call))) and signature_off(call, tree) is True
+def unchecked_reads(function: t.Function, tree: ast.Module) -> list[ast.Call]:
+    """The calls in a function that read a token and don't check who signed it."""
+    calls = [n for n in t.walk(function) if isinstance(n, ast.Call)]
+    found = [c for c in calls if _UNVERIFIED.search(t.dotted(c))]
+    found += [c for c in calls if _DECODES.search(t.dotted(c)) and signature_off(c, tree) is True]
+    # By hand: a part of "header.payload.signature" is only base64. That is fine if the function
+    # checks the signature itself.
+    if not any(checks(c, tree) for c in calls):
+        parts = _token_parts(function)
+        found += [c for c in calls if _BASE64.search(t.dotted(c)) and _from_parts(c, parts)]
+    return found
+
+
+def checks(call: ast.Call, tree: ast.Module) -> bool:
+    """Could this call check the signature of a token?"""
+    if _DECODES.search(t.dotted(call)):
+        return signature_off(call, tree) is not True
+    return bool(_VERIFIES.search(t.dotted(call).split(".")[-1]))
+
+
+def _from_parts(node: ast.AST, parts: set[str]) -> bool:
+    """Is this made of a piece of x.split(".")?"""
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name) and n.id in parts:
+            return True
+        if isinstance(n, ast.Call) and t.dotted(n).endswith(("split", "rsplit")):
+            if n.args and t.text_of(n.args[0]) == ".":
+                return True
+    return False
+
+
+def _token_parts(function: t.Function) -> set[str]:
+    """The variables that hold such a piece, also after `part += "=="`."""
+    parts: set[str] = set()
+    for names, value in t.assignments(function):
+        if _from_parts(value, parts):
+            parts.update(names)
+    return parts
 
 
 def _off(value: ast.expr) -> bool | None:
