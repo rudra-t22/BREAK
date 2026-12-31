@@ -1,0 +1,2264 @@
+{
+"breaker/adversarial/t01/common-code": [
+"app/admin/page.tsx|t01",
+"app/api/admin/users/route.ts|t01"
+],
+"breaker/adversarial/t02/common-code": [
+"app/api/orders/[id]/items/route.ts|t02",
+"app/api/settings/route.ts|t02"
+],
+"breaker/adversarial/t03/comment-after-the-value": [
+".env.local|t03",
+".env.local|t03"
+],
+"breaker/adversarial/t03/dummy-keys-in-tests": [
+"lib/stripe.ts|t03"
+],
+"breaker/adversarial/t03/feature-flags-and-firebase": [
+".env.local|t03",
+".env.local|t03",
+"lib/db.ts|t03"
+],
+"breaker/adversarial/t03/more-key-formats": [
+"lib/ai.ts|t03",
+"lib/ai.ts|t03",
+"lib/ai.ts|t03",
+"lib/db.ts|t03"
+],
+"breaker/adversarial/t03/more-secret-names": [
+"lib/services.ts|t03",
+"lib/services.ts|t03",
+"lib/services.ts|t03",
+"lib/services.ts|t03",
+"lib/services.ts|t03"
+],
+"breaker/adversarial/t03/next-config-env": [
+"next.config.js|t03"
+],
+"breaker/adversarial/t03/pem-built-from-env": [
+"lib/signer.ts|t03"
+],
+"breaker/adversarial/t03/server-hands-over-the-key": [
+"app/api/config/route.ts|t03",
+"app/chat/page.tsx|t03"
+],
+"breaker/adversarial/t04/common-code": [
+"app/actions/order.ts|t04",
+"app/api/checkout/route.ts|t04",
+"app/api/intent/route.ts|t04",
+"app/api/intent/route.ts|t05",
+"supabase/functions/create-payment/index.ts|t04"
+],
+"breaker/adversarial/t05/common-code": [
+"app/api/buy/route.ts|t05",
+"app/api/checkout/route.ts|t05",
+"app/api/order/route.ts|t05",
+"lib/cart-schema.ts|t05",
+"lib/schemas.ts|t05"
+],
+"breaker/adversarial/t06/common-code": [
+"app/api/activate/route.ts|t06",
+"app/api/credits/add/route.ts|t06",
+"app/api/subscribe/success/route.ts|t06",
+"app/success/page.tsx|t06"
+],
+"breaker/adversarial/t06/edge-function": [
+"supabase/functions/stripe-webhook/index.ts|t06"
+],
+"breaker/adversarial/t07/common-code": [
+"app/api/bonus/route.ts|t07",
+"app/api/coupon/route.ts|t07",
+"app/api/drizzle-redeem/route.ts|t07",
+"app/api/gift/route.ts|t07",
+"app/api/promo/route.ts|t07",
+"app/api/reward/route.ts|t07",
+"app/api/voucher/route.ts|t07"
+],
+"breaker/adversarial/t08/common-code": [
+"app/api/onboarding/route.ts|t08",
+"app/api/users/role/route.ts|t08",
+"app/onboarding/actions.ts|t08"
+],
+"breaker/adversarial/t09/harmless-names": [
+"lib/invite.ts|t09"
+],
+"breaker/adversarial/t09/other-weak-sources": [
+"lib/otp.ts|t09",
+"lib/otp.ts|t09"
+],
+"breaker/adversarial/t09/short-by-length": [
+"lib/pin.ts|t09",
+"lib/pin.ts|t09"
+],
+"breaker/adversarial/t09/value-named-later": [
+"app/login/actions.ts|t09",
+"lib/reset.ts|t09"
+],
+"breaker/adversarial/t10/common-code": [
+"app/api/agent/route.ts|t10",
+"app/api/langchain/route.ts|t10",
+"lib/tools.ts|t10"
+],
+"breaker/adversarial/t11/head-scripts": [
+"app/layout.tsx|t11"
+],
+"breaker/adversarial/t11/other-html-sinks": [
+"components/markdown.tsx|t11",
+"public/widget.js|t11",
+"public/widget.js|t11"
+],
+"breaker/adversarial/t11/same-name-as-constant": [
+"app/posts/[slug]/page.tsx|t11"
+],
+"breaker/adversarial/t11/sanitized-other-ways": [
+"components/post-body.tsx|t11"
+],
+"breaker/adversarial/t11/script-and-redirect": [
+"app/login/login-form.tsx|t11",
+"components/identify.tsx|t11"
+],
+"breaker/adversarial/t11/shadcn-chart": [
+"components/banner.tsx|t11"
+],
+"breaker/adversarial/t11/weak-sanitize-helper": [
+"components/comment.tsx|t11"
+],
+"breaker/adversarial/t12/common-code": [
+"app/api/avatar/route.ts|t12",
+"app/api/image/route.ts|t12",
+"app/api/replace/route.ts|t12",
+"app/api/upload-url/route.ts|t12",
+"components/Dropzone.tsx|t12"
+],
+"breaker/adversarial/t13/encrypted-with-dotenvx": [
+".env.production|t13"
+],
+"breaker/adversarial/t13/no-secrets-inside": [
+".env.production|t13"
+],
+"breaker/adversarial/t13/other-env-names": [
+".env-production|t13",
+"docker/production.env|t13"
+],
+"breaker/adversarial/t14/automatic-rls-trigger": [
+"supabase/migrations/20260301000000_notes.sql|t14"
+],
+"breaker/adversarial/t14/baseline-schema-file": [
+"supabase/migrations/20260301000000_debug.sql|t14"
+],
+"breaker/adversarial/t14/clickhouse-next-to-supabase": [
+"supabase/migrations/20260301000000_views.sql|t14"
+],
+"breaker/adversarial/t14/drop-schema-cascade": [
+"supabase/migrations/20260401000000_restart.sql|t14"
+],
+"breaker/adversarial/t14/exposed-custom-schema": [
+"supabase/migrations/20260301000000_api.sql|t14"
+],
+"breaker/adversarial/t14/node-pg-migrate-down": [
+"migrations/1772323200000_notes.sql|t14"
+],
+"breaker/adversarial/t14/policies-in-a-loop": [
+"supabase/migrations/20260302000000_policies.sql|t14"
+],
+"breaker/adversarial/t14/privileges-revoked": [
+"supabase/migrations/20260301000000_jobs.sql|t14"
+],
+"breaker/adversarial/t14/restrictive-policy-limits-it": [
+"supabase/migrations/20260301000000_notes.sql|t14"
+],
+"breaker/adversarial/t14/rls-disabled-in-a-loop": [
+"supabase/migrations/20260302000000_debug.sql|t14"
+],
+"breaker/adversarial/t14/rls-for-one-existing-table": [
+"supabase/migrations/20260301000000_tables.sql|t14"
+],
+"breaker/adversarial/t14/rollback-files": [
+"supabase/migrations/20260301000000_notes.sql|t14"
+],
+"breaker/adversarial/t14/schema-in-lib-supabase": [
+"lib/supabase/schema.sql|t14"
+],
+"breaker/adversarial/t14/search-path-reset": [
+"supabase/migrations/20260301000000_init.sql|t14",
+"supabase/migrations/20260302000000_more.sql|t14"
+],
+"breaker/adversarial/t14/select-into": [
+"supabase/migrations/20260302000000_backup.sql|t14"
+],
+"breaker/adversarial/t14/signed-in-is-the-only-check": [
+"supabase/migrations/20260302000000_policies.sql|t14",
+"supabase/migrations/20260302000000_policies.sql|t14",
+"supabase/migrations/20260302000000_policies.sql|t14"
+],
+"breaker/blind/t09/client-and-pins": [
+"app/staff/actions.ts|t09",
+"components/verify-phone.tsx|t09",
+"lib/auth-config.ts|t09"
+],
+"breaker/blind/t09/email-and-sms-codes": [
+"app/api/auth/register/route.ts|t09",
+"app/api/auth/send-code/route.ts|t09",
+"app/api/auth/send-sms/route.ts|t09"
+],
+"breaker/blind/t09/harmless-randomness": [
+"app/api/invite-login/route.ts|t09"
+],
+"breaker/blind/t09/otp-helpers": [
+"lib/otp.ts|t09",
+"lib/otp.ts|t09",
+"lib/two-factor.ts|t09"
+],
+"breaker/blind/t09/reset-and-magic-links": [
+"app/api/auth/forgot-password/route.ts|t09",
+"lib/magic-link.ts|t09",
+"lib/verify-email.ts|t09"
+],
+"breaker/blind/t09/session-ids": [
+"app/api/devices/route.ts|t09",
+"lib/session.ts|t09"
+],
+"breaker/blind/t09/short-codes": [
+"app/api/login/code/route.ts|t09",
+"app/api/login/phone/route.ts|t09"
+],
+"breaker/blind/t11/comments-and-posts": [
+"app/posts/[id]/page.tsx|t11",
+"components/comment-list.tsx|t11",
+"components/review-card.tsx|t11",
+"components/signed-post.tsx|t11"
+],
+"breaker/blind/t11/dom-updates": [
+"components/live-chat.tsx|t11",
+"components/print-invoice-button.tsx|t11",
+"lib/leaderboard.ts|t11",
+"lib/leaderboard.ts|t11",
+"public/widget.js|t11"
+],
+"breaker/blind/t11/other-sinks": [
+"app/products/[id]/json-ld.tsx|t11",
+"components/email-preview.tsx|t11",
+"components/event-map.tsx|t11",
+"components/note-block.ts|t11"
+],
+"breaker/blind/t11/profile-page": [
+"app/u/[username]/page.tsx|t11",
+"app/u/[username]/page.tsx|t11",
+"components/user-badge.tsx|t11"
+],
+"breaker/blind/t11/search-and-params": [
+"app/login/flash-message.tsx|t11",
+"app/search/page.tsx|t11",
+"components/user-search-result.tsx|t11"
+],
+"breaker/blind/t11/weak-cleaning-and-constants": [
+"components/bio-card.tsx|t11",
+"components/team-member.tsx|t11"
+],
+"breaker/blind/t13/commented-out-rule": [
+".env|t13"
+],
+"breaker/blind/t13/env-committed": [
+".env|t13"
+],
+"breaker/blind/t13/monorepo": [
+"apps/web/.env|t13"
+],
+"breaker/blind/t13/re-included": [
+".env.staging|t13"
+],
+"breaker/blind/t13/tracked-before-ignored": [
+".env.production|t13"
+],
+"breaker/blind2/t03/ai-providers": [
+".env.local|t03",
+".env.local|t03",
+"components/summarize.tsx|t03",
+"hooks/use-chat-completion.ts|t03",
+"lib/speech.ts|t03"
+],
+"breaker/blind2/t03/hardcoded-keys": [
+"lib/github.ts|t03",
+"lib/storage.ts|t03",
+"scripts/seed.mjs|t03",
+"utils/supabase.ts|t03"
+],
+"breaker/blind2/t03/harmless-names": [
+"app/admin/login/page.tsx|t03",
+"lib/session.ts|t03"
+],
+"breaker/blind2/t03/placeholders-and-assets": [
+".env|t03",
+"lib/notify.ts|t03",
+"public/widget.js|t03"
+],
+"breaker/blind2/t03/public-config": [
+"components/search.tsx|t03",
+"lib/env.ts|t03"
+],
+"breaker/blind2/t03/stripe-checkout": [
+".env.production|t03",
+"app/account/invoices.tsx|t03",
+"app/api/webhooks/stripe/route.ts|t03",
+"lib/stripe.ts|t03"
+],
+"breaker/blind2/t03/supabase-service-role": [
+".env.local|t03",
+".env.local|t03",
+"components/delete-user-button.tsx|t03",
+"lib/supabase/admin.ts|t03"
+],
+"breaker/blind2/t14/comments-and-functions": [
+"supabase/migrations/20260501000000_todos.sql|t14",
+"supabase/migrations/20260501000000_todos.sql|t14",
+"supabase/migrations/20260503000000_audit.sql|t14"
+],
+"breaker/blind2/t14/first-migration": [
+"supabase/migrations/20260110120000_init.sql|t14",
+"supabase/migrations/20260110120000_init.sql|t14",
+"supabase/migrations/20260118093000_api_keys.sql|t14"
+],
+"breaker/blind2/t14/later-changes": [
+"supabase/migrations/20260601000000_events.sql|t14",
+"supabase/migrations/20260610000000_open_events.sql|t14"
+],
+"breaker/blind2/t14/other-sql-files": [
+"drizzle/0000_brave_hulk.sql|t14",
+"supabase-schema.sql|t14",
+"supabase-schema.sql|t14"
+],
+"breaker/blind2/t14/rls-switched-off": [
+"supabase/migrations/20260203150000_fix_recursion.sql|t14",
+"supabase/migrations/20260203150000_fix_recursion.sql|t14",
+"supabase/migrations/20260207110000_rooms.sql|t14"
+],
+"breaker/blind2/t14/schemas-and-dumps": [
+"supabase/migrations/20260401000000_remote_schema.sql|t14",
+"supabase/migrations/20260405000000_backup.sql|t14"
+],
+"breaker/blind2/t14/write-policies": [
+"supabase/migrations/20260301090000_shop.sql|t14",
+"supabase/migrations/20260301090000_shop.sql|t14",
+"supabase/migrations/20260301090000_shop.sql|t14",
+"supabase/migrations/20260301090000_shop.sql|t14",
+"supabase/migrations/20260304090000_products_admin.sql|t14",
+"supabase/migrations/20260306090000_coupons.sql|t14",
+"supabase/migrations/20260308090000_notifications.sql|t14"
+],
+"breaker/blind3/t01/clerk-and-client-gate": [
+"app/admin/subscribers/page.tsx|t01",
+"app/api/admin/feedback/route.ts|t01"
+],
+"breaker/blind3/t01/middleware-matchers": [
+"app/api/admin/customers/route.ts|t01",
+"app/api/admin/flags/route.ts|t01",
+"app/api/admin/flags/route.ts|t01",
+"app/backoffice/payouts/page.tsx|t01"
+],
+"breaker/blind3/t01/pages-router-admin": [
+"pages/admin/index.tsx|t01",
+"pages/api/admin/coupons.ts|t01"
+],
+"breaker/blind3/t01/server-actions": [
+"app/admin/settings/actions.ts|t01",
+"app/admin/settings/actions.ts|t01",
+"app/admin/settings/actions.ts|t01"
+],
+"breaker/blind3/t01/supabase-admin-panel": [
+"app/admin/orders/page.tsx|t01",
+"app/admin/page.tsx|t01",
+"app/api/admin/export/route.ts|t01",
+"app/api/admin/stats/route.ts|t01"
+],
+"breaker/blind3/t02/bookings": [
+"app/bookings/actions.ts|t02",
+"app/bookings/actions.ts|t02",
+"app/bookings/confirmation/page.tsx|t02"
+],
+"breaker/blind3/t02/prisma-invoices": [
+"app/api/invoices/[id]/route.ts|t02",
+"app/api/invoices/[id]/route.ts|t02",
+"app/api/invoices/[id]/route.ts|t02",
+"app/invoices/[id]/page.tsx|t02"
+],
+"breaker/blind3/t02/supabase-documents": [
+"app/api/conversations/[id]/messages/route.ts|t02",
+"app/api/documents/route.ts|t02",
+"app/documents/actions.ts|t02",
+"app/documents/actions.ts|t02"
+],
+"breaker/blind3/t02/teams-and-accounts": [
+"app/api/addresses/route.ts|t02",
+"app/api/projects/[projectId]/members/route.ts|t02",
+"pages/api/orders/[id].ts|t02"
+],
+"breaker/blind3/t04/marketplace": [
+"app/api/credits/route.ts|t04",
+"app/api/tickets/checkout/route.ts|t04"
+],
+"breaker/blind3/t04/orders-in-the-database": [
+"app/api/orders/route.ts|t04",
+"app/checkout/actions.ts|t04"
+],
+"breaker/blind3/t04/stripe-checkout": [
+"app/api/checkout/route.ts|t04",
+"app/api/create-payment-intent/route.ts|t04",
+"app/courses/actions.ts|t04",
+"app/courses/actions.ts|t04"
+],
+"breaker/blind3/t04/subscriptions-and-discounts": [
+"app/api/cart/sync-payment/route.ts|t04",
+"app/api/checkout/discounted/route.ts|t04",
+"app/api/pay/route.ts|t04",
+"app/api/subscribe/route.ts|t04"
+],
+"breaker/blind3/t05/other-validators": [
+"app/rentals/actions.ts|t05",
+"lib/schemas.ts|t05",
+"lib/schemas.ts|t05"
+],
+"breaker/blind3/t05/prisma-cart": [
+"app/api/cart/route.ts|t05",
+"app/api/cart/route.ts|t05",
+"lib/validation/order.ts|t05"
+],
+"breaker/blind3/t05/supabase-orders": [
+"app/api/order-items/route.ts|t05",
+"app/shop/actions.ts|t05",
+"app/shop/actions.ts|t05"
+],
+"breaker/blind3/t05/totals-and-credits": [
+"app/api/checkout/route.ts|t05",
+"app/api/credits/spend/route.ts|t05",
+"pages/api/tickets.ts|t05"
+],
+"breaker/blind3/t06/client-confirms-payment": [
+"app/api/orders/confirm/route.ts|t06",
+"app/api/payments/route.ts|t06",
+"app/checkout/actions.ts|t06"
+],
+"breaker/blind3/t06/other-payment-providers": [
+"app/api/webhooks/lemonsqueezy/route.ts|t06",
+"app/api/webhooks/paypal/route.ts|t06",
+"app/api/webhooks/shopify/orders-paid/route.ts|t06"
+],
+"breaker/blind3/t06/stripe-webhooks": [
+"app/api/stripe/events/route.ts|t06",
+"app/api/webhooks/stripe/route.ts|t06",
+"pages/api/stripe-webhook.ts|t06"
+],
+"breaker/blind3/t06/success-pages": [
+"app/checkout/complete/page.tsx|t06",
+"app/checkout/success/page.tsx|t06",
+"app/upgrade/done/page.tsx|t06"
+],
+"breaker/blind3/t07/invites-and-referrals": [
+"app/api/beta-access/route.ts|t07",
+"app/api/referrals/claim/route.ts|t07",
+"app/join/[code]/actions.ts|t07"
+],
+"breaker/blind3/t07/prisma-coupons": [
+"app/api/coupons/redeem/route.ts|t07",
+"app/cart/actions.ts|t07",
+"app/cart/actions.ts|t07"
+],
+"breaker/blind3/t07/promo-credits": [
+"app/api/trial-code/route.ts|t07",
+"app/gift/actions.ts|t07",
+"pages/api/promo.ts|t07"
+],
+"breaker/blind3/t07/supabase-gift-cards": [
+"app/api/checkout/pay-with-card/route.ts|t07",
+"app/api/gift-cards/redeem/route.ts|t07",
+"app/wallet/actions.ts|t07"
+],
+"breaker/blind3/t08/clerk-onboarding": [
+"app/api/onboarding/route.ts|t08"
+],
+"breaker/blind3/t08/pages-router-and-teams": [
+"app/api/accounts/route.ts|t08",
+"app/join/page.tsx|t08",
+"pages/api/me.ts|t08"
+],
+"breaker/blind3/t08/prisma-signup": [
+"app/api/profile/route.ts|t08",
+"app/api/register/route.ts|t08",
+"app/settings/actions.ts|t08",
+"app/signup/actions.ts|t08"
+],
+"breaker/blind3/t08/supabase-profiles": [
+"app/api/auth/google-signup/route.ts|t08",
+"app/api/auth/signup/route.ts|t08",
+"app/api/profile/route.ts|t08",
+"app/onboarding/actions.ts|t08"
+],
+"breaker/blind3/t10/agents-and-tools": [
+"app/api/bots/[slug]/route.ts|t10",
+"lib/insights.ts|t10"
+],
+"breaker/blind3/t10/anthropic-and-gemini": [
+"app/api/analyze/route.ts|t10",
+"app/api/calculate/route.ts|t10",
+"app/api/translate/route.ts|t10",
+"app/api/tutor/route.ts|t10"
+],
+"breaker/blind3/t10/openai-assistants": [
+"app/api/ask-data/route.ts|t10",
+"app/api/chat/route.ts|t10",
+"app/api/cover-letter/route.ts|t10"
+],
+"breaker/blind3/t10/vercel-ai-sdk": [
+"app/api/support/route.ts|t10",
+"app/posts/new/actions.ts|t10",
+"components/landing-page-builder.tsx|t10",
+"components/landing-page-builder.tsx|t11"
+],
+"breaker/blind3/t11/links-and-redirects": [
+"components/profile-links.tsx|t11",
+"pages/login.tsx|t11"
+],
+"breaker/blind3/t11/rich-text": [
+"app/s/[store]/theme.tsx|t11",
+"components/forum-reply.tsx|t11",
+"components/signature-preview.tsx|t11",
+"components/wiki-page.tsx|t11"
+],
+"breaker/blind3/t11/server-responses": [
+"app/api/badge/route.ts|t11",
+"pages/api/share/[username].ts|t11"
+],
+"breaker/blind3/t11/ui-libraries": [
+"components/member-map.tsx|t11",
+"public/js/guestbook.js|t11"
+],
+"breaker/blind3/t12/blob-and-s3": [
+"app/api/avatar/upload/route.ts|t12",
+"app/api/media/route.ts|t12",
+"app/stories/actions.ts|t12"
+],
+"breaker/blind3/t12/bucket-settings": [
+"app/apply/actions.ts|t12",
+"components/resume-upload.tsx|t12"
+],
+"breaker/blind3/t12/local-disk": [
+"app/api/documents/route.ts|t12",
+"app/api/photos/route.ts|t12",
+"pages/api/import.ts|t12",
+"pages/api/logo.ts|t12"
+],
+"breaker/blind3/t12/supabase-storage": [
+"app/account/actions.ts|t12",
+"app/api/attachments/route.ts|t12",
+"app/api/upload/route.ts|t12"
+],
+"breaker/blind4/t05/cart-and-checkout": [
+"app/api/cart/[id]/route.ts|t05",
+"app/api/cart/route.ts|t05",
+"app/api/payment-intent/route.ts|t05"
+],
+"breaker/blind4/t05/credits-and-points": [
+"pages/api/credits/send.ts|t05",
+"pages/api/credits/use.ts|t05",
+"pages/api/rewards/claim.ts|t05"
+],
+"breaker/blind4/t05/edge-bookings": [
+"supabase/functions/book-class/index.ts|t05",
+"supabase/functions/book-stay/index.ts|t05"
+],
+"breaker/blind4/t05/event-tickets": [
+"app/tickets/actions.ts|t05",
+"app/tickets/actions.ts|t05",
+"app/tickets/actions.ts|t05"
+],
+"breaker/blind4/t05/inventory-helpers": [
+"lib/inventory.ts|t05",
+"lib/inventory.ts|t05"
+],
+"breaker/blind4/t05/zod-order-schemas": [
+"app/billing/actions.ts|t05",
+"lib/schemas.ts|t05",
+"lib/schemas.ts|t05"
+],
+"breaker/blind4/t06/actions-and-client": [
+"app/actions/orders.ts|t06"
+],
+"breaker/blind4/t06/edge-and-api": [
+"app/api/hooks/payments/route.ts|t06",
+"app/api/orders/[id]/route.ts|t06",
+"supabase/functions/confirm-payment/index.ts|t06"
+],
+"breaker/blind4/t06/other-providers": [
+"app/api/webhooks/lemonsqueezy/route.ts|t06",
+"app/api/webhooks/paddle/route.ts|t06"
+],
+"breaker/blind4/t06/paypal": [
+"app/api/paypal/capture/route.ts|t06",
+"app/api/paypal/confirm/route.ts|t06",
+"app/api/paypal/webhook/route.ts|t06"
+],
+"breaker/blind4/t06/prisma-drizzle": [
+"app/actions/reservations.ts|t06",
+"app/api/subscribe/confirm/route.ts|t06",
+"lib/fulfil.ts|t06"
+],
+"breaker/blind4/t06/stripe-webhooks": [
+"app/api/billing/webhook/route.ts|t06",
+"app/api/webhooks/stripe/route.ts|t06",
+"pages/api/stripe-webhook.ts|t06",
+"supabase/functions/stripe-webhook/index.ts|t06"
+],
+"breaker/blind4/t06/success-pages": [
+"app/billing/success/page.tsx|t06",
+"app/bookings/[id]/confirmed/page.tsx|t06",
+"app/checkout/success/page.tsx|t06"
+],
+"breaker/blind4/t07/client-memory-checkout": [
+"app/api/checkout/route.ts|t07",
+"components/claim-badge.tsx|t07"
+],
+"breaker/blind4/t07/coupons": [
+"app/actions/discount.ts|t07",
+"app/api/coupons/redeem/route.ts|t07",
+"app/api/promo/apply/route.ts|t07"
+],
+"breaker/blind4/t07/daily-rewards": [
+"app/api/daily-reward/route.ts|t07",
+"app/rewards/actions.ts|t07",
+"lib/rewards.ts|t07"
+],
+"breaker/blind4/t07/gift-cards-prisma": [
+"app/actions/redeem-gift.ts|t07",
+"app/api/gift-cards/redeem/route.ts|t07",
+"pages/api/vouchers/claim.ts|t07"
+],
+"breaker/blind4/t07/invites-trials-drizzle": [
+"app/api/access-key/route.ts|t07",
+"app/api/trial/start/route.ts|t07"
+],
+"breaker/blind4/t07/referrals-welcome": [
+"app/actions/referral.ts|t07",
+"app/api/welcome-bonus/route.ts|t07"
+],
+"breaker/blind4/t07/sql-functions": [
+"supabase/migrations/20250201000000_init.sql|t07",
+"supabase/migrations/20250201000000_init.sql|t07",
+"supabase/migrations/20250201000000_init.sql|t07"
+],
+"breaker/blind4/t12/browser-uploads": [
+"components/dropzone.tsx|t12",
+"components/receipt-upload.tsx|t12",
+"hooks/use-cover-upload.ts|t12"
+],
+"breaker/blind4/t12/cloudinary": [
+"app/api/posts/image/route.ts|t12",
+"app/profile/actions.ts|t12",
+"lib/cloudinary.ts|t12"
+],
+"breaker/blind4/t12/edge-and-signed-urls": [
+"app/videos/actions.ts|t12",
+"supabase/functions/upload-voice-note/index.ts|t12"
+],
+"breaker/blind4/t12/local-disk": [
+"app/api/upload/route.ts|t12",
+"pages/api/gallery.ts|t12"
+],
+"breaker/blind4/t12/profile-images": [
+"app/api/avatar/route.ts|t12",
+"app/api/logo/route.ts|t12",
+"app/settings/actions.ts|t12"
+],
+"breaker/blind4/t12/s3-documents": [
+"app/api/attachments/route.ts|t12",
+"app/api/documents/route.ts|t12",
+"app/api/upload-url/route.ts|t12"
+],
+"breaker/blind4/t12/vercel-blob": [
+"app/api/blob-token/route.ts|t12",
+"app/api/files/route.ts|t12",
+"app/api/resume/route.ts|t12"
+],
+"breaker/blind5/t05/bookings": [
+"pages/api/bookings.ts|t05",
+"pages/api/bookings/[id]/extras.ts|t05",
+"pages/api/rentals.ts|t05"
+],
+"breaker/blind5/t05/course-platform": [
+"app/api/workbooks/route.ts|t05"
+],
+"breaker/blind5/t05/event-tickets": [
+"app/events/actions.ts|t05",
+"app/events/actions.ts|t05",
+"app/merch/actions.ts|t05"
+],
+"breaker/blind5/t05/food-delivery": [
+"supabase/functions/catering-request/index.ts|t05",
+"supabase/functions/place-order/index.ts|t05",
+"supabase/functions/update-basket/index.ts|t05"
+],
+"breaker/blind5/t05/saas-billing": [
+"app/billing/credits.ts|t05"
+],
+"breaker/blind5/t05/shop-cart": [
+"app/api/cart/route.ts|t05",
+"app/api/cart/route.ts|t05",
+"app/api/orders/route.ts|t05"
+],
+"breaker/blind5/t05/wholesale-and-gifts": [
+"app/api/gift-cards/route.ts|t05",
+"app/api/payment-intent/route.ts|t05",
+"lib/validation/quote.ts|t05"
+],
+"breaker/blind5/t06/bakery-webhooks": [
+"app/api/webhooks/catering/route.ts|t06",
+"app/api/webhooks/stripe/route.ts|t06",
+"app/api/webhooks/subscriptions/route.ts|t06"
+],
+"breaker/blind5/t06/court-booking-client": [
+"app/actions/finalize.ts|t06",
+"app/api/bookings/confirm/route.ts|t06",
+"components/PayForm.tsx|t06"
+],
+"breaker/blind5/t06/edge-functions": [
+"supabase/functions/payment-events/index.ts|t06",
+"supabase/functions/stripe-webhook/index.ts|t06"
+],
+"breaker/blind5/t06/food-delivery": [
+"app/api/orders/route.ts|t06",
+"app/checkout/actions.ts|t06"
+],
+"breaker/blind5/t06/other-providers": [
+"pages/api/lemon-webhook.ts|t06",
+"pages/api/razorpay-webhook.ts|t06"
+],
+"breaker/blind5/t06/saas-plans": [
+"app/dashboard/billing/page.tsx|t06",
+"app/pricing/actions.ts|t06"
+],
+"breaker/blind5/t06/ticket-success-pages": [
+"app/api/parking/success/route.ts|t06",
+"app/season-pass/confirm/page.tsx|t06",
+"app/success/page.tsx|t06",
+"pages/merch/thank-you.tsx|t06"
+],
+"breaker/blind5/t07/candle-shop-credit": [
+"app/api/coupons/redeem/route.ts|t07",
+"app/api/gift-cards/apply/route.ts|t07",
+"app/api/welcome-bonus/route.ts|t07"
+],
+"breaker/blind5/t07/concert-vouchers": [
+"app/api/presale/route.ts|t07",
+"app/api/vouchers/route.ts|t07"
+],
+"breaker/blind5/t07/course-sql-functions": [
+"supabase/migrations/002_functions.sql|t07",
+"supabase/migrations/002_functions.sql|t07"
+],
+"breaker/blind5/t07/game-rewards": [
+"app/game/achievements.ts|t07",
+"app/game/chests.ts|t07",
+"app/game/daily.ts|t07"
+],
+"breaker/blind5/t07/mealkit-referrals": [
+"pages/api/referral/apply.ts|t07",
+"pages/api/referral/claim.ts|t07"
+],
+"breaker/blind5/t07/newsletter-edge": [
+"supabase/functions/apply-discount/index.ts|t07",
+"supabase/functions/share-reward/index.ts|t07"
+],
+"breaker/blind5/t07/writing-saas-codes": [
+"app/actions/invite.ts|t07",
+"app/actions/promo.ts|t07"
+],
+"breaker/blind5/t07/yoga-studio-promos": [
+"app/actions/promo-checkout.ts|t07",
+"app/actions/trial.ts|t07"
+],
+"breaker/blind5/t12/course-uploads": [
+"components/assignment-upload.tsx|t12",
+"components/cover-picker.tsx|t12"
+],
+"breaker/blind5/t12/event-site": [
+"lib/save-file.ts|t12"
+],
+"breaker/blind5/t12/expense-tracker": [
+"app/api/expenses/attachment/route.ts|t12",
+"supabase/functions/upload-receipt/index.ts|t12"
+],
+"breaker/blind5/t12/job-board": [
+"pages/api/company/logo.ts|t12",
+"pages/api/resume.ts|t12"
+],
+"breaker/blind5/t12/marketplace": [
+"app/api/listings/images/route.ts|t12",
+"app/api/listings/video/route.ts|t12",
+"app/api/offers/attachment/route.ts|t12",
+"app/api/seller/verify/route.ts|t12"
+],
+"breaker/blind5/t12/saas-dashboard": [
+"app/api/assets/sign/route.ts|t12",
+"app/api/files/route.ts|t12",
+"app/contacts/import.ts|t12"
+],
+"breaker/blind5/t12/social-app": [
+"app/api/posts/route.ts|t12",
+"app/messages/actions.ts|t12",
+"app/settings/actions.ts|t12"
+],
+"breaker/blind6/express/club-hono": [
+"src/index.ts|t01",
+"src/index.ts|t01",
+"src/index.ts|t08",
+"src/index.ts|t09",
+"src/index.ts|t10"
+],
+"breaker/blind6/express/course-market": [
+"src/server.js|t02",
+"src/server.js|t02",
+"src/server.js|t03",
+"src/server.js|t04",
+"src/server.js|t06"
+],
+"breaker/blind6/express/event-tickets": [
+"index.js|t05",
+"index.js|t06",
+"index.js|t07",
+"index.js|t12"
+],
+"breaker/blind6/express/habit-coach": [
+"client/src/Motivation.tsx|t03",
+"server/routes.ts|t02",
+"server/routes.ts|t02",
+"server/routes.ts|t08",
+"server/routes.ts|t10"
+],
+"breaker/blind6/express/lunch-fastify": [
+"server.js|t01",
+"server.js|t02",
+"server.js|t05",
+"server.js|t07",
+"server.js|t12"
+],
+"breaker/blind6/express/merch-shop": [
+"server/routes.ts|t01",
+"server/routes.ts|t04",
+"shared/schema.ts|t05"
+],
+"breaker/blind6/express/notes-pg": [
+"server.js|t01",
+"server.js|t02",
+"server.js|t03",
+"server.js|t09",
+"server.js|t11"
+],
+"breaker/blind6/firebase/cafe-counter": [
+"server.ts|t02",
+"server.ts|t07",
+"server.ts|t09"
+],
+"breaker/blind6/firebase/idea-boards": [
+".env.local|t03",
+"firestore.rules|t14",
+"src/services/gemini.ts|t03",
+"src/services/gemini.ts|t10"
+],
+"breaker/blind6/firebase/shelter-gala": [
+"database.rules.json|t14",
+"server.ts|t04",
+"src/components/AdminDashboard.tsx|t01",
+"src/components/Tickets.tsx|t06"
+],
+"breaker/blind6/firebase/swap-market": [
+"firestore.rules|t08",
+"storage.rules|t12"
+],
+"breaker/blind6/python/django-clinic": [
+"clinic/settings.py|t03",
+"portal/templates/portal/appointment.html|t11",
+"portal/views.py|t01",
+"portal/views.py|t02",
+"portal/views.py|t02",
+"portal/views.py|t08",
+"portal/views.py|t12"
+],
+"breaker/blind6/python/django-recipes": [
+"recipes/views.py|t01",
+"recipes/views.py|t02",
+"recipes/views.py|t07",
+"recipes/views.py|t10",
+"recipes/views.py|t11"
+],
+"breaker/blind6/python/fastapi-plants": [
+"main.py|t02",
+"main.py|t04",
+"main.py|t05",
+"main.py|t06"
+],
+"breaker/blind6/python/fastapi-team": [
+"app/main.py|t01",
+"app/main.py|t08",
+"app/main.py|t09",
+"app/main.py|t12",
+"app/security.py|t03"
+],
+"breaker/blind6/python/flask-bakery": [
+"app.py|t01",
+"app.py|t04",
+"app.py|t05",
+"app.py|t06",
+"app.py|t07"
+],
+"breaker/blind6/python/flask-journal": [
+"app.py|t01",
+"app.py|t02",
+"app.py|t03",
+"app.py|t09",
+"app.py|t11"
+],
+"breaker/blind6/python/streamlit-study": [
+"app.py|t03",
+"app.py|t10",
+"app.py|t11",
+"app.py|t12"
+],
+"breaker/blind6/tanstack/course-hub": [
+"src/lib/certificates.functions.ts|t02",
+"src/lib/checkout.functions.ts|t04",
+"src/routes/api/public/stripe-webhook.ts|t06"
+],
+"breaker/blind6/tanstack/invoice-desk": [
+"src/lib/admin.functions.ts|t01",
+"src/lib/invoices.functions.ts|t02",
+"src/lib/receipts.functions.ts|t12"
+],
+"breaker/blind6/tanstack/meetup-pass": [
+".env|t03",
+"src/lib/guest.functions.ts|t09",
+"src/lib/perks.functions.ts|t07",
+"src/lib/staff-client.ts|t03",
+"src/routes/_authenticated/admin.tsx|t01"
+],
+"breaker/blind6/tanstack/neighbour-board": [
+"src/components/PostBody.tsx|t11",
+"src/lib/profile.functions.ts|t08",
+"src/lib/summary.functions.ts|t10",
+"supabase/migrations/20260722093000_board.sql|t14"
+],
+"breaker/blind6/vite/candle-shop": [
+".env|t03",
+"src/lib/stripe.ts|t03",
+"src/pages/PaymentSuccess.tsx|t06",
+"supabase/functions/create-checkout/index.ts|t04"
+],
+"breaker/blind6/vite/gym-club": [
+"src/components/AvatarUpload.tsx|t12",
+"supabase/functions/redeem-code/index.ts|t07",
+"supabase/functions/send-login-code/index.ts|t09"
+],
+"breaker/blind6/vite/salon-booking": [
+"src/pages/AdminBookings.tsx|t01",
+"src/pages/Reviews.tsx|t11",
+"src/pages/Signup.tsx|t08"
+],
+"breaker/blind6/vite/study-tutor": [
+".env|t03",
+"src/lib/openai.ts|t03",
+"supabase/functions/export-conversation/index.ts|t02",
+"supabase/functions/tutor/index.ts|t10",
+"supabase/migrations/20260402101500_tutor.sql|t14"
+],
+"breaker/blind7/express/encore-tickets": [
+"src/lib/promo.js|t07",
+"src/routes/account.js|t09",
+"src/routes/orders.js|t02",
+"src/routes/orders.js|t04",
+"src/routes/webhooks.js|t06"
+],
+"breaker/blind7/express/kiln-class-booking": [
+"routes/classes.js|t02",
+"routes/classes.js|t05",
+"routes/staff.js|t01",
+"server.js|t03"
+],
+"breaker/blind7/express/leafswap-api": [
+"src/lib/session.ts|t03",
+"src/routes/cuttings.ts|t02",
+"src/routes/cuttings.ts|t12",
+"src/routes/me.ts|t07",
+"src/routes/me.ts|t08"
+],
+"breaker/blind7/express/pantry-coach": [
+".env|t13",
+"public/app.js|t11",
+"routes/auth.js|t08",
+"routes/coach.js|t10",
+"routes/recipes.js|t02"
+],
+"breaker/blind7/express/sidequest-city": [
+".env|t13",
+"src/routes/hints.ts|t10",
+"src/routes/rewards.ts|t07",
+"supabase/migrations/20241101_tables.sql|t14",
+"supabase/migrations/20241102_policies.sql|t14"
+],
+"breaker/blind7/express/solo-ledger": [
+"lib/codes.js|t09",
+"routes/invoices.js|t02",
+"routes/operator.js|t01",
+"routes/pay.js|t06"
+],
+"breaker/blind7/firebase/crumb-club": [
+".env|t13",
+"app/admin/batches/page.tsx|t01",
+"app/api/loyalty/gift/route.ts|t05",
+"app/api/orders/[id]/route.ts|t02",
+"app/api/orders/route.ts|t04",
+"app/order/done/page.tsx|t06"
+],
+"breaker/blind7/firebase/swap-porch": [
+"firestore.rules|t08",
+"firestore.rules|t14",
+"firestore.rules|t14",
+"src/pages/Listing.jsx|t11"
+],
+"breaker/blind7/firebase/trivia-tavern": [
+"database.rules.json|t14",
+"database.rules.json|t14",
+"functions/hostPin.js|t09",
+"functions/questions.js|t10",
+"functions/vouchers.js|t07",
+"src/barkeeper.ts|t03"
+],
+"breaker/blind7/nextjs/bean-counter-cafe": [
+".env|t13",
+"app/api/gift-cards/redeem/route.ts|t07",
+"app/api/gift-cards/route.ts|t09",
+"app/api/orders/route.ts|t05"
+],
+"breaker/blind7/nextjs/choir-corner": [
+"app/api/admin/announce/route.ts|t01",
+"app/join/page.tsx|t08",
+"firestore.rules|t14",
+"lib/mailer.ts|t03"
+],
+"breaker/blind7/nextjs/fridge-chef": [
+".env|t13",
+"app/api/forgot/route.ts|t09",
+"app/api/pantry/ask/route.ts|t10",
+"app/api/recipes/route.ts|t10"
+],
+"breaker/blind7/nextjs/helpnest": [
+"src/app/api/tickets/[id]/attachments/route.ts|t12",
+"src/app/tickets/[id]/page.tsx|t02",
+"src/app/tickets/[id]/page.tsx|t11",
+"src/components/draft-helper.tsx|t03",
+"src/lib/triage.ts|t10"
+],
+"breaker/blind7/nextjs/inkwell-prints": [
+"app/admin/orders/page.tsx|t01",
+"app/api/cart/route.ts|t05",
+"app/api/checkout/route.ts|t04",
+"app/api/webhooks/stripe/route.ts|t06"
+],
+"breaker/blind7/nextjs/liftlog-studio": [
+"app/admin/classes/actions.ts|t01",
+"app/classes/actions.ts|t02",
+"app/classes/actions.ts|t05",
+"app/classes/actions.ts|t07",
+"app/onboarding/actions.ts|t08"
+],
+"breaker/blind7/nextjs/paw-clinic-portal": [
+"pages/admin/owners.tsx|t01",
+"pages/api/appointments/[id].ts|t02",
+"pages/api/pets/[petId]/documents.ts|t12",
+"pages/invoices/thanks.tsx|t06"
+],
+"breaker/blind7/nextjs/plant-swap": [
+"app/api/listings/[id]/route.ts|t02",
+"app/api/photos/route.ts|t12",
+"app/listings/[id]/page.tsx|t11",
+"lib/supabase/admin.ts|t03",
+"supabase/schema.sql|t14"
+],
+"breaker/blind7/nextjs/tinker-academy": [
+"app/api/checkout/route.ts|t04",
+"app/api/enroll/route.ts|t06",
+"supabase/migrations/0001_init.sql|t08",
+"supabase/migrations/0002_notes.sql|t14"
+],
+"breaker/blind7/nextjs/trailcam-contest": [
+"app/api/admin/entries/route.js|t01",
+"app/api/invites/route.js|t09",
+"app/api/profile/route.js|t08",
+"app/api/vote/route.js|t07"
+],
+"breaker/blind7/python/bean-box": [
+".env|t13",
+"account.py|t07",
+"checkout.py|t06",
+"shop.py|t04",
+"shop.py|t05"
+],
+"breaker/blind7/python/campus-lost-found": [
+"app.py|t01",
+"app.py|t02",
+"app.py|t03",
+"app.py|t12",
+"templates/item.html|t11"
+],
+"breaker/blind7/python/choir-evenings": [
+"evenings/models.py|t09",
+"evenings/templatetags/choir_text.py|t11",
+"evenings/views.py|t01",
+"evenings/views.py|t04",
+"evenings/views.py|t06"
+],
+"breaker/blind7/python/gear-loan": [
+"routes/gear.py|t12",
+"routes/loans.py|t02",
+"routes/loans.py|t05",
+"routes/vouchers.py|t07",
+"security.py|t03"
+],
+"breaker/blind7/python/pocket-journal": [
+".env|t13",
+"lib/mail.py|t03",
+"pages/2_Kind_Wall.py|t11",
+"pages/3_Insights.py|t10"
+],
+"breaker/blind7/python/tutor-match": [
+"app/routers/accounts.py|t08",
+"app/routers/accounts.py|t09",
+"app/routers/coordinator.py|t01",
+"app/routers/lessons.py|t02",
+"app/routers/matching.py|t10"
+],
+"breaker/blind7/tanstack/borrow-shed": [
+"src/lib/reservations.functions.ts|t02",
+"src/lib/reservations.functions.ts|t04",
+"src/lib/reservations.functions.ts|t05",
+"src/lib/shed-admin.functions.ts|t01"
+],
+"breaker/blind7/tanstack/inbox-otter": [
+".env|t13",
+"src/lib/insights.functions.ts|t10",
+"src/lib/onboarding.functions.ts|t08",
+"src/lib/replies.functions.ts|t10",
+"supabase/migrations/20251120101010_otter.sql|t14"
+],
+"breaker/blind7/tanstack/lane-four": [
+"src/lib/invites.functions.ts|t09",
+"src/lib/profile.functions.ts|t08",
+"src/lib/swimmer-of-the-week.functions.ts|t07",
+"src/lib/swimmers.functions.ts|t02",
+"src/routes/api/admin/families.export.ts|t01"
+],
+"breaker/blind7/tanstack/loom-lessons": [
+"src/lib/gift-cards.functions.ts|t07",
+"src/lib/homework.functions.ts|t12",
+"src/lib/mailer.server.ts|t03",
+"src/routes/api/public/payments-webhook.ts|t06",
+"src/routes/lessons.$lessonId.tsx|t11"
+],
+"breaker/blind7/vite/encore-tickets": [
+"supabase/functions/buy-tickets/index.ts|t05",
+"supabase/functions/buy-tickets/index.ts|t07",
+"supabase/functions/confirm-order/index.ts|t06",
+"supabase/functions/invite-crew/index.ts|t09",
+"supabase/functions/ticket-details/index.ts|t02"
+],
+"breaker/blind7/vite/glaze-and-kiln": [
+".env|t13",
+"supabase/functions/create-checkout/index.ts|t04",
+"supabase/functions/stripe-webhook/index.ts|t06",
+"supabase/migrations/20250914101522_shiny_ember.sql|t14",
+"supabase/migrations/20250914101522_shiny_ember.sql|t14"
+],
+"breaker/blind7/vite/pantry-muse": [
+"src/lib/coverArt.ts|t03",
+"src/pages/RecipePage.tsx|t11",
+"supabase/functions/suggest-meal/index.ts|t10",
+"supabase/migrations/20250620090011_init.sql|t08",
+"supabase/migrations/20250702151230_shopping_lists.sql|t14"
+],
+"breaker/blind7/vite/second-leash": [
+"src/pages/ListPet.jsx|t12",
+"src/pages/PetDetail.jsx|t11",
+"supabase/migrations/20250302184410_quiet_meadow.sql|t08"
+],
+"breaker/blind8/express/dream-decoder": [
+"src/dreams.ts|t02",
+"src/dreams.ts|t07",
+"src/reader.ts|t10"
+],
+"breaker/blind8/express/kayak-dock": [
+".env|t13",
+"routes/bookings.js|t02",
+"routes/bookings.js|t05",
+"routes/staff.js|t01"
+],
+"breaker/blind8/express/locked-attic": [
+"src/bookings.ts|t06"
+],
+"breaker/blind8/express/pin-foundry": [
+"lib/payments.js|t03",
+"routes/designs.js|t02",
+"routes/orders.js|t04",
+"routes/stripe-hook.js|t06"
+],
+"breaker/blind8/express/postcard-pals": [
+"server/postcards.ts|t02",
+"server/profile.ts|t08",
+"supabase/migrations/002_policies.sql|t14"
+],
+"breaker/blind8/express/village-carpool": [
+"src/routes/auth.js|t08",
+"src/routes/auth.js|t09",
+"src/routes/rides.js|t02",
+"src/routes/wallet.js|t07"
+],
+"breaker/blind8/firebase/ridepool": [
+"firestore.rules|t14"
+],
+"breaker/blind8/firebase/trail-patrol": [
+".env|t13",
+"ai.js|t10",
+"public/app.js|t11",
+"routes/admin.js|t01",
+"routes/patches.js|t07"
+],
+"breaker/blind8/firebase/tubeglow": [
+"database.rules.json|t14",
+"database.rules.json|t14"
+],
+"breaker/blind8/nextjs/beekeeper-coop": [
+"src/app/api/onboarding/route.ts|t08",
+"src/app/shop/actions.ts|t04"
+],
+"breaker/blind8/nextjs/boat-berths": [
+".env|t13",
+"app/api/checkout/route.ts|t04",
+"app/api/stripe-events/route.ts|t06",
+"app/supplies/actions.ts|t05"
+],
+"breaker/blind8/nextjs/comic-serials": [
+"app/api/episodes/[id]/pages/route.ts|t12",
+"app/api/episodes/[id]/route.ts|t02",
+"app/api/recap/route.ts|t10",
+"components/CommentBody.tsx|t11",
+"lib/openai.ts|t03"
+],
+"breaker/blind8/nextjs/film-camera-rental": [
+".env|t13",
+"pages/api/auth/send-code.ts|t09",
+"pages/api/rentals/paid.ts|t06"
+],
+"breaker/blind8/nextjs/parking-spots": [
+"app/api/password/forgot/route.ts|t09",
+"app/api/stays/route.ts|t05",
+"app/api/vouchers/route.ts|t07"
+],
+"breaker/blind8/nextjs/short-film-festival": [
+".env|t13",
+"app/vote.ts|t07"
+],
+"breaker/blind8/nextjs/solar-quotes": [
+"app/api/estimate/route.ts|t10",
+"app/quotes/[id]/actions.ts|t05",
+"lib/supabase/admin.ts|t03",
+"supabase/migrations/20250511_quotes.sql|t14"
+],
+"breaker/blind8/nextjs/stamp-auctions": [
+"app/api/lots/[id]/route.ts|t02",
+"app/api/scans/route.ts|t12"
+],
+"breaker/blind8/nextjs/telescope-nights": [
+"app/api/bookings/[id]/route.ts|t02",
+"app/nights/[id]/page.tsx|t11",
+"supabase/migrations/0001_init.sql|t14",
+"supabase/migrations/0001_init.sql|t14"
+],
+"breaker/blind8/nextjs/village-radio": [
+"app/api/jingles/route.js|t12",
+"app/api/moderation-text/route.js|t10",
+"app/shows/[id]/page.js|t11"
+],
+"breaker/blind8/python/driveway-share": [
+"driveway/main.py|t02"
+],
+"breaker/blind8/python/hive-notes": [
+".env|t13",
+"hive/hives.py|t02",
+"hive/hives.py|t12",
+"hive/honey.py|t05",
+"hive/templates/honey.html|t11"
+],
+"breaker/blind8/python/lease-lens": [
+"app/assistant.py|t03",
+"app/assistant.py|t10",
+"app/contracts.py|t12"
+],
+"breaker/blind8/python/masquerade": [
+".env|t13",
+"wardrobe/views.py|t02"
+],
+"breaker/blind8/python/noise-map": [
+"supabase/schema.sql|t14"
+],
+"breaker/blind8/python/race-bibs": [
+"runners/views.py|t07",
+"runners/views.py|t09"
+],
+"breaker/blind8/python/two-hundred-guests": [
+"firestore.rules|t14",
+"pages/1_Guest_list.py|t09",
+"wedding/planner_ai.py|t10"
+],
+"breaker/blind8/python/village-tombola": [
+"app.py|t07"
+],
+"breaker/blind8/tanstack/chalet-nights": [
+"src/lib/admin.functions.ts|t01",
+"src/lib/stays.functions.ts|t02",
+"src/lib/stays.functions.ts|t02",
+"src/lib/stays.functions.ts|t06"
+],
+"breaker/blind8/tanstack/letterforge": [
+"src/lib/ai.server.ts|t03",
+"src/lib/cv.functions.ts|t12",
+"src/lib/letters.functions.ts|t02",
+"src/lib/letters.functions.ts|t10"
+],
+"breaker/blind8/tanstack/stargazer-nights": [
+"src/lib/tickets.functions.ts|t05",
+"src/lib/tickets.functions.ts|t07",
+"src/lib/tickets.functions.ts|t07",
+"src/routes/api/admin/cancel-night.ts|t01",
+"src/routes/api/public/checkout-webhook.ts|t06"
+],
+"breaker/blind8/tanstack/zine-stand": [
+".env|t13",
+"src/lib/members.functions.ts|t09",
+"src/routes/articles.$id.tsx|t11",
+"supabase/migrations/20260127093344_zine.sql|t14",
+"supabase/migrations/20260127093344_zine.sql|t14"
+],
+"breaker/blind8/vite/clipcast": [
+"src/components/UploadEpisode.tsx|t12",
+"src/lib/summarize.ts|t03",
+"supabase/functions/ask-episode/index.ts|t10",
+"supabase/migrations/20260118190233_frosty_canyon.sql|t14",
+"supabase/migrations/20260118190233_frosty_canyon.sql|t14"
+],
+"breaker/blind8/vite/crewcall": [
+"supabase/functions/claim-reward/index.ts|t07"
+],
+"breaker/blind8/vite/driveway-days": [
+".env|t13",
+"supabase/functions/cancel-booking/index.ts|t02",
+"supabase/functions/create-booking/index.ts|t04",
+"supabase/functions/stripe-webhook/index.ts|t06"
+],
+"breaker/blind8/vite/honey-shares": [
+"src/components/HiveLog.tsx|t11",
+"src/lib/clubStats.ts|t03",
+"supabase/functions/reserve-jars/index.ts|t05",
+"supabase/migrations/20251104101500_humble_meadow.sql|t14",
+"supabase/migrations/20251104101500_humble_meadow.sql|t14"
+],
+"rules/auth/routes-express": [
+"controllers/reports.js|t02",
+"index.js|t01",
+"index.js|t02",
+"index.js|t02",
+"index.js|t08",
+"routes/admin.js|t01"
+],
+"rules/auth/routes-fastify": [
+"src/admin.ts|t01",
+"src/server.ts|t02",
+"src/server.ts|t08"
+],
+"rules/auth/routes-hono": [
+"src/index.ts|t01",
+"src/index.ts|t02",
+"src/index.ts|t08"
+],
+"rules/auth/routes-replit": [
+"server/routes.ts|t01",
+"server/routes.ts|t01",
+"server/routes.ts|t02",
+"server/routes.ts|t02",
+"server/routes.ts|t08"
+],
+"rules/auth/t01-common-forms": [
+"app/admin/dash/page.tsx|t01",
+"app/admin/page.tsx|t01",
+"app/admin/products/page.tsx|t01",
+"app/api/admin/delete-user/route.ts|t01"
+],
+"rules/auth/t01-fakeable": [
+"app/admin/cookie/page.tsx|t01",
+"app/admin/helper/page.tsx|t01",
+"app/admin/metadata/page.tsx|t01",
+"app/admin/query/page.tsx|t01",
+"app/admin/storage/page.tsx|t01",
+"app/admin/user-id/page.tsx|t01",
+"app/api/admin/header/route.ts|t01",
+"app/api/admin/header/route.ts|t01",
+"app/api/admin/header/route.ts|t01",
+"app/api/admin/header/route.ts|t01"
+],
+"rules/auth/t01-fakeable-middleware": [
+"app/admin/page.tsx|t01"
+],
+"rules/auth/t01-middleware": [
+"app/api/admin/orders/route.ts|t01"
+],
+"rules/auth/t01-middleware-matcher": [
+"app/admin/page.tsx|t01",
+"app/admin/users/[id]/page.tsx|t01"
+],
+"rules/auth/t01-middleware-signed-in": [
+"app/admin/page.tsx|t01"
+],
+"rules/auth/t01-more-forms": [
+"app/admin/page.jsx|t01",
+"app/admin/x/page.tsx|t01",
+"app/api/admin/body/route.ts|t01",
+"app/api/admin/package/route.ts|t01",
+"app/api/admin/toggle/route.ts|t01"
+],
+"rules/auth/t01-pages": [
+"pages/admin/index.tsx|t01",
+"src/app/(dashboard)/admin/users/[id]/page.tsx|t01",
+"src/app/admin/page.tsx|t01",
+"src/app/admin/reports/page.tsx|t01",
+"src/app/admin/settings/page.tsx|t01"
+],
+"rules/auth/t01-routes": [
+"app/admin/actions.ts|t01",
+"app/admin/actions.ts|t01",
+"app/admin/users/page.tsx|t01",
+"app/api/admin/stats/route.ts|t01",
+"app/api/admin/users/route.ts|t01",
+"app/api/admin/users/route.ts|t01",
+"pages/api/admin/export.ts|t01"
+],
+"rules/auth/t01-vite": [
+"src/pages/Admin.tsx|t01",
+"supabase/migrations/20260101000000_init.sql|t14"
+],
+"rules/auth/t02-common-forms": [
+"app/api/documents/route.ts|t02",
+"app/api/documents/route.ts|t02",
+"app/api/users/[id]/route.ts|t02",
+"app/api/users/[id]/route.ts|t02",
+"app/api/users/[id]/route.ts|t08"
+],
+"rules/auth/t02-drizzle": [
+"app/api/notes/[id]/route.ts|t02",
+"app/api/notes/[id]/route.ts|t02",
+"app/api/notes/[id]/route.ts|t02"
+],
+"rules/auth/t02-more-forms": [
+"app/account/page.tsx|t02",
+"app/api/checkout/[orderId]/route.ts|t02",
+"app/api/me/route.js|t02"
+],
+"rules/auth/t02-prisma": [
+"app/actions.ts|t02",
+"app/actions.ts|t02",
+"app/api/orders/[id]/route.ts|t02",
+"app/api/orders/[id]/route.ts|t02",
+"app/api/posts/route.ts|t02",
+"app/api/users/[id]/route.ts|t02",
+"app/invoices/page.tsx|t02",
+"pages/api/message.ts|t02"
+],
+"rules/auth/t02-supabase": [
+"app/api/invoices/route.ts|t02",
+"app/api/invoices/route.ts|t02",
+"app/orders/[id]/page.tsx|t02"
+],
+"rules/auth/t08-common-forms": [
+"app/api/auth/signup/route.ts|t08",
+"app/api/users/route.ts|t08",
+"app/signup/actions.ts|t08",
+"app/signup/actions.ts|t08",
+"app/signup/actions.ts|t08"
+],
+"rules/auth/t08-other-forms": [
+"app/api/register/route.ts|t08",
+"app/api/register/route.ts|t08"
+],
+"rules/auth/t08-role": [
+"app/api/register/route.ts|t08",
+"app/api/register/route.ts|t08",
+"app/api/register/route.ts|t08",
+"app/register/actions.ts|t08",
+"app/signup/page.tsx|t08",
+"app/signup/page.tsx|t08"
+],
+"rules/auth/t08-whole-request": [
+"app/api/account/route.ts|t08",
+"app/api/account/route.ts|t08",
+"app/api/profile/route.ts|t08",
+"app/api/profile/route.ts|t08",
+"app/settings/actions.ts|t08",
+"app/settings/actions.ts|t08",
+"app/settings/actions.ts|t08",
+"app/settings/actions.ts|t08"
+],
+"rules/auth/t09-numeric-code": [
+"app/api/send-otp/route.ts|t09",
+"app/api/send-otp/route.ts|t09",
+"lib/actions.ts|t09",
+"lib/pin.ts|t09"
+],
+"rules/auth/t09-other-sources": [
+"lib/codes.ts|t09",
+"lib/codes.ts|t09",
+"lib/codes.ts|t09",
+"lib/codes.ts|t09"
+],
+"rules/auth/t09-prefixed-code": [
+"vouchers.ts|t09",
+"vouchers.ts|t09",
+"vouchers.ts|t09",
+"vouchers.ts|t09"
+],
+"rules/auth/t09-short-code": [
+"lib/codes.ts|t09",
+"lib/codes.ts|t09",
+"lib/codes.ts|t09"
+],
+"rules/auth/t09-token": [
+"lib/tokens.ts|t09",
+"lib/tokens.ts|t09",
+"lib/tokens.ts|t09",
+"lib/tokens.ts|t09"
+],
+"rules/commerce/routes-hono": [
+"src/index.ts|t06",
+"src/orders.ts|t06"
+],
+"rules/commerce/routes-replit": [
+"server/routes.ts|t06",
+"server/storage.ts|t07",
+"server/webhook.ts|t06"
+],
+"rules/commerce/t04-client-price": [
+"app/actions.ts|t04",
+"app/actions.ts|t04",
+"app/api/cart/route.ts|t04",
+"app/api/checkout/route.ts|t04",
+"app/api/checkout/route.ts|t04",
+"app/api/checkout/route.ts|t04",
+"app/api/payment-intent/route.ts|t04",
+"app/api/payment-intent/route.ts|t04",
+"app/api/payment-intent/route.ts|t04",
+"pages/api/charge.js|t04"
+],
+"rules/commerce/t04-price-in-browser": [
+"components/checkout-button.tsx|t04"
+],
+"rules/commerce/t04-t05-more-shapes": [
+"api/basket.ts|t05",
+"api/clinic.ts|t05",
+"api/clinic.ts|t05",
+"api/clinic.ts|t05",
+"api/farmbox.ts|t05",
+"api/farmbox.ts|t05",
+"api/fees.ts|t04",
+"api/fees.ts|t04",
+"api/sums.ts|t05",
+"api/sums.ts|t05",
+"api/sums.ts|t05",
+"api/tables.js|t05",
+"api/tables.js|t05",
+"functions/index.js|t04",
+"functions/index.js|t05",
+"functions/index.js|t05",
+"functions/rent.ts|t05",
+"routes/arcade.js|t04",
+"routes/arcade.js|t05",
+"routes/arcade.js|t05",
+"routes/orders.js|t04",
+"server/shop.ts|t05",
+"server/shop.ts|t05",
+"server/shop.ts|t05",
+"services/basket.ts|t05",
+"services/lamps.ts|t05",
+"services/place-order.ts|t04"
+],
+"rules/commerce/t04-t05-new-app-kinds": [
+"src/fastify.js|t05",
+"src/fastify.js|t05",
+"src/fastify.js|t05",
+"src/fastify.js|t05",
+"src/mongoose.js|t04",
+"src/mongoose.js|t05",
+"src/start.ts|t04",
+"src/start.ts|t04",
+"src/start.ts|t05"
+],
+"rules/commerce/t05-quantity-schema": [
+"lib/booking.ts|t05",
+"lib/schemas.ts|t05",
+"lib/schemas.ts|t05",
+"lib/schemas.ts|t05",
+"lib/schemas.ts|t05"
+],
+"rules/commerce/t05-quantity-variants": [
+"app/api/action-destr/route.ts|t05",
+"app/api/action-fd/route.ts|t05",
+"app/api/action-obj/route.ts|t05",
+"app/api/action/route.ts|t05",
+"app/api/balance/route.ts|t05",
+"app/api/body/route.ts|t05",
+"app/api/cart/route.ts|t05",
+"app/api/count/route.ts|t05",
+"app/api/credits/route.ts|t05",
+"app/api/datavar/route.ts|t05",
+"app/api/days/route.ts|t05",
+"app/api/edge/route.ts|t05",
+"app/api/falsy/route.ts|t05",
+"app/api/form/route.ts|t05",
+"app/api/forof/route.ts|t05",
+"app/api/helper/route.ts|t05",
+"app/api/incr-cart/route.ts|t05",
+"app/api/increment/route.ts|t05",
+"app/api/line/route.ts|t05",
+"app/api/map-insert/route.ts|t05",
+"app/api/map/route.ts|t05",
+"app/api/min-upper/route.ts|t05",
+"app/api/minus-eq/route.ts|t05",
+"app/api/nexturl/route.ts|t05",
+"app/api/number/route.ts|t05",
+"app/api/or1/route.ts|t05",
+"app/api/pages/route.ts|t05",
+"app/api/points/route.ts|t05",
+"app/api/promise/route.ts|t05",
+"app/api/query/route.ts|t05",
+"app/api/reduce-destr/route.ts|t05",
+"app/api/renamed/route.ts|t05",
+"app/api/round/route.ts|t05",
+"app/api/rpc/route.ts|t05",
+"app/api/spread-prisma/route.ts|t05",
+"app/api/stock-check/route.ts|t05",
+"app/api/stock-limit/route.ts|t05",
+"app/api/stock/route.ts|t05",
+"app/api/tickets/route.ts|t05",
+"app/api/tofixed/route.ts|t05",
+"app/api/total/route.ts|t05",
+"app/api/typeof/route.ts|t05",
+"app/api/units/route.ts|t05",
+"app/api/upper/route.ts|t05",
+"app/api/whole-list/route.ts|t05",
+"lib/s1.ts|t05",
+"lib/s1.ts|t05",
+"lib/s1.ts|t05",
+"lib/s1.ts|t05",
+"lib/s1.ts|t05",
+"lib/s1.ts|t05",
+"lib/s2.ts|t05",
+"lib/s2.ts|t05",
+"lib/s2.ts|t05",
+"lib/s2.ts|t05",
+"lib/s2.ts|t05",
+"lib/s2.ts|t05"
+],
+"rules/commerce/t05-unchecked-quantity": [
+"app/actions.ts|t05",
+"app/actions.ts|t05",
+"app/api/buy/route.ts|t05",
+"app/api/buy/route.ts|t05",
+"app/api/buy/route.ts|t05",
+"app/api/orders/route.ts|t05",
+"app/api/orders/route.ts|t05",
+"app/api/orders/route.ts|t05",
+"app/api/orders/route.ts|t05"
+],
+"rules/commerce/t06-app-shapes": [
+"app/action-const/actions.ts|t06",
+"app/action-var/actions.ts|t06",
+"app/api/body-status-check/route.ts|t06",
+"app/api/create-paid/route.ts|t06",
+"app/api/credits-buy/route.ts|t06",
+"app/api/credits-rpc/route.ts|t06",
+"app/api/destructured-metadata/route.ts|t06",
+"app/api/drizzle/route.ts|t06",
+"app/api/enum/route.ts|t06",
+"app/api/insert-paid/route.ts|t06",
+"app/api/intent-exists/route.ts|t06",
+"app/api/payment/get-redirect/route.ts|t06",
+"app/api/paypal/w-paypal-none/route.ts|t06",
+"app/api/presence-only/route.ts|t06",
+"app/api/retrieve-unused/route.ts|t06",
+"app/api/sb-user-profiles/route.ts|t06",
+"app/api/sql/route.ts|t06",
+"app/api/sub-upsert/route.ts|t06",
+"app/api/webhooks/lemonsqueezy/w-self/route.ts|t06",
+"app/api/webhooks/paddle/w-tse-ignored/route.ts|t06",
+"app/api/webhooks/paddle/w-verify-ignored/route.ts|t06",
+"app/api/webhooks/razorpay/w-hmac-unused/route.ts|t06",
+"app/api/webhooks/stripe/w-catch/route.ts|t06",
+"app/api/webhooks/stripe/w-header-only/route.ts|t06",
+"app/api/webhooks/stripe/w-none/route.ts|t06",
+"app/api/webhooks/stripe/w-retrieve-nostatus/route.ts|t06",
+"app/api/wrapped/route.ts|t06",
+"app/api/zod/route.ts|t06",
+"app/helper-same/page.tsx|t06",
+"components/client-hook.tsx|t06",
+"components/client-nodirective.tsx|t06",
+"pages/api/pages-api.ts|t06",
+"supabase/functions/edge/index.ts|t06"
+],
+"rules/commerce/t06-paid-without-proof": [
+"app/actions.ts|t06",
+"app/api/activate/route.ts|t06",
+"app/api/activate/route.ts|t06",
+"app/api/activate/route.ts|t06",
+"app/api/orders/confirm/route.ts|t06",
+"app/api/orders/confirm/route.ts|t06",
+"app/api/orders/confirm/route.ts|t06",
+"app/success/page.tsx|t06",
+"components/pay-form.tsx|t06"
+],
+"rules/commerce/t06-webhook": [
+"app/api/stripe/route.ts|t06",
+"app/api/webhooks/payments/route.ts|t06",
+"app/api/webhooks/stripe/route.ts|t06",
+"pages/api/stripe-hook.js|t06"
+],
+"rules/commerce/t07-app-shapes": [
+"app/action-form/actions.ts|t07",
+"app/api/coupon-usage/route.ts|t07",
+"app/api/credit-ledger/route.ts|t07",
+"app/api/daily/route.ts|t07",
+"app/api/drizzle-used/route.ts|t07",
+"app/api/free-trial/trial-start/route.ts|t07",
+"app/api/increment-after/route.ts|t07",
+"app/api/obj-var/route.ts|t07",
+"app/api/redeem/hardcoded/route.ts|t07",
+"app/api/referrals-table/route.ts|t07",
+"app/api/sb-redeemedby/route.ts|t07",
+"app/api/sb-timesused/route.ts|t07",
+"app/api/sql-used/route.ts|t07",
+"app/api/trial-flag/route.ts|t07",
+"app/api/user-coupons/route.ts|t07",
+"app/api/welcome-bonus/welcome/route.ts|t07",
+"app/sql-fn/1.sql|t07",
+"components/client-coupon.tsx|t07",
+"lib/lib-redeem.ts|t07",
+"supabase/functions/edge-redeem/index.ts|t07"
+],
+"rules/commerce/t07-more-shapes": [
+"app/api/egg/route.ts|t07",
+"app/api/egg/route.ts|t07",
+"app/api/poll/route.js|t07",
+"app/api/raffle/route.ts|t07",
+"functions/tickets.js|t07",
+"functions/tickets.js|t07",
+"server/trial.ts|t07",
+"server/trial.ts|t07",
+"supabase/migrations/0001_quests.sql|t07"
+],
+"rules/commerce/t07-redeem-twice": [
+"app/api/claim/route.ts|t07",
+"app/api/claim/route.ts|t07",
+"app/api/claim/route.ts|t07",
+"app/api/claim/route.ts|t07",
+"app/api/claim/route.ts|t07",
+"app/api/redeem/route.ts|t07",
+"app/api/redeem/route.ts|t07",
+"app/api/redeem/route.ts|t07"
+],
+"rules/commerce/t07-redemption-row": [
+"app/api/redeem/route.ts|t07",
+"app/api/reward/route.ts|t07",
+"app/api/reward/route.ts|t07"
+],
+"rules/input/dom-inner-html": [
+"advice-only.js|t11",
+"advice-only.js|t11",
+"advice-only.js|t11",
+"advice-only.js|t11",
+"advice-only.js|t11",
+"advice-only.js|t11",
+"fixable.ts|t11"
+],
+"rules/input/react-dangerous-html": [
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"advice-only.tsx|t11",
+"fixable.tsx|t11",
+"fixable.tsx|t11"
+],
+"rules/input/t10-more-shapes": [
+"firebase.js|t10",
+"firebase.js|t10",
+"profile.ts|t10",
+"profile.ts|t10",
+"profile.ts|t10",
+"report.ts|t10"
+],
+"rules/input/t10-prompt-injection": [
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t10",
+"model-output.tsx|t11",
+"model-output.tsx|t11",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10",
+"system-prompt.ts|t10"
+],
+"rules/input/t10-tanstack-start": [
+"src/ai.ts|t10",
+"src/ai.ts|t10"
+],
+"rules/input/t11-more-sinks": [
+"helpers.tsx|t11",
+"helpers.tsx|t11",
+"helpers.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"page.tsx|t11",
+"widget.js|t11",
+"widget.js|t11",
+"widget.js|t11",
+"widget.js|t11",
+"widget.js|t11",
+"widget.js|t11",
+"widget.js|t11",
+"widget.js|t11"
+],
+"rules/input/t11-own-address": [
+"back.tsx|t11",
+"back.tsx|t11"
+],
+"rules/input/t12-blob-cloudinary": [
+"app/actions.ts|t12",
+"app/actions.ts|t12",
+"app/actions.ts|t12",
+"app/api/token/route.ts|t12",
+"app/api/token2/route.ts|t12"
+],
+"rules/input/t12-checks": [
+"app/api/early/route.ts|t12",
+"app/api/ignored/route.ts|t12",
+"app/api/later/route.ts|t12",
+"app/api/map/route.ts|t12",
+"app/api/other/route.ts|t12"
+],
+"rules/input/t12-common": [
+"app/actions.ts|t12",
+"components/avatar.tsx|t12",
+"lib/s3.ts|t12",
+"pages/api/image.ts|t12"
+],
+"rules/input/t12-disk": [
+"app/api/json/route.ts|t12",
+"lib/save.ts|t12",
+"server/multer.js|t12"
+],
+"rules/input/t12-helpers": [
+"app/api/params/route.ts|t12",
+"components/picker.jsx|t12",
+"lib/storage.ts|t12"
+],
+"rules/input/t12-more-servers": [
+"src/hono.ts|t12",
+"src/hono.ts|t12"
+],
+"rules/input/t12-s3": [
+"app/api/multi/route.ts|t12",
+"app/api/post/route.ts|t12",
+"app/api/put/route.ts|t12",
+"app/api/put2/route.ts|t12"
+],
+"rules/input/t12-supabase": [
+"app/actions.ts|t12",
+"app/actions.ts|t12",
+"app/api/a/route.ts|t12",
+"app/api/b/route.ts|t12",
+"app/api/sign/route.ts|t12",
+"supabase/functions/upload/index.ts|t12"
+],
+"rules/input/t12-uploads": [
+"avatar-form.tsx|t12",
+"avatar-form.tsx|t12",
+"filter.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12",
+"route.ts|t12"
+],
+"rules/input/weak-sanitizer": [
+"comment.tsx|t11",
+"comment.tsx|t11"
+],
+"rules/python/t01-django": [
+"shop/views.py|t01",
+"shop/views.py|t01"
+],
+"rules/python/t01-fastapi": [
+"main.py|t01"
+],
+"rules/python/t01-flask": [
+"app.py|t01",
+"app.py|t01"
+],
+"rules/python/t01-login-only": [
+"api.py|t01",
+"api.py|t01",
+"api.py|t01",
+"panel.py|t01",
+"panel.py|t01",
+"panel.py|t01",
+"shop/views.py|t01",
+"shop/views.py|t01"
+],
+"rules/python/t01-staff-areas": [
+"gym/views.py|t01",
+"gym/views.py|t01",
+"panel.py|t01",
+"panel.py|t01",
+"shelves.py|t01",
+"shelves.py|t01"
+],
+"rules/python/t02-django": [
+"views.py|t02"
+],
+"rules/python/t02-fastapi": [
+"main.py|t02"
+],
+"rules/python/t02-flask": [
+"app.py|t02"
+],
+"rules/python/t02-other-files": [
+"crud.py|t02",
+"letters/views.py|t02",
+"letters/views.py|t02",
+"letters/views.py|t02",
+"routes.py|t02",
+"routes.py|t02"
+],
+"rules/python/t02-unnamed": [
+"raw.py|t02",
+"raw.py|t02",
+"raw.py|t02",
+"views.py|t02",
+"views.py|t02",
+"views.py|t02"
+],
+"rules/python/t03-keys": [
+"app.py|t03",
+"app.py|t03",
+"app.py|t03",
+"mysite/settings.py|t03"
+],
+"rules/python/t04-t05-fastapi": [
+"schemas.py|t05"
+],
+"rules/python/t04-t05-fields": [
+"schemas.py|t05",
+"schemas.py|t05"
+],
+"rules/python/t04-t05-flask": [
+"app.py|t04",
+"app.py|t05"
+],
+"rules/python/t04-t05-own-words": [
+"app.py|t04",
+"app.py|t05",
+"tours/views.py|t04",
+"tours/views.py|t05"
+],
+"rules/python/t06-django": [
+"views.py|t06"
+],
+"rules/python/t06-flask": [
+"app.py|t06"
+],
+"rules/python/t06-other-databases": [
+"pay.py|t06",
+"pay.py|t06"
+],
+"rules/python/t06-paid": [
+"app.py|t06",
+"app.py|t06",
+"views.py|t06"
+],
+"rules/python/t07-python": [
+"app.py|t07",
+"views.py|t07",
+"views.py|t07"
+],
+"rules/python/t07-services": [
+"api.py|t07",
+"api.py|t07",
+"rewards.py|t07"
+],
+"rules/python/t08-choices": [
+"main.py|t08"
+],
+"rules/python/t08-fastapi": [
+"main.py|t08"
+],
+"rules/python/t08-fixed-role": [
+"main.py|t08",
+"main.py|t08"
+],
+"rules/python/t08-flask": [
+"app.py|t08",
+"app.py|t08",
+"app.py|t08"
+],
+"rules/python/t09-codes": [
+"app.py|t09",
+"app.py|t09",
+"app.py|t09",
+"app.py|t09",
+"app.py|t09"
+],
+"rules/python/t09-helpers": [
+"club/models.py|t09",
+"words.py|t09"
+],
+"rules/python/t10-ai": [
+"api.py|t10",
+"api.py|t10",
+"app.py|t10",
+"app.py|t10"
+],
+"rules/python/t10-helpers": [
+"api.py|t10",
+"page.py|t10",
+"page.py|t10"
+],
+"rules/python/t11-django-streamlit": [
+"views.py|t11",
+"views.py|t11"
+],
+"rules/python/t11-fastapi": [
+"main.py|t11"
+],
+"rules/python/t11-filters": [
+"tags/looks.py|t11",
+"tags/looks.py|t11",
+"wall.py|t11"
+],
+"rules/python/t11-flask": [
+"app.py|t11",
+"app.py|t11",
+"app.py|t11",
+"app.py|t11"
+],
+"rules/python/t11-stored": [
+"main.py|t11",
+"views.py|t11",
+"views.py|t11"
+],
+"rules/python/t12-fastapi": [
+"main.py|t12"
+],
+"rules/python/t12-flask": [
+"app.py|t12"
+],
+"rules/python/t12-forms": [
+"app.py|t12",
+"views.py|t12",
+"views.py|t12"
+],
+"rules/python/t12-streamlit": [
+"app.py|t12"
+],
+"rules/secrets/t03-config-env": [
+"next.config.mjs|t03",
+"next.config.mjs|t03",
+"next.config.mjs|t03"
+],
+"rules/secrets/t03-cra": [
+".env.example|t03",
+"src/App.js|t03",
+"src/App.js|t03"
+],
+"rules/secrets/t03-expo": [
+"app/index.tsx|t03",
+"app/index.tsx|t03"
+],
+"rules/secrets/t03-handed-over": [
+"app/api/keys/route.ts|t03",
+"src/app/page.tsx|t03",
+"src/app/page.tsx|t03"
+],
+"rules/secrets/t03-key-in-code": [
+"app/pay.tsx|t03",
+"app/pay.tsx|t03",
+"app/pay.tsx|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03",
+"lib/keys.ts|t03"
+],
+"rules/secrets/t03-public-name": [
+".env.local|t03",
+".env.local|t03",
+".env.local|t03",
+"app/chat.tsx|t03",
+"app/chat.tsx|t03",
+"app/chat.tsx|t03",
+"lib/server.ts|t03",
+"lib/server.ts|t03",
+"lib/server.ts|t03"
+],
+"rules/secrets/t03-tanstack-start": [
+"src/routes/index.tsx|t03",
+"src/routes/index.tsx|t03"
+],
+"rules/secrets/t03-vite": [
+".env.example|t03",
+".env.local|t03",
+".env.local|t03",
+".env.production|t03",
+"src/admin.ts|t03",
+"src/admin.ts|t03",
+"src/ai.ts|t03",
+"src/ai.ts|t03",
+"src/ai.ts|t03",
+"src/ai.ts|t03",
+"vite.config.ts|t03",
+"vite.config.ts|t03"
+],
+"rules/secrets/t13-env-dash-name": [
+".env-production|t13"
+],
+"rules/secrets/t13-nested-gitignore-wins": [
+"web/.env|t13"
+],
+"rules/secrets/t13-no-gitignore": [
+".env|t13",
+".env|t13"
+],
+"rules/secrets/t13-partial-gitignore": [
+".env|t13",
+"apps/web/.env.production|t13"
+],
+"rules/secrets/t13-tracked-but-ignored": [
+"api/.env.production|t13"
+],
+"rules/secrets/t14-firebase-no-rules-file": [
+"src/firebase.ts|t14"
+],
+"rules/secrets/t14-firebase-open-to-everyone": [
+"firestore.rules|t14",
+"firestore.rules|t14",
+"firestore.rules|t14",
+"firestore.rules|t14",
+"firestore.rules|t14"
+],
+"rules/secrets/t14-firebase-own-role": [
+"firestore.rules|t08"
+],
+"rules/secrets/t14-firebase-realtime-database": [
+"database.rules.json|t14",
+"database.rules.json|t14",
+"database.rules.json|t14",
+"database.rules.json|t14"
+],
+"rules/secrets/t14-firebase-signed-in": [
+"firestore.rules|t14",
+"firestore.rules|t14",
+"firestore.rules|t14",
+"firestore.rules|t14"
+],
+"rules/secrets/t14-firebase-storage": [
+"storage.rules|t12",
+"storage.rules|t14"
+],
+"rules/secrets/t14-firebase-test-mode": [
+"apps/b/firestore.rules|t14",
+"firestore.rules|t14"
+],
+"rules/secrets/t14-public-write-policy": [
+"schema.sql|t14",
+"schema.sql|t14",
+"schema.sql|t14",
+"schema.sql|t14"
+],
+"rules/secrets/t14-rls-disabled": [
+"supabase/migrations/002_debug.sql|t14"
+],
+"rules/secrets/t14-rls-in-a-do-block": [
+"supabase/migrations/002_rls.sql|t14",
+"supabase/migrations/003_new.sql|t14"
+],
+"rules/secrets/t14-rls-outside-migrations": [
+"supabase/migrations/1_notes.sql|t14"
+],
+"rules/secrets/t14-table-without-rls": [
+"supabase/migrations/20260101000000_tables.sql|t14",
+"supabase/migrations/20260101000000_tables.sql|t14"
+],
+"rules/secrets/upper-case-name": [
+".ENV|t13"
+]
+}

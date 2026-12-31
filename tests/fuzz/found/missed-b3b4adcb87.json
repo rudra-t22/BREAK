@@ -1,0 +1,23 @@
+{
+ "id": "missed-b3b4adcb87",
+ "oracle": "missed",
+ "cause": "rename: t05 is no longer found",
+ "detail": "the variable body is called bodyValue",
+ "fails_before": true,
+ "job": {
+  "kind": "disguise",
+  "rewrite": "rename",
+  "missed": "app/api/orders/route.ts|t05",
+  "repos": [
+   {
+    "id": "case",
+    "files": {
+     "app/api/orders/route.ts": "export async function DELETE(request: Request) {\n  const body = await request.json();\n  const { id, quantity = 1 } = body;\n  return Response.json({ refund: PRICES[id].price * quantity });\n}\n"
+    },
+    "tracked": [
+     "app/api/orders/route.ts"
+    ]
+   }
+  ]
+ }
+}
