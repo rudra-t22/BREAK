@@ -14,7 +14,7 @@ import re
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import chain, islice
 from typing import NamedTuple
 
@@ -39,11 +39,29 @@ from breaksec.checks.auth._t01_code import (
 )
 from breaksec.models import Repo
 
-# const app = express(), express.Router(), new Hono<Env>(), Fastify({ logger: true })
+# express(), express.Router(), new Hono<Env>(), Fastify({ logger: true })
+_CREATOR = (
+    r"(?:await\s)?(?:express\(|(?:express\.)?Router\(|PromiseRouter\(|new\s(?:\w{1,20})?Hono\b"
+    r"[^(=]{0,200}\(|[fF]astify\(|require\([^()\n]{1,40}\)(?:\.Router)?\()"
+)
+# const app = ..., app = ..., this.app = ..., and a class field: private app = ...
+# Without a name: export default new Hono().get(...). It is called "default" here.
 _CREATED = re.compile(
-    r"(?:\b(?:const|let|var)\s{1,9}|\bthis\.)(\w{1,60})(?:\s?:[^=\n]{0,100})?\s?=\s{0,9}"
-    r"(?:await\s)?(?:express\(|(?:express\.)?Router\(|new\s(?:\w{1,20})?Hono\b[^(\n]{0,200}\("
-    r"|[fF]astify\(|require\([^()\n]{1,20}\)(?:\.Router)?\()"
+    r"(?:(?:(?<![\w.$])|\bthis\.)(\w{1,60})(?:\s?:[^=\n;]{0,100})?\s?=\s{0,9}"
+    r"(?:module\.exports\s?=\s?)?|\b(?:export\s{1,9}default|module\.exports\s?=)\s{1,9})" + _CREATOR
+)
+# function makeApp() { return new Hono() }
+_MAKES = re.compile(r"(?:\breturn\s{1,9}|=>\s{0,9}\(?\s{0,9})" + _CREATOR)
+_RETURNED = re.compile(r"\breturn\s{1,9}(\w{1,60})")
+# app = createApp(), and const api = app
+_ASSIGNED_CALL = re.compile(
+    r"(?<![\w.$])(\w{1,60})\s?=\s?(?:await\s)?(\w{1,60})(?:<[^()\n]{0,100}>)?\("
+)
+_ALIAS = re.compile(r"(?<![\w.$])(\w{1,60})\s?=\s?(\w{1,60})[ \t]{0,9}(?=[;\n])")
+# (instance, options) => and function (f) {: the first parameter of a function
+_FIRST_PARAMETER = re.compile(
+    r"(?:\bfunction\b\s?\w{0,60}\s?|(?:[=(]|\bdefault)\s?(?:async\s?)?)\(\s?(\w{1,60})\b"
+    r"[^()]{0,100}\)\s?(?::[^=>{\n]{0,100})?(?:=>|\{)"
 )
 # registerRoutes(app: Express), and without types: (app) => or function (router)
 _GIVEN = re.compile(
@@ -68,7 +86,7 @@ _CHAINED = re.compile(rf"\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\(")
 # The net, for what BREAK doesn't read: a call that looks like it registers a route, whatever it
 # is called on. `x.delete("/x", handler)`, x.on(...), x.openapi(...), x.route(...).
 _ROUTE_LIKE = re.compile(
-    r"\.\s{0,99}(get|post|put|patch|delete|all|use|on|openapi|route)\s{0,99}"
+    r"\.\s{0,99}(get|post|put|patch|delete|all|use|on|openapi|route|register)\s{0,99}"
     r"(?:<[^\n]{0,300}?>(?<!=>)\s{0,9})?(\()"
 )
 _RECEIVER = re.compile(r"([A-Za-z_$][\w$]{0,60})\s{0,9}\??\s{0,9}\Z")
@@ -294,11 +312,16 @@ class Routes:
         self._bases: dict[Router, str] = {}  # new Hono().basePath("/api")
         self._lost: Counter[str] = Counter()  # file -> calls that we can't follow at all
         self._over: Counter[str] = Counter()  # file -> routes above MAX_ROUTES, left out
+        self._alias: dict[Router, str] = {}  # const api = app: (file, "api") -> "app"
         self._seen: set[tuple[str, int]] = set()  # (file, "(") of each call that was read
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
             if path.endswith((".ts", ".js", ".mjs", ".cjs", ".mts", ".tsx", ".jsx")):
                 self._find_routers(path)
+        for _ in range(2):  # twice: a factory can use another factory
+            for path in self.repo.files:
+                if is_code(path):
+                    self._find_more_routers(path)
         for path in self._routers:
             for registration in self._read(path):  # read all of it: it may mount routers
                 if len(found) < MAX_ROUTES:
@@ -356,7 +379,7 @@ class Routes:
                 continue
             if self.guard_level(route) is not Level.ADMIN:
                 lost[route.path] += 1
-        installed = {name for text in self._manifests() for name in packages_in(text)}
+        installed = self._installed
         # A variable called `app` or `server` can also be something else.
         sure = {
             path: count
@@ -365,6 +388,10 @@ class Routes:
         }
         total = Counter(sure) + self._over  # too many routes: say so in any case
         return {path: count for path, count in sorted(total.items()) if path not in tests}
+
+    @cached_property
+    def _installed(self) -> frozenset[str]:
+        return frozenset(name for text in self._manifests() for name in packages_in(text))
 
     def _manifests(self) -> list[str]:
         return [t for p, t in self.repo.files.items() if p.rpartition("/")[2] == "package.json"]
@@ -426,10 +453,64 @@ class Routes:
         names: dict[str, list[int]] = {}
         for pattern in (_CREATED, _GIVEN):
             for match in pattern.finditer(source.bare):
-                name = next(filter(None, match.groups()))
+                name = next(filter(None, match.groups()), "default")
                 names.setdefault(name, []).append(match.start())
         if names:
             self._routers[path] = names
+
+    def _find_more_routers(self, path: str) -> None:
+        """An app from a factory, another name for a router, and a Fastify plugin."""
+        source = parse(self.repo.files[path])
+        names = self._routers.get(path, {})
+        used = self._route_receivers(path)
+        for match in islice(_ALIAS.finditer(source.bare), MAX_ROUTES):
+            alias, original = match[1], match[2]
+            if alias in used and alias not in names and original in names:
+                self._alias[path, alias] = self._alias.get((path, original), original)
+                names = self._routers.setdefault(path, names)
+                names[alias] = [match.start()]
+        tried: set[tuple[str, str]] = set()
+        for match in islice(_ASSIGNED_CALL.finditer(source.bare), MAX_ROUTES):
+            name, factory = match[1], match[2]
+            if name not in used or name in names or (name, factory) in tried:
+                continue
+            tried.add((name, factory))
+            for file, piece in definitions(self.repo, path, factory)[:1]:
+                made = self._made_by(file, piece)
+                if made is None:
+                    continue
+                names = self._routers.setdefault(path, names)
+                names[name] = [match.start()]
+                if made:  # what the factory says in use() counts for this app too
+                    end = len(self.repo.files[file])
+                    self._mount((path, name), (file, made), _Use(end, "", []), (0, end))
+        if not ("fastify" in self.repo.files[path] or "fastify" in self._installed):
+            return
+        for match in islice(_FIRST_PARAMETER.finditer(source.bare), MAX_ROUTES):
+            if match[1] in used and match[1] not in names:
+                names = self._routers.setdefault(path, names)
+                names[match[1]] = [match.start()]
+
+    def _route_receivers(self, path: str) -> set[str]:
+        """The names on which something is called that looks like a route."""
+        source, found = parse(self.repo.files[path]), set()
+        for match in islice(_ROUTE_LIKE.finditer(source.bare), MAX_ROUTES):
+            receiver = _RECEIVER.search(source.bare, max(match.start() - 80, 0), match.start())
+            name = receiver[1] if receiver else ""
+            if not name or name in found or _NOT_A_SERVER.search(name):
+                continue
+            register = source.bare.startswith(".register", match.start())
+            if register or self._looks_like_route(path, match[1], match.start(2)):
+                found.add(name)
+        return found
+
+    def _made_by(self, file: str, piece: Piece) -> str | None:
+        """Does this function give an app or a router? "" if it has no name, else the name."""
+        source = parse(self.repo.files[file])
+        for match in islice(_RETURNED.finditer(source.bare, piece.start, piece.end), 20):
+            if match[1] in self._routers.get(file, {}):
+                return match[1]
+        return "" if _MAKES.search(source.bare, piece.start, piece.end) else None
 
     def _file_routes(self, path: str) -> Iterator[Route]:
         """createFileRoute("/api/x")({ server: { middleware: [auth], handlers: { POST } } })"""
@@ -462,12 +543,13 @@ class Routes:
         source, names = parse(self.repo.files[path]), self._routers[path]
         starts = [(m[1], m.start(), m[2], m.end() - 1) for m in _CALL.finditer(source.bare)]
         for match in _CREATED.finditer(source.bare):  # new Hono().get(...).post(...)
-            starts.append((match[1], match.start(), "", match.end() - 1))
+            starts.append((match[1] or "default", match.start(), "", match.end() - 1))
         for name, start, verb, opener in sorted(starts, key=lambda call: call[1]):
             base = ""
             for _ in range(MAX_CALLS if name in names else 0):
                 if verb:
-                    yield (path, name), start, verb, opener, base
+                    router = path, self._alias.get((path, name), name)
+                    yield router, start, verb, opener, base
                 if verb == "route" and len(split(source, opener)) == 1:
                     base = (
                         self._address(path, split(source, opener)[0]) or ""
@@ -597,7 +679,8 @@ class Routes:
             for name in re.findall(r"\w+", match[2]):
                 if name in self._routers[path]:
                     child, scope = self._router(path, (match.start(1), match.end(1)))
-                    self._mount(child, (path, name), _Use(match.start(), "", []), scope)
+                    parent = path, self._alias.get((path, name), name)
+                    self._mount(child, parent, _Use(match.start(), "", []), scope)
         computed = _COMPUTED.finditer(source.bare)
         self._lost[path] += sum(match[1] in self._routers[path] for match in computed)
         for router, start, verb, opener, base in self._calls(path):
@@ -713,7 +796,7 @@ class Routes:
             file = imported_file(self.repo, path, required[1])
             places = default_export(parse(self.repo.files[file])) if file else []
         elif name and name[1] in self._routers[path] and name[1] not in source.imports:
-            return (path, name[1]), (0, len(source.code))
+            return (path, self._alias.get((path, name[1]), name[1])), (0, len(source.code))
         else:
             found = definitions(self.repo, path, name[1]) if name else []
             file = found[0][0] if found else None
