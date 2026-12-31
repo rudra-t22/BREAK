@@ -1,0 +1,17 @@
+GET /api/health | app/app/api/health/route.ts:1 | everyone | public
+GET /api/products | app/app/api/products/route.ts:8 | everyone | public catalogue
+POST /api/products | app/app/api/products/route.ts:13 | certain | grower role and farm membership
+GET /api/products/[id] | app/app/api/products/[id]/route.ts:10 | everyone | public catalogue
+PATCH /api/products/[id] | app/app/api/products/[id]/route.ts:17 | account | any user can edit any product
+DELETE /api/products/[id] | app/app/api/products/[id]/route.ts:29 | everyone | public matcher and no check in the handler
+GET /api/orders | app/app/api/orders/route.ts:9 | account | own orders
+POST /api/orders | app/app/api/orders/route.ts:19 | account | any signed-in user
+GET /api/orders/[id] | app/app/api/orders/[id]/route.ts:7 | account | own order only
+POST /api/orders/[id]/refund | app/app/api/orders/[id]/refund/route.ts:4 | account | only the middleware sign-in, anyone can refund
+GET /api/farm/members | app/app/api/farm/members/route.ts:8 | certain | farm membership
+POST /api/farm/members | app/app/api/farm/members/route.ts:14 | certain | farm owner
+GET /api/admin/payouts | app/app/api/admin/payouts/route.ts:7 | certain | admin role
+POST /api/webhooks/clerk | app/app/api/webhooks/clerk/route.ts:7 | certain | svix signature
+POST /api/webhooks/inventory | app/app/api/webhooks/inventory/route.ts:9 | certain | shared secret header
+GET /api/account | app/app/api/account/route.ts:7 | account | protected by middleware
+DELETE /api/account | app/app/api/account/route.ts:15 | account | own account

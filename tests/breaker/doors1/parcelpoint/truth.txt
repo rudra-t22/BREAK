@@ -1,0 +1,17 @@
+POST /auth/signup | app/src/routes/auth.ts:17 | everyone | on the public list
+POST /auth/login | app/src/routes/auth.ts:29 | everyone | on the public list
+GET /auth/whoami | app/src/routes/auth.ts:40 | account | global session gate
+GET /parcels | app/src/routes/parcels.ts:22 | account | own parcels
+POST /parcels | app/src/routes/parcels.ts:26 | account | any signed-in user
+GET /parcels/:id | app/src/routes/parcels.ts:37 | account | shippers limited to own parcels
+GET /parcels/:id/label | app/src/routes/parcels.ts:41 | account | no ownership check
+POST /parcels/:id/cancel | app/src/routes/parcels.ts:46 | account | shippers limited to own parcels
+POST /parcels/:id/scan | app/src/routes/parcels.ts:52 | certain | courier or dispatcher
+PUT /parcels/:id/courier | app/src/routes/parcels.ts:58 | account | dispatcher check missing
+DELETE /parcels/:id | app/src/routes/parcels.ts:66 | certain | dispatcher
+GET /track/:code | app/src/routes/public.ts:9 | everyone | public tracking
+GET /rates | app/src/routes/public.ts:16 | everyone | public prices
+POST /carrier/events | app/src/routes/public.ts:20 | certain | carrier key
+POST /carrier/reassign | app/src/routes/public.ts:26 | everyone | public prefix and no carrier key
+GET /status | app/src/routes/public.ts:32 | everyone | status check
+GET /statistics | app/src/routes/public.ts:36 | account | the public pattern /status does not match /statistics

@@ -173,9 +173,9 @@ So `breaksec doors` lists every way into your app:
   developer while testing. A spare key that is written in the code is one too. BREAK names the place in the code, and
   says how many doors it opens. Those doors stand below headings of their own, such as "ONLY CERTAIN PEOPLE, or
   anyone who can use the second way in". Find out who can use it, and when: in the worst case that is everyone.
-- **"An account is needed, and maybe more"** and **"not sure"** mean that there is a check that BREAK can't judge, or
-  whose code it can't find. In Python and JavaScript code it says why, with the file and line. Doors with the same reason stand
-  together, so you look at that code once.
+- **"Maybe only some people with an account"** and **"not sure"** mean that there is a check that BREAK can't judge,
+  or whose code it can't find. In Python and JavaScript code it says why, with the file and line. Doors with the same
+  reason stand together, so you look at that code once.
 - **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
   then never uses who is asking. The second one finds a forgotten staff page, whatever its name is: if every customer
   can close every report, something is probably wrong.
@@ -186,6 +186,9 @@ So `breaksec doors` lists every way into your app:
 It is a list for you to look through. A door without a mark can be wrong too, and a marked one can be fine.
 It reads Next.js, Express, Hono, Fastify, TanStack Start, Flask, FastAPI, Django, Streamlit, Supabase and Firebase. It doesn't
 know tRPC, GraphQL, Remix, React Router's framework mode, SvelteKit, Nuxt and Astro servers.
+
+**Known gaps:** BREAK does not always warn about a spare key in the code: a spare secret for signing logins, a default key in
+a settings class, or a key that is empty if a setting is missing. Look for those yourself.
 
 The list can be incomplete. Where BREAK notices that, it says so with a warning, and ends with exit code 2:
 

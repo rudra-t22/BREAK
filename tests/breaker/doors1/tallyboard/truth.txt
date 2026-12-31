@@ -1,0 +1,14 @@
+POST /api/auth/session | app/app/api/auth/session/route.ts:9 | everyone | login
+DELETE /api/auth/session | app/app/api/auth/session/route.ts:26 | everyone | only clears the cookie
+GET /api/boards | app/app/api/boards/route.ts:8 | account | own boards
+POST /api/boards | app/app/api/boards/route.ts:16 | account | any signed-in user
+GET /api/boards/[boardId] | app/app/api/boards/[boardId]/route.ts:9 | certain | board role needed; setting: DEMO_MODE
+PATCH /api/boards/[boardId] | app/app/api/boards/[boardId]/route.ts:20 | certain | board editor
+DELETE /api/boards/[boardId] | app/app/api/boards/[boardId]/route.ts:31 | account | signed in only, no board role check
+GET /api/boards/[boardId]/entries | app/app/api/boards/[boardId]/entries/route.ts:11 | certain | board role
+POST /api/boards/[boardId]/entries | app/app/api/boards/[boardId]/entries/route.ts:17 | certain | board editor
+POST /api/boards/[boardId]/members | app/app/api/boards/[boardId]/members/route.ts:11 | certain | board owner
+GET /api/public/[slug] | app/app/api/public/[slug]/route.ts:5 | everyone | only public boards
+GET /api/export/[boardId] | app/app/api/export/[boardId]/route.ts:4 | everyone | session is read but never required
+GET /api/reports/summary | app/app/api/reports/summary/route.ts:4 | everyone | middleware only checks a cookie exists, any made-up value passes
+GET /api/cron/rollup | app/app/api/cron/rollup/route.ts:4 | certain | cron secret

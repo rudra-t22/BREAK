@@ -1,0 +1,17 @@
+GET /api/categories | app/market/web/listings.py:22 | everyone | public prefix
+GET /api/listings | app/market/web/listings.py:27 | everyone | public prefix
+GET /api/listings/{listing_id} | app/market/web/listings.py:34 | everyone | public prefix
+POST /api/listings | app/market/web/listings.py:42 | certain | verified seller
+DELETE /api/listings/{listing_id} | app/market/web/listings.py:48 | account | signed in, own listing only
+POST /api/listings/{listing_id}/report | app/market/web/listings.py:58 | account | any signed-in user
+POST /api/listings/{listing_id}/hide | app/market/web/listings.py:64 | everyone | public prefix and no guard in the route
+GET /api/moderation/reports | app/market/web/listings.py:70 | certain | moderator claim
+POST /api/orders | app/market/web/orders.py:17 | account | middleware requires a token while guests are off; setting: allow_guest_checkout
+GET /api/orders | app/market/web/orders.py:29 | account | signed in, own orders
+GET /api/orders/{order_id} | app/market/web/orders.py:34 | account | any account reads any order
+POST /api/orders/{order_id}/shipped | app/market/web/orders.py:42 | account | signed in, only the seller of that order
+GET /api/sellers/{seller_id}/payouts | app/market/web/money.py:18 | everyone | prefix /api/seller also covers /api/sellers, no guard
+PUT /api/sellers/me/bank | app/market/web/money.py:23 | account | signed in, own record
+POST /api/payments/webhook | app/market/web/money.py:29 | certain | Stripe signature
+POST /api/ops/payouts/run | app/market/web/money.py:49 | certain | ops token header
+GET /ping | app/market/main.py:15 | everyone | public

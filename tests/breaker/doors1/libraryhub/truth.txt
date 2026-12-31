@@ -1,0 +1,19 @@
+POST /api/token/ | app/config/urls.py:5 | everyone | obtains a token
+POST /api/accounts/signup/ | app/accounts/views.py:10 | everyone | AllowAny
+GET /api/accounts/me/ | app/accounts/views.py:16 | account | default IsAuthenticated
+GET /api/accounts/members/ | app/accounts/views.py:23 | account | default IsAuthenticated, lists every member
+POST /api/accounts/members/<int:pk>/suspend/ | app/accounts/views.py:30 | certain | librarians group
+GET /api/catalog/books/ | app/catalog/views.py:14 | everyone | safe methods are open in LibrarianOrReadOnly
+POST /api/catalog/books/ | app/catalog/views.py:14 | certain | librarians group
+GET /api/catalog/books/new/ | app/catalog/views.py:20 | everyone | AllowAny on the action
+GET /api/catalog/books/<int:pk>/ | app/catalog/views.py:14 | everyone | safe methods are open
+DELETE /api/catalog/books/<int:pk>/ | app/catalog/views.py:14 | certain | librarians group
+PATCH /api/catalog/branches/<int:pk>/ | app/catalog/views.py:25 | certain | manager of that branch
+GET /api/catalog/export/ | app/catalog/views.py:32 | everyone | empty permission_classes
+POST /api/catalog/import/ | app/catalog/views.py:44 | certain | librarians group
+GET /api/lending/loans/ | app/lending/views.py:13 | account | default IsAuthenticated, own loans
+POST /api/lending/loans/ | app/lending/views.py:13 | account | default IsAuthenticated, own loans
+GET /api/lending/loans/<int:pk>/ | app/lending/views.py:23 | account | borrower (or librarian) only
+GET /api/lending/overdue/ | app/lending/views.py:29 | certain | librarians group
+POST /api/lending/loans/<int:pk>/waive/ | app/lending/views.py:37 | account | only the default IsAuthenticated, anyone can waive
+POST /api/lending/kiosk/return/ | app/lending/views.py:47 | certain | kiosk machine key

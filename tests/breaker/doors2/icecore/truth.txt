@@ -1,0 +1,13 @@
+GET /api/cores | app/core_archive/routes/cores.py:20 | everyone | optional login
+GET /api/cores/{core_id} | app/core_archive/routes/cores.py:25 | everyone | optional login, only embargoed cores hidden
+POST /api/cores | app/core_archive/routes/cores.py:33 | certain | require_stamp driller or curator
+PATCH /api/cores/{core_id} | app/core_archive/routes/cores.py:40 | certain | curator stamp
+POST /api/cores/{core_id}/samples | app/core_archive/routes/cores.py:48 | account | field_user
+POST /api/loans | app/core_archive/routes/loans.py:18 | account | field_user
+GET /api/loans | app/core_archive/routes/loans.py:27 | account | own loans
+GET /api/loans/{loan_id} | app/core_archive/routes/loans.py:32 | account | own loan
+POST /api/loans/{loan_id}/approve | app/core_archive/routes/loans.py:37 | everyone | Depends(require_stamp) is the uncalled factory, so no check runs
+DELETE /api/loans/{loan_id} | app/core_archive/routes/loans.py:46 | account | own loan
+GET /api/freezers | app/core_archive/routes/freezers.py:23 | certain | curator or technician stamp
+POST /api/freezers/{freezer_id}/alarm/ack | app/core_archive/routes/freezers.py:28 | everyone | token decoded without verifying signature
+GET /api/stats | app/core_archive/main.py:15 | everyone | public totals

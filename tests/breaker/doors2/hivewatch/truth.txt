@@ -1,0 +1,16 @@
+POST /auth/login | app/app/routers/auth.py:17 | everyone | password login itself
+GET /hives | app/app/routers/hives.py:27 | account | current_beekeeper, own hives; setting: HIVE_PREVIEW (off by default)
+POST /hives | app/app/routers/hives.py:32 | certain | keeper_only rank
+GET /hives/{hive_id} | app/app/routers/hives.py:39 | account | current_beekeeper plus ownership; setting: HIVE_PREVIEW (off by default)
+DELETE /hives/{hive_id} | app/app/routers/hives.py:44 | certain | warden_only rank
+GET /hives/{hive_id}/queen-line | app/app/routers/hives.py:50 | everyone | no check; token only peeked, unverified, and optional
+POST /inspections | app/app/routers/inspections.py:21 | account | current_beekeeper plus ownership; setting: HIVE_PREVIEW (off by default)
+GET /inspections/{hive_id} | app/app/routers/inspections.py:31 | account | current_beekeeper plus ownership; setting: HIVE_PREVIEW (off by default)
+PATCH /inspections/{inspection_id}/approve | app/app/routers/inspections.py:39 | account | rank refusal is caught and only logged; setting: HIVE_PREVIEW (off by default)
+POST /sensors/readings | app/app/routers/sensors.py:26 | certain | probe machine key
+GET /sensors/{hive_id}/latest | app/app/routers/sensors.py:34 | account | current_beekeeper plus ownership; setting: HIVE_PREVIEW (off by default)
+POST /sensors/register | app/app/routers/sensors.py:42 | certain | warden_only rank
+GET /admin/members | app/app/routers/admin.py:19 | certain | warden_only in decorator
+POST /admin/members/{member_id}/rank | app/app/routers/admin.py:24 | certain | warden_only in decorator
+GET /admin/export | app/app/routers/admin.py:33 | everyone | no dependency at all
+GET /health | app/app/main.py:19 | everyone | health check

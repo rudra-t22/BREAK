@@ -1,0 +1,16 @@
+GET /api/v1/orgs/{org_id}/invoices | app/ledgerly/routers/invoices.py:18 | certain | org membership required
+POST /api/v1/orgs/{org_id}/invoices | app/ledgerly/routers/invoices.py:26 | certain | bookkeeper or owner of the org
+POST /api/v1/orgs/{org_id}/invoices/{invoice_id}/void | app/ledgerly/routers/invoices.py:31 | account | signed in only, no membership check on the org
+DELETE /api/v1/orgs/{org_id}/invoices/{invoice_id} | app/ledgerly/routers/invoices.py:41 | certain | bookkeeper or owner of the org
+GET /api/v1/shared/{public_token} | app/ledgerly/routers/invoices.py:50 | everyone | public share link by token
+GET /api/v1/orgs/{org_id}/customers | app/ledgerly/routers/customers.py:16 | certain | router-level org membership
+POST /api/v1/orgs/{org_id}/customers | app/ledgerly/routers/customers.py:22 | certain | bookkeeper or owner of the org
+DELETE /api/v1/orgs/{org_id}/customers/{customer_id} | app/ledgerly/routers/customers.py:30 | certain | org membership (any role, viewers too)
+GET /api/v1/me | app/ledgerly/routers/orgs.py:16 | account | valid token, own data
+POST /api/v1/orgs | app/ledgerly/routers/orgs.py:22 | account | any signed-in user
+POST /api/v1/orgs/{org_id}/members | app/ledgerly/routers/orgs.py:32 | certain | org owner
+GET /api/v1/admin/revenue | app/ledgerly/routers/orgs.py:48 | certain | needs reports:read and platform:manage
+DELETE /api/v1/admin/orgs/{org_id} | app/ledgerly/routers/orgs.py:57 | everyone | dependency returns the checker without running it, so nothing is checked
+GET /api/v1/integrations/export | app/ledgerly/routers/integrations.py:18 | certain | machine API key
+POST /api/v1/integrations/bank | app/ledgerly/routers/integrations.py:24 | everyone | signature only checked when the header is sent
+GET /healthz | app/ledgerly/main.py:20 | everyone | health check

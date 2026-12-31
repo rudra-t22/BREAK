@@ -1,0 +1,15 @@
+GET /api/notebooks | app/fieldnotes/routes/notebooks.py:30 | account | signed in, own list; setting: dev_auth_bypass
+POST /api/notebooks | app/fieldnotes/routes/notebooks.py:35 | account | any signed-in user; setting: dev_auth_bypass
+GET /api/notebooks/{notebook_id} | app/fieldnotes/routes/notebooks.py:40 | everyone | optional login, published notebooks readable by anyone; setting: dev_auth_bypass
+PATCH /api/notebooks/{notebook_id} | app/fieldnotes/routes/notebooks.py:46 | account | service requires owner or editor of the notebook; setting: dev_auth_bypass
+DELETE /api/notebooks/{notebook_id} | app/fieldnotes/routes/notebooks.py:51 | account | service requires ownership; setting: dev_auth_bypass
+POST /api/notebooks/{notebook_id}/notes | app/fieldnotes/routes/notebooks.py:56 | everyone | anonymous caller skips the edit check; setting: dev_auth_bypass
+PUT /api/notebooks/{notebook_id}/collaborators | app/fieldnotes/routes/notebooks.py:65 | account | owner of the notebook only; setting: dev_auth_bypass
+PUT /api/notebooks/{notebook_id}/publication | app/fieldnotes/routes/notebooks.py:72 | account | signed in only, ownership never checked; setting: dev_auth_bypass
+POST /api/notebooks/{notebook_id}/shares | app/fieldnotes/routes/shares.py:12 | account | owner of the notebook only; setting: dev_auth_bypass
+GET /api/shared/{token} | app/fieldnotes/routes/shares.py:19 | everyone | public share link
+DELETE /api/shares/{token} | app/fieldnotes/routes/shares.py:30 | everyone | no login check at all
+GET /api/admin/stats | app/fieldnotes/routes/admin.py:10 | certain | staff id list
+GET /api/admin/notebooks | app/fieldnotes/routes/admin.py:19 | account | router only requires sign-in, staff check missing; setting: dev_auth_bypass
+DELETE /api/admin/notes/{note_id} | app/fieldnotes/routes/admin.py:24 | certain | staff id list
+GET /api/status | app/fieldnotes/main.py:23 | everyone | status check

@@ -1,0 +1,15 @@
+POST /api/auth/login | app/src/routes/auth.ts:8 | everyone | password login itself
+GET /api/kilns | app/src/routes/kilns.ts:7 | everyone | public
+POST /api/kilns | app/src/routes/kilns.ts:11 | certain | manager rank
+POST /api/kilns/:kilnId/temperature | app/src/routes/kilns.ts:19 | certain | controller machine key
+POST /api/kilns/:kilnId/abort | app/src/routes/kilns.ts:28 | account | rank "Technician" not on ladder, index -1 lets every member pass
+GET /api/firings | app/src/routes/firings.ts:10 | account | own firings
+POST /api/firings | app/src/routes/firings.ts:15 | account | any member
+DELETE /api/firings/:id | app/src/routes/firings.ts:28 | account | own firing, manager for others
+POST /api/firings/:id/start | app/src/routes/firings.ts:38 | certain | technician rank
+GET /api/glazes | app/src/routes/glazes.ts:8 | everyone | peek is optional login
+POST /api/glazes | app/src/routes/glazes.ts:14 | account | any member
+GET /api/members | app/src/routes/members.ts:10 | certain | router.use manager rank
+PATCH /api/members/:id/rank | app/src/routes/members.ts:14 | certain | router.use manager rank
+POST /api/payments/webhook | app/src/routes/billing.ts:15 | certain | signed webhook
+GET /api/reports/usage | app/src/routes/billing.ts:26 | everyone | no guard

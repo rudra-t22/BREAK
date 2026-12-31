@@ -1,0 +1,17 @@
+POST /api/token/ | app/falconry/api/views_club.py:16 | everyone | password login itself
+GET /api/birds/ | app/falconry/api/views_birds.py:13 | everyone | showcase visitor passes IsAuthenticated; setting: MEWS_SHOWCASE (on by default, safe methods)
+POST /api/birds/ | app/falconry/api/views_birds.py:13 | certain | IsFalconer grade
+GET /api/birds/<int:pk>/ | app/falconry/api/views_birds.py:26 | everyone | showcase visitor; reads open to any user; setting: MEWS_SHOWCASE (on by default, safe methods)
+PUT /api/birds/<int:pk>/ | app/falconry/api/views_birds.py:26 | account | keeper of own bird; showcase not for writes
+PATCH /api/birds/<int:pk>/ | app/falconry/api/views_birds.py:26 | account | keeper of own bird; showcase not for writes
+DELETE /api/birds/<int:pk>/ | app/falconry/api/views_birds.py:26 | account | keeper of own bird; showcase not for writes
+GET /api/birds/<int:pk>/weighings/ | app/falconry/api/views_birds.py:32 | everyone | showcase visitor, no ownership on read; setting: MEWS_SHOWCASE (on by default, safe methods)
+POST /api/birds/<int:pk>/weighings/ | app/falconry/api/views_birds.py:32 | account | own bird only
+POST /api/hunts/ | app/falconry/api/views_birds.py:48 | everyone | AllowAny on a write
+GET /api/club/roster/ | app/falconry/api/views_club.py:31 | certain | IsClubOfficer; showcase visitor is not one
+POST /api/club/fees/ | app/falconry/api/views_club.py:38 | certain | IsClubOfficer
+GET /api/permits/<int:pk>/ | app/falconry/api/views_club.py:46 | everyone | showcase visitor can call, sees only its own permits; setting: MEWS_SHOWCASE (on by default, safe methods)
+POST /api/permits/<int:pk>/renew/ | app/falconry/api/views_club.py:52 | account | IsAuthenticated OR officer, so any user
+POST /api/permits/<int:pk>/revoke/ | app/falconry/api/views_club.py:62 | account | officer check result ignored; default IsAuthenticated
+POST /api/telemetry/ | app/falconry/api/views_club.py:72 | certain | gateway machine key
+GET /api/health/ | app/falconry/api/views_club.py:85 | everyone | AllowAny health check

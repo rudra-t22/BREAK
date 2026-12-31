@@ -1,0 +1,14 @@
+GET /api/courses | app/src/routes/courses.ts:7 | everyone | public catalogue
+GET /api/courses/:courseId | app/src/routes/courses.ts:8 | everyone | optional login
+POST /api/courses/:courseId/enrol | app/src/routes/courses.ts:9 | account | any learner; setting: GUEST_MODE
+GET /api/courses/:courseId/lessons | app/src/routes/courses.ts:10 | certain | enrolment required; setting: GUEST_MODE
+POST /api/courses/:courseId/lessons | app/src/routes/courses.ts:11 | certain | tutor of the course
+DELETE /api/courses/:courseId/lessons/:lessonId | app/src/routes/courses.ts:12 | account | tutor check not awaited so the delete runs anyway; setting: GUEST_MODE
+GET /api/courses/:courseId/gradebook | app/src/routes/courses.ts:13 | account | no tutor check; setting: GUEST_MODE
+POST /api/courses/:courseId/lessons/:lessonId/submissions | app/src/routes/courses.ts:14 | certain | enrolment required; setting: GUEST_MODE
+GET /api/me/progress | app/src/routes/me.ts:8 | account | own data; setting: GUEST_MODE
+PUT /api/me/notes | app/src/routes/me.ts:9 | account | own notes; setting: GUEST_MODE
+POST /api/admin/courses/:courseId/publish | app/src/routes/admin.ts:7 | certain | admin
+POST /api/admin/learners/:learnerId/ban | app/src/routes/admin.ts:8 | everyone | optional login and no admin check
+POST /api/cron/digest | app/src/index.ts:16 | certain | cron token
+GET /healthz | app/src/index.ts:22 | everyone | health check

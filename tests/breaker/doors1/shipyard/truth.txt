@@ -1,0 +1,16 @@
+POST /auth/register | app/shipyard/routers/auth.py:17 | everyone | on the open path list; sign-up
+POST /auth/login | app/shipyard/routers/auth.py:27 | everyone | login
+POST /teams | app/shipyard/routers/teams.py:28 | account | app-level dependency, any account
+POST /teams/{team_id}/members | app/shipyard/routers/teams.py:36 | certain | team admin via decorator
+GET /teams/{team_id}/projects | app/shipyard/routers/teams.py:43 | certain | team membership
+POST /teams/{team_id}/projects | app/shipyard/routers/teams.py:49 | account | only checks the team exists, not membership
+GET /operator/accounts | app/shipyard/routers/teams.py:56 | certain | superuser
+POST /projects/{project_id}/deployments | app/shipyard/routers/projects.py:23 | certain | developer or admin of the team
+GET /projects/{project_id}/env | app/shipyard/routers/projects.py:31 | account | no membership check
+PUT /projects/{project_id}/env | app/shipyard/routers/projects.py:39 | certain | team admin
+POST /projects/{project_id}/freeze | app/shipyard/routers/projects.py:46 | certain | team admin
+POST /runner/claim | app/shipyard/routers/machines.py:20 | certain | runner key checked in app-level dependency
+POST /runner/deployments/{deployment_id} | app/shipyard/routers/machines.py:30 | certain | runner key checked in app-level dependency
+POST /hooks/push | app/shipyard/routers/machines.py:40 | everyone | open prefix and no signature check
+GET /badges/{project_id} | app/shipyard/routers/machines.py:48 | everyone | public badge
+GET /status | app/shipyard/routers/machines.py:54 | everyone | open path

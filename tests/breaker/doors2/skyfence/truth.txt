@@ -1,0 +1,15 @@
+GET /healthz | app/src/index.ts:21 | everyone | health check
+GET /api/zones | app/src/routes/zones.ts:9 | everyone | public
+GET /api/zones/:zoneId | app/src/routes/zones.ts:13 | everyone | public
+POST /api/zones | app/src/routes/zones.ts:19 | certain | towerOnly role
+PUT /api/zones/:zoneId/closure | app/src/routes/zones.ts:27 | certain | towerOnly role
+GET /api/flights | app/src/routes/flights.ts:9 | account | cleared, own flights
+POST /api/flights | app/src/routes/flights.ts:13 | account | cleared
+GET /api/flights/:flightId | app/src/routes/flights.ts:22 | account | own flight
+POST /api/flights/:flightId/approve | app/src/routes/flights.ts:30 | certain | towerOnly role
+DELETE /api/flights/:flightId | app/src/routes/flights.ts:37 | everyone | ownership test skipped when no pilot; no cleared
+GET /api/orgs/:orgId/fleet | app/src/routes/orgs.ts:16 | certain | service asserts roster membership
+POST /api/orgs/:orgId/fleet | app/src/routes/orgs.ts:20 | certain | service asserts roster membership
+GET /api/orgs/:orgId/logbook | app/src/routes/orgs.ts:26 | account | isMember promise not awaited, always truthy
+POST /hooks/airspace | app/src/routes/feeds.ts:17 | certain | signed webhook
+POST /hooks/identity | app/src/routes/feeds.ts:29 | everyone | bad signature caught and only warned

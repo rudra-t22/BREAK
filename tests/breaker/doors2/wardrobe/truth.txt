@@ -1,0 +1,14 @@
+GET /api/costumes | app/costume_loft/views/costumes.py:12 | everyone | public
+GET /api/costumes/<int:costume_id> | app/costume_loft/views/costumes.py:18 | everyone | public
+POST /api/costumes | app/costume_loft/views/costumes.py:27 | certain | crew_call role
+PATCH /api/costumes/<int:costume_id>/condition | app/costume_loft/views/costumes.py:44 | certain | crew_call role
+POST /api/fittings | app/costume_loft/views/fittings.py:13 | account | backstage
+GET /api/fittings | app/costume_loft/views/fittings.py:30 | account | own fittings
+DELETE /api/fittings/<int:fitting_id> | app/costume_loft/views/fittings.py:36 | account | owner, or wardrobe master for others
+GET /api/productions/<int:production_id>/plot | app/costume_loft/views/productions.py:18 | certain | company membership
+POST /api/productions/<int:production_id>/plot | app/costume_loft/views/productions.py:25 | everyone | @backstage above @bp.post, unwrapped view is registered
+GET /api/admin/loans | app/costume_loft/views/admin.py:25 | certain | blueprint before_request, wardrobe master
+GET /api/admin/loans/export | app/costume_loft/views/admin.py:30 | everyone | before_request skips paths ending /export
+POST /api/admin/loans/<int:loan_id>/chase | app/costume_loft/views/admin.py:42 | certain | blueprint before_request, wardrobe master
+POST /api/hooks/tickets | app/costume_loft/views/hooks.py:20 | certain | signed webhook
+GET /api/me | app/costume_loft/__init__.py:27 | account | read_performer in body

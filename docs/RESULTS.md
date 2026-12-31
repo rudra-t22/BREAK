@@ -60,6 +60,24 @@ and we don't use them here.
 You can run the test yourself: `python tests/core/score.py tests/breaker/blind8`. These numbers are from 2026-12-29.
 In the published files, we replaced keys that look real by obviously fake ones. With those, BREAK finds one more: 109.
 
+## `breaksec doors`: who can open it?
+
+This is a separate test. AI agents wrote 10 apps with 145 addresses, in the style of real team projects, with the right
+answer for each address. BREAK had never seen them. "Before" is the version of 2026-12-29.
+
+| BREAK's answer | Before | On first sight |
+|---|---|---|
+| Right | 56 (39%) | **78 (54%)** |
+| "Not sure", or "an account, and maybe more" | 68 | 41 |
+| Says that more people can open it than is true | 14 | 20 |
+| **Says that fewer people can open it than is true** | 4 | **6** |
+| Not in the list | 3 | 0 |
+
+So `doors` is a list to look through, and no proof. After this test we corrected the 6 dangerous answers: 2 are now right
+or "not sure", and 4 have a warning about a second way in. That is why the published version gives slightly different
+numbers: `python tests/core/score_doors.py tests/breaker/doors2`. The table keeps the first result, because only
+that one was measured on apps that BREAK had never seen.
+
 ## What these numbers don't say
 
 - **The apps are small and made for this test.** Expect other numbers for a real app, also worse ones.

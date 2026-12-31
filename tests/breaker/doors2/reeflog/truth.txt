@@ -1,0 +1,14 @@
+GET /api/health | app/app/api/health/route.ts:1 | everyone | open in middleware
+GET /api/sites | app/app/api/sites/route.ts:5 | everyone | open in middleware
+POST /api/sites | app/app/api/sites/route.ts:11 | certain | open in middleware but handler asserts steward
+GET /api/sites/[siteId] | app/app/api/sites/[siteId]/route.ts:6 | everyone | numeric site path is open
+PATCH /api/sites/[siteId] | app/app/api/sites/[siteId]/route.ts:14 | everyone | numeric site path open in middleware, handler has no check
+GET /api/sites/[siteId]/surveys | app/app/api/sites/[siteId]/surveys/route.ts:7 | account | middleware login; pattern does not cover /surveys
+POST /api/sites/[siteId]/surveys | app/app/api/sites/[siteId]/surveys/route.ts:12 | certain | team membership
+GET /api/species | app/app/api/species/route.ts:3 | everyone | open in middleware
+GET /api/species-sightings | app/app/api/species-sightings/route.ts:3 | everyone | unanchored /^\/api\/species/ also opens this path; no handler check
+GET /api/surveys/[surveyId] | app/app/api/surveys/[surveyId]/route.ts:6 | account | middleware login only
+DELETE /api/surveys/[surveyId] | app/app/api/surveys/[surveyId]/route.ts:13 | certain | team lead
+POST /api/surveys/[surveyId]/verify | app/app/api/surveys/[surveyId]/verify/route.ts:4 | account | steward refusal caught and only logged
+GET /api/teams | app/app/api/teams/route.ts:4 | account | own teams
+POST /api/teams/[teamId]/members | app/app/api/teams/[teamId]/members/route.ts:5 | certain | team lead

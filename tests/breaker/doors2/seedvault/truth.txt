@@ -1,0 +1,14 @@
+POST /api/session/open | app/vault/web/session_routes.py:16 | everyone | password login itself
+POST /api/session/close | app/vault/web/session_routes.py:31 | account | seated_gardener; setting: SEEDVAULT_DEV_SEAT (empty by default)
+GET /api/collectives | app/vault/web/collective_routes.py:18 | account | own collectives; setting: SEEDVAULT_DEV_SEAT (empty by default)
+POST /api/collectives | app/vault/web/collective_routes.py:23 | account | any signed-in person; setting: SEEDVAULT_DEV_SEAT (empty by default)
+GET /api/collectives/{cid}/seeds | app/vault/web/collective_routes.py:30 | certain | service require_member; setting: SEEDVAULT_DEV_SEAT (empty by default)
+POST /api/collectives/{cid}/seeds | app/vault/web/collective_routes.py:35 | certain | service require_member; setting: SEEDVAULT_DEV_SEAT (empty by default)
+DELETE /api/collectives/{cid}/seeds/{lot_id} | app/vault/web/collective_routes.py:40 | certain | service require_steward; setting: SEEDVAULT_DEV_SEAT (empty by default)
+POST /api/collectives/{cid}/invite | app/vault/web/collective_routes.py:45 | account | is_member result ignored; setting: SEEDVAULT_DEV_SEAT (empty by default)
+GET /api/collectives/{cid}/ledger | app/vault/web/collective_routes.py:52 | account | NotAMember caught and only logged; setting: SEEDVAULT_DEV_SEAT (empty by default)
+GET /api/catalogue | app/vault/web/library_routes.py:14 | everyone | public catalogue
+GET /api/loans/mine | app/vault/web/library_routes.py:24 | account | own loans; setting: SEEDVAULT_DEV_SEAT (empty by default)
+POST /api/loans/{loan_id}/return | app/vault/web/library_routes.py:29 | account | own loan; setting: SEEDVAULT_DEV_SEAT (empty by default)
+GET /api/germination/{lot_id} | app/vault/web/library_routes.py:38 | everyone | no login dependency
+POST /api/maintenance/purge-expired | app/vault/web/library_routes.py:46 | certain | machine key compared

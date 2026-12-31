@@ -1,0 +1,15 @@
+GET /api/crews | app/src/routes/crews.ts:14 | account | router-level requireAuth, own crews
+POST /api/crews | app/src/routes/crews.ts:25 | account | any signed-in user
+GET /api/crews/:crewId | app/src/routes/crews.ts:37 | certain | crew membership
+POST /api/crews/:crewId/invites | app/src/routes/crews.ts:46 | certain | crew lead
+PATCH /api/crews/:crewId | app/src/routes/crews.ts:62 | account | no membership check
+DELETE /api/crews/:crewId/members/:userId | app/src/routes/crews.ts:71 | certain | crew lead
+GET /api/crews/:crewId/tasks | app/src/routes/tasks.ts:13 | certain | crew membership
+POST /api/crews/:crewId/tasks | app/src/routes/tasks.ts:23 | certain | crew member or lead
+GET /api/tasks/:taskId | app/src/routes/tasks.ts:36 | certain | membership checked in the service
+POST /api/tasks/:taskId/complete | app/src/routes/tasks.ts:44 | certain | membership checked in the service
+DELETE /api/tasks/:taskId | app/src/routes/tasks.ts:52 | account | service never checks membership
+GET /api/reports/workload | app/src/routes/tasks.ts:61 | certain | reports:read permission
+GET /healthz | app/src/routes/system.ts:8 | everyone | health check
+GET /admin/users | app/src/routes/system.ts:12 | certain | users:manage permission
+POST /admin/reindex | app/src/routes/system.ts:21 | everyone | no check at all

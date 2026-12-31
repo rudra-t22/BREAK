@@ -1,0 +1,12 @@
+{
+  "name": "studyhall",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": { "dev": "tsx watch src/index.ts", "build": "tsc" },
+  "dependencies": {
+    "express": "4.21.2",
+    "@supabase/supabase-js": "2.47.10",
+    "zod": "3.24.1"
+  },
+  "devDependencies": { "typescript": "5.7.2", "tsx": "4.19.2", "@types/express": "4.17.21" }
+}

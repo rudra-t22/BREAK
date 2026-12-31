@@ -1,0 +1,19 @@
+GET /v1/public/doctors | app/clinic/api/public.py:11 | everyone | public directory
+GET /v1/public/opening-hours | app/clinic/api/public.py:17 | everyone | public
+POST /v1/public/contact | app/clinic/api/public.py:22 | everyone | public contact form
+GET /v1/appointments/mine | app/clinic/api/appointments.py:20 | account | signed in, own data; setting: demo_mode
+POST /v1/appointments | app/clinic/api/appointments.py:25 | account | any signed-in user; setting: demo_mode
+PATCH /v1/appointments/{appointment_id} | app/clinic/api/appointments.py:35 | account | patients limited to their own, any account can call; setting: demo_mode
+DELETE /v1/appointments/{appointment_id} | app/clinic/api/appointments.py:41 | account | no ownership or role check; setting: demo_mode
+GET /v1/appointments/day/{day} | app/clinic/api/appointments.py:49 | certain | nurse or doctor; setting: demo_mode
+GET /v1/records/patients/{patient_id} | app/clinic/api/records.py:15 | account | router only requires sign-in, anyone reads any patient; setting: demo_mode
+POST /v1/records | app/clinic/api/records.py:23 | certain | doctor role; setting: demo_mode
+GET /v1/records/{record_id} | app/clinic/api/records.py:30 | account | patient sees own record, clinical staff see all; setting: demo_mode
+POST /v1/records/prescriptions | app/clinic/api/records.py:44 | certain | doctor role; setting: demo_mode
+POST /v1/admin/staff | app/clinic/api/admin.py:16 | certain | manager role
+PUT /v1/admin/staff/{staff_id}/role | app/clinic/api/admin.py:23 | certain | manager role
+GET /v1/admin/messages | app/clinic/api/admin.py:28 | certain | manager role
+GET /v1/admin/audit | app/clinic/api/admin.py:33 | everyone | no check at all
+POST /v1/admin/reminders/run | app/clinic/api/admin.py:38 | certain | machine key header
+GET /v1/me | app/clinic/main.py:25 | account | signed in; setting: demo_mode
+GET /health | app/clinic/main.py:30 | everyone | health check

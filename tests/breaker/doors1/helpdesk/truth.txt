@@ -1,0 +1,19 @@
+GET /healthz | app/helpdesk/__init__.py:28 | everyone | health check
+POST /register | app/helpdesk/blueprints/session.py:12 | everyone | sign-up
+POST /login | app/helpdesk/blueprints/session.py:25 | everyone | login
+POST /logout | app/helpdesk/blueprints/session.py:36 | everyone | only clears the session
+PUT /account/password | app/helpdesk/blueprints/session.py:43 | account | login required, own account
+GET /tickets/ | app/helpdesk/blueprints/tickets.py:19 | account | login required
+POST /tickets/ | app/helpdesk/blueprints/tickets.py:26 | account | anonymous tickets off by default; setting: ALLOW_ANONYMOUS_TICKETS
+GET /tickets/<int:ticket_id> | app/helpdesk/blueprints/tickets.py:40 | account | customers limited to own tickets
+POST /tickets/<int:ticket_id>/comments | app/helpdesk/blueprints/tickets.py:47 | everyone | no decorator, anonymous comments accepted
+GET /agent/queue | app/helpdesk/blueprints/agent.py:21 | certain | agent or admin via before_request
+POST /agent/tickets/<int:ticket_id>/assign | app/helpdesk/blueprints/agent.py:27 | certain | agent or admin via before_request
+POST /agent/tickets/<int:ticket_id>/notes | app/helpdesk/blueprints/agent.py:35 | certain | agent or admin via before_request
+GET /admin/users | app/helpdesk/blueprints/admin.py:15 | certain | admin role
+PATCH /admin/users/<int:user_id> | app/helpdesk/blueprints/admin.py:21 | account | login only, any user can set any role
+POST /admin/api-keys | app/helpdesk/blueprints/admin.py:34 | certain | admin role
+DELETE /admin/tickets/<int:ticket_id> | app/helpdesk/blueprints/admin.py:44 | certain | admin or agent
+GET /api/v2/tickets | app/helpdesk/blueprints/api.py:12 | certain | machine API key via before_request
+POST /api/v2/tickets | app/helpdesk/blueprints/api.py:12 | certain | machine API key via before_request
+GET /api/v2/tickets/<int:ticket_id> | app/helpdesk/blueprints/api.py:28 | certain | machine API key via before_request

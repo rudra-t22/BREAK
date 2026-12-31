@@ -1,0 +1,14 @@
+GET /v1/stations | app/lamp/api/stations.py:19 | everyone | public list
+GET /v1/stations/{station_id} | app/lamp/api/stations.py:27 | everyone | optional login only adds notes
+POST /v1/stations | app/lamp/api/stations.py:36 | certain | Signalman permission stations:write
+PUT /v1/stations/{station_id}/lamp | app/lamp/api/stations.py:44 | certain | awaited crew membership check
+POST /v1/stations/{station_id}/faults | app/lamp/api/stations.py:52 | account | crew check not awaited; login still required
+GET /v1/stations/{station_id}/faults | app/lamp/api/stations.py:63 | account | verified token only
+POST /v1/faults/{fault_id}/resolve | app/lamp/api/duties.py:10 | certain | permission faults:resolve
+GET /v1/me/shifts | app/lamp/api/duties.py:23 | account | own shifts
+POST /v1/me/shifts/{shift_id}/swap | app/lamp/api/duties.py:28 | account | own shift only
+GET /v1/reports/outages | app/lamp/api/duties.py:37 | certain | permission reports:read
+GET /v1/reports/fuel | app/lamp/api/duties.py:42 | account | Signalman() with no permissions demands nothing beyond login
+POST /webhooks/tenders | app/lamp/api/feeds.py:19 | certain | signed webhook, refused on mismatch
+POST /webhooks/weather | app/lamp/api/feeds.py:28 | everyone | signature mismatch only logged
+GET /healthz | app/lamp/main.py:12 | everyone | health check

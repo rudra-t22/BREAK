@@ -1,0 +1,13 @@
+POST /api/auth/login | app/app/api/auth/login/route.ts:7 | everyone | password login itself
+POST /api/auth/logout | app/app/api/auth/logout/route.ts:4 | everyone | only clears cookie
+GET /api/telescopes | app/app/api/telescopes/route.ts:4 | everyone | public
+GET /api/telescopes/[telescopeId]/schedule | app/app/api/telescopes/[telescopeId]/schedule/route.ts:5 | everyone | optional session only reveals titles
+GET /api/proposals | app/app/api/proposals/route.ts:7 | account | withStargazer; setting: SCOPE_PREVIEW (false by default)
+POST /api/proposals | app/app/api/proposals/route.ts:11 | account | withStargazer; setting: SCOPE_PREVIEW (false by default)
+GET /api/proposals/[proposalId] | app/app/api/proposals/[proposalId]/route.ts:8 | account | own team proposal; setting: SCOPE_PREVIEW (false by default)
+PATCH /api/proposals/[proposalId] | app/app/api/proposals/[proposalId]/route.ts:16 | account | own proposal as PI; setting: SCOPE_PREVIEW (false by default)
+POST /api/proposals/[proposalId]/score | app/app/api/proposals/[proposalId]/score/route.ts:6 | certain | withSeat committee or director
+POST /api/allocations | app/app/api/allocations/route.ts:7 | certain | withSeat director
+DELETE /api/allocations/[allocationId] | app/app/api/allocations/[allocationId]/route.ts:5 | everyone | readSession not awaited, promise always truthy
+POST /api/observations/ingest | app/app/api/observations/ingest/route.ts:7 | certain | instrument machine key
+GET /api/observations/[observationId]/download | app/app/api/observations/[observationId]/download/route.ts:6 | everyone | decodeJwt does not verify, token can be forged
