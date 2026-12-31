@@ -42,7 +42,7 @@ list are left out. The IDs are different on every computer.
 
 | Made with | Support |
 |---|---|
-| Next.js | Good |
+| Next.js | Partly |
 | Vite + React with Supabase | Good |
 | TanStack Start with Supabase | Good |
 | Firebase | Basic: it misses about half. Needs your rules file (such as `firestore.rules`) in the folder |
