@@ -264,6 +264,8 @@ class Routes:
             wanted = found[1]  # admin_only = require_role("admin"), bearer = HTTPBearer()
             found = self.app.find(found[0], t.dotted(wanted))
         if not found or not isinstance(found[1], t.Function | ast.ClassDef):
+            if self.app.missing(path, t.dotted(wanted)):
+                return UNSURE if w.CHECK_NAME.search(w.last(wanted)) else OPEN, ""
             return _library(wanted)
         file, node = found
         made = isinstance(wanted, ast.Call)  # Depends(require_role("admin")): that makes the check

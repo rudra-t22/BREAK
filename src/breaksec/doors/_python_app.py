@@ -35,6 +35,8 @@ class PythonApp:
         self.methods: dict[str, list[tuple[str, t.Function]]] = {}
         self.texts: dict[str, set[str]] = {}  # API_PREFIX = "/api" in any file or class
         self.class_of: dict[int, ast.ClassDef] = {}
+        self.relative: set[tuple[str, str]] = set()  # (file, name) of `from .x import name`
+        self.folders = {path.split("/")[0] for path in self.trees if "/" in path}
         for path, tree in self.trees.items():
             self._read(path, tree)
         self._name_the_root()
@@ -61,6 +63,8 @@ class PythonApp:
                 module = _absolute(path, node)
                 for a in node.names:
                     imports[a.asname or a.name] = f"{module}.{a.name}".lstrip(".")
+                    if node.level:
+                        self.relative.add((path, a.asname or a.name))
             elif isinstance(node, ast.Import):
                 for a in node.names:
                     first = a.name.split(".")[0]
@@ -126,6 +130,18 @@ class PythonApp:
         if method:
             return self.member(file, node, method) if isinstance(node, ast.ClassDef) else None
         return (file, node) if node else None
+
+    def missing(self, path: str, name: str) -> bool:
+        """Is this imported from the app itself, but the code is not there to read?"""
+        first = name.split(".")[0]
+        if first not in self.imports.get(path, {}):
+            return False
+        file, rest = self.trace(path, name)
+        if file:
+            return bool(rest) and rest.split(".")[0] not in self.values.get(file, {})
+        root = rest.split(".")[0]
+        ours = root in self.folders or self.module_file(root, path) is not None
+        return ours or (path, first) in self.relative
 
     def grows(self, path: str, name: str) -> bool:
         """Is something added to this list later on, with OPEN += [..] or OPEN.add("x")?"""

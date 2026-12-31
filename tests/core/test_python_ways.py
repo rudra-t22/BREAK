@@ -303,3 +303,49 @@ def test_a_check_that_does_not_cover_the_door_proves_nothing(body):
 )
 def test_a_check_that_always_runs_still_counts(body):
     assert opens({"app.py": FLASK_CHECKS.replace("BODY", body)})["POST /x"] == "certain"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from app.missing import admin_required",
+        "from .missing import admin_required",
+    ],
+)
+def test_a_local_guard_whose_code_is_not_there_is_not_sure(line):
+    code = f"""
+from flask import Flask
+{line}
+app = Flask(__name__)
+@app.post("/x")
+@admin_required
+def x():
+    db.session.query(User).delete(); db.session.commit()
+"""
+    assert opens({"app/__init__.py": "", "app/main.py": code})["POST /x"] == "unsure"
+
+
+def test_a_guard_of_a_library_keeps_its_name():
+    code = """
+from django.urls import path
+from django.contrib.admin.views.decorators import staff_member_required
+@staff_member_required
+def x(request):
+    Boat.objects.all().delete()
+urlpatterns = [path("x", x)]
+"""
+    assert list(opens({"app/urls.py": code}).values()) == ["certain"]
+
+
+def test_a_local_dependency_whose_code_is_not_there_gives_no_visitor():
+    code = """
+from fastapi import FastAPI, Depends, HTTPException
+from app.missing import get_current_user
+app = FastAPI()
+@app.delete("/x")
+def x(user=Depends(get_current_user), db=Depends(get_db)):
+    if user.role != "admin":
+        raise HTTPException(403)
+    db.query(User).delete(); db.commit()
+"""
+    assert opens({"app/__init__.py": "", "app/main.py": code})["DELETE /x"] != "certain"

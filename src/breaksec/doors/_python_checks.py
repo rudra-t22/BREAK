@@ -46,6 +46,8 @@ class Checks:
             return self.decorator(*found, env, depth + 1)  # staff_only = user_passes_test(..)
         if _NOTHING.search(last) or not w.CHECK_NAME.search(last):
             return OPEN
+        if self.app.missing(path, t.dotted(node)):
+            return UNSURE  # a check of this app that we can't read
         if _LOGIN.match(last):
             options = {k.arg: k.value for k in getattr(node, "keywords", [])}
             if "optional" in options:  # @jwt_required(optional=True)
