@@ -104,6 +104,18 @@ _IS_FUNCTION = re.compile(
     r"|[^=\n]{0,200}=\s*(?:async\s*)?(?:function\b|(?:\([^()]{0,200}\)|\w+)\s*(?::[^=\n{]{0,100})?=>)"
     r"|\s*(?:(?:public|private|protected|static|async)\s+)*\w+\s*\([^()]{0,200}\)\s*(?::[^{;=]{0,100})?\{"
 )
+# What a function given to use() does, if it is a route written by hand
+_WRAPPER = re.compile(r"(?i)async|catch")
+_DISPATCH = re.compile(
+    r"\.(?:method|path|url|originalUrl|pathname)\s?(?:[=!]==?|\.(?:startsWith|match|includes)\()"
+    r"|\bswitch\s?\(\s?[\w.]{0,30}\.(?:method|path|url)\b"
+)
+_CHANGES = re.compile(
+    r"\.(?:delete|destroy|remove|update|create|insert|upsert|save|drop|truncate)\w{0,20}\("
+    r"|\b(?:DELETE\s{1,9}FROM|INSERT\s{1,9}INTO|UPDATE\s{1,9}\w{1,60}\s{1,9}SET|DROP\s{1,9}TABLE)\b"
+)
+_REPLIES = re.compile(r"\.(?:json|send|sendStatus|end|redirect|render|text|html)\(")
+_SENDS_A_FILE = re.compile(r"\.(?:sendFile|sendfile|redirect)\(")
 _GIVES_APP = re.compile(r"(?<![\w.$])(\w{1,60})\(([\w\s,]{1,200})\)")  # registerRoutes(app)
 _PREFIX = re.compile(r"\bprefix\s?:\s?[\"'`]([^\"'`\n]{0,200})")
 _REQUIRED = re.compile(r"require\(\s?[\"']([^\"'\n]{1,200})[\"']\s?\)")
@@ -337,6 +349,7 @@ class Routes:
         self._plain: set[Router] = set()  # Router(): without a mount it has no address
         self._homeless: set[tuple[str, int]] = set()  # (file, start) of routes on such a router
         self._lists: dict[tuple[str, str], list[int]] = {}  # (file, list) -> its entries
+        self._answers_of: dict[tuple[str, str, bool], bool] = {}  # for _answers()
         self._seen: set[tuple[str, int]] = set()  # (file, "(") of each call that was read
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
@@ -624,22 +637,63 @@ class Routes:
                 return False
             parts = parts[1:]
         address = self._address(path, parts[0])
+        if verb == "use":
+            url = address if address and address.startswith(("/", "*")) else ""
+            return self._answers(path, parts[-1], bool(url.strip("/*")))
         if not address or not address.startswith(("/", "*")):
             return False
         if verb == "route" and len(parts) == 1:  # route("/x").delete(handler)
             chained = _CHAINED.match(source.bare, source.pairs.get(opener, opener) + 1)
             parts = split(source, chained.end() - 1) if chained else []
             return any(self._is_function(path, part) for part in parts)
-        if verb == "use":
-            return bool(address.strip("/*")) and self._answers(source, parts[-1])
         return any(self._is_function(path, part) for part in parts[1:])
 
-    def _answers(self, source: Source, part: Span) -> bool:
-        """Is this a handler written into use(): a function that never passes the request on?"""
-        text = source.bare[slice(*part)]
-        inline = "=>" in text or re.match(r"(?:async\s)?function\b", text)
-        # A handler for unknown addresses opens nothing.
-        return bool(inline) and "next" not in text and "404" not in source.code[slice(*part)]
+    def _answers(self, path: str, part: Span, addressed: bool) -> bool:
+        """Does this, given to use(), answer requests by itself? Then it is a route."""
+        source = parse(self.repo.files[path])
+        if _is_inline(source.bare[slice(*part)]):
+            return self._answering(path, part, addressed)
+        key = path, source.code[slice(*part)], addressed
+        if key not in self._answers_of:  # one function can be given to many use() calls
+            places = self._functions(path, part)
+            self._answers_of[key] = any(self._answering(f, p, addressed) for f, p in places)
+        return self._answers_of[key]
+
+    def _functions(self, path: str, part: Span, depth: int = 0) -> list[tuple[str, Span]]:
+        """The functions of this app that `wipe`, `asyncHandler(wipe)` or require("./wipe") name."""
+        source = parse(self.repo.files[path])
+        required = _REQUIRED.match(source.code, *part)
+        if required:
+            file = imported_file(self.repo, path, required[1])
+            return [(file, p) for p in default_export(parse(self.repo.files[file]))] if file else []
+        name = _DOTTED.match(source.bare, *part)
+        if not name:
+            return []
+        if source.bare[name.end() : name.end() + 1] == "(":
+            # express.static("x") and cors() make middleware; a wrapper only passes one on.
+            inside = split(source, name.end()) if _WRAPPER.search(name[1]) and depth < 2 else []
+            return self._functions(path, inside[0], depth + 1) if inside else []
+        return [
+            (file, (piece.start, piece.end))
+            for file, piece in definitions(self.repo, path, name[1])
+            if _IS_FUNCTION.match(parse(self.repo.files[file]).bare, piece.start, piece.end)
+        ]
+
+    def _answering(self, path: str, place: Span, addressed: bool) -> bool:
+        source = parse(self.repo.files[path])
+        bare, code = source.bare[slice(*place)], source.code[slice(*place)]
+        opener = source.bare.find("(", *place)
+        if opener >= 0 and len(split(source, opener)) == 4:
+            return False  # (err, req, res, next) only runs after an error
+        if "404" in code:  # a handler for unknown addresses opens nothing
+            return False
+        changes = bool(_CHANGES.search(code))
+        if "next" not in bare:  # it never passes the request on
+            if addressed:
+                return changes or not _SENDS_A_FILE.search(bare)
+            return changes and bool(_DISPATCH.search(bare))
+        # It passes some requests on: a route if it picks them by hand and changes data.
+        return changes and bool(_DISPATCH.search(bare) and _REPLIES.search(bare))
 
     def _is_function(self, path: str, part: Span, depth: int = 0) -> bool:
         source = parse(self.repo.files[path])
