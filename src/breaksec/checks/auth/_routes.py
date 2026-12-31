@@ -74,8 +74,12 @@ _GIVEN = re.compile(
     r"\b(\w{1,60})\s?:\s?(?:\w{1,20}\.)?(?:Express|Application|I?Router|FastifyInstance|Hono)\b"
     r"|(?:\bfunction\s?\w{0,60}\s?|(?:[=(]|\bdefault)\s?(?:async\s?)?)\(\s?(app|router|fastify|server)\s?"
     r"(?:,[^()]{0,100})?\)\s?(?:=>|\{)"
-    r"|\.register\(\s{0,99}(?:async\s?)?\(?(\w{1,60})[^()]{0,60}\)?\s?=>"
+    r"|\.register\(\s{0,99}(?:async\s?)?"  # register(function (child) {...}) or (child) => ...
+    r"(?:function\b\s?\w{0,60}\s?\(\s?(\w{1,60})|\(?(\w{1,60})[^()]{0,60}\)?\s?=>)"
 )
+_REGISTERED = re.compile(r"\.register\(\s{0,99}(\w{1,60})\s{0,9}[,)]")
+# require("./x") and import("./x"): the file that is handed over
+_LOADED = re.compile(r"(?:require|(?:await\s)?import)\(\s?[\"']([^\"'\n]{1,200})[\"']\s?\)")
 # TanStack Start, now and in older versions
 _FILE_ROUTE = re.compile(r"\bcreate(?:Server)?FileRoute(\()")
 _HANDLERS = re.compile(
@@ -347,10 +351,14 @@ class Routes:
         self._over: Counter[str] = Counter()  # file -> routes above MAX_ROUTES, left out
         self._alias: dict[Router, str] = {}  # const api = app: (file, "api") -> "app"
         self._plain: set[Router] = set()  # Router(): without a mount it has no address
+        self._plugins: set[Router] = set()  # a Fastify plugin: the same
+        self._made: set[Router] = set()  # an app or a router that is made in its file
         self._homeless: set[tuple[str, int]] = set()  # (file, start) of routes on such a router
         self._lists: dict[tuple[str, str], list[int]] = {}  # (file, list) -> its entries
         self._answers_of: dict[tuple[str, str, bool], bool] = {}  # for _answers()
         self._seen: set[tuple[str, int]] = set()  # (file, "(") of each call that was read
+        # (file, name) -> the functions given to register() whose parameter has that name
+        self._blocks: dict[Router, list[tuple[int, int]]] = {}
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
             if path.endswith((".ts", ".js", ".mjs", ".cjs", ".mts", ".tsx", ".jsx")):
@@ -359,6 +367,8 @@ class Routes:
             for path in self.repo.files:
                 if is_code(path):
                     self._find_more_routers(path)
+        for path in list(self._routers):
+            self._find_plugins(path)
         for path in self._routers:
             for registration in self._read(path):  # read all of it: it may mount routers
                 if len(found) < MAX_ROUTES:
@@ -491,12 +501,56 @@ class Routes:
         names: dict[str, list[int]] = {}
         for pattern in (_CREATED, _GIVEN):
             for match in pattern.finditer(source.bare):
+                if pattern is _GIVEN and match.lastindex and match.lastindex >= 3:
+                    opener = match.start() + len(".register")
+                    end = source.pairs.get(opener, opener)
+                    self._add_block(path, names, match[match.lastindex], match.start(), end)
                 name = next(filter(None, match.groups()), "default")
                 names.setdefault(name, []).append(match.start())
-                if pattern is _CREATED and match[0].endswith("Router("):
-                    self._plain.add((path, name))
+                if pattern is _CREATED:
+                    self._made.add((path, name))
+                    if match[0].endswith("Router("):
+                        self._plain.add((path, name))
+                elif self._is_fastify(path):
+                    self._plugins.add((path, name))
         if names:
             self._routers[path] = names
+
+    def _is_fastify(self, path: str) -> bool:
+        """A file whose app-like parameters can only be Fastify's."""
+        text = self.repo.files[path]
+        if "express" in text or "hono" in text.lower():
+            return False
+        return "fastify" in text or "fastify" in self._installed
+
+    def _add_block(
+        self, path: str, names: dict[str, list[int]], name: str, start: int, end: int
+    ) -> None:
+        """A function given to register() has routes of its own, also when its parameter has
+        the same name as the app around it. Inside it the router is called name@start."""
+        self._blocks.setdefault((path, name), []).append((start, end))
+        names[f"{name}@{start}"] = [start]
+
+    def _key(self, path: str, name: str, at: int) -> str:
+        """The router that `name` means at this place."""
+        blocks = self._blocks.get((path, name), [])
+        last = bisect_left(blocks, (at + 1,))
+        for start, end in reversed(blocks[max(last - 50, 0) : last]):  # the innermost first
+            if start <= at < end:
+                return f"{name}@{start}"
+        return name
+
+    def _find_plugins(self, path: str) -> None:
+        """register(routes), where routes(app) is in the same file as `const app = Fastify()`."""
+        source, names = parse(self.repo.files[path]), self._routers[path]
+        for match in islice(_REGISTERED.finditer(source.bare), MAX_ROUTES):
+            for file, piece in definitions(self.repo, path, match[1])[:1]:
+                header = _FIRST_PARAMETER.search(source.bare, piece.start, piece.start + 300)
+                if file != path or not header or len(names.get(header[1], [])) < 2:
+                    continue
+                if (piece.start, piece.end) not in self._blocks.get((path, header[1]), []):
+                    self._add_block(path, names, header[1], piece.start, piece.end)
+                    self._blocks[path, header[1]].sort()
 
     def _find_more_routers(self, path: str) -> None:
         """An app from a factory, another name for a router, and a Fastify plugin."""
@@ -530,6 +584,8 @@ class Routes:
             if match[1] in used and match[1] not in names:
                 names = self._routers.setdefault(path, names)
                 names[match[1]] = [match.start()]
+                if self._is_fastify(path):
+                    self._plugins.add((path, match[1]))
 
     def _route_receivers(self, path: str) -> set[str]:
         """The names on which something is called that looks like a route."""
@@ -588,7 +644,7 @@ class Routes:
             base = ""
             for _ in range(MAX_CALLS if name in names else 0):
                 if verb:
-                    router = path, self._alias.get((path, name), name)
+                    router = path, self._key(path, self._alias.get((path, name), name), start)
                     yield router, start, verb, opener, base
                 if verb == "route" and len(split(source, opener)) == 1:
                     base = (
@@ -760,7 +816,8 @@ class Routes:
             for name in re.findall(r"\w+", match[2]):
                 if name in self._routers[path]:
                     child, scope = self._router(path, (match.start(1), match.end(1)))
-                    parent = path, self._alias.get((path, name), name)
+                    real = self._alias.get((path, name), name)
+                    parent = path, self._key(path, real, match.start())
                     self._mount(child, parent, _Use(match.start(), "", []), scope)
         computed = _COMPUTED.finditer(source.bare)
         self._lost[path] += sum(match[1] in self._routers[path] for match in computed)
@@ -938,24 +995,28 @@ class Routes:
         where its routes are."""
         source = parse(self.repo.files[path])
         inline = _GIVEN.search(source.bare, part[0] - 60, min(part[0] + 200, part[1]))
-        if inline and inline[3] and inline.start() < part[0] <= inline.start(3):
-            router = path, inline[3]  # register(async (admin) => {...})
-            return router, self._scope(router, part)
-        required = _REQUIRED.match(source.code, *part)
+        group = inline.lastindex if inline else None
+        if group and group >= 3 and inline.start() < part[0] <= inline.start(group):
+            name = self._key(path, inline[group], inline.start(group))
+            return (path, name), self._scope((path, name), part)  # register((admin) => {...})
+        required = _LOADED.match(source.code, *part)
         name = _DOTTED.match(source.bare, *part)
         if required:
             file = imported_file(self.repo, path, required[1])
             places = default_export(parse(self.repo.files[file])) if file else []
         elif name and name[1] in self._routers[path] and name[1] not in source.imports:
-            return (path, self._alias.get((path, name[1]), name[1])), (0, len(source.code))
+            real = self._key(path, self._alias.get((path, name[1]), name[1]), part[0])
+            return (path, real), (0, len(source.code))
         else:
             found = definitions(self.repo, path, name[1]) if name else []
             file = found[0][0] if found else None
             places = [(piece.start, piece.end) for _, piece in found]
         for name, positions in self._routers.get(file, {}).items():
             for start, end in places:
-                if any(start <= at < end for at in positions):
-                    return (file, name), self._scope((file, name), (start, end))
+                inside = [at for at in positions if start <= at < end]
+                if inside:
+                    real = self._key(file, name, inside[0])
+                    return (file, real), self._scope((file, real), (start, end))
         return None, (0, 0)
 
     def _ways(
@@ -1012,7 +1073,8 @@ class Routes:
                 left_out = True
                 break
             followed += 1
-            if place in self._plain and place not in self._parents:
+            loose = place in self._plain or place in self._plugins - self._made
+            if loose and place not in self._parents:
                 self._homeless.add((path, start))  # still listed, at its own address
             way = url, tuple(guards), address_known and not mounts  # deeper: address unknown
             if way in found:  # the same function mounted the router twice
