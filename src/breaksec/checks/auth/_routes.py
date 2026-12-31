@@ -835,6 +835,7 @@ class Routes:
                     self._mount(child, parent, _Use(match.start(), "", []), scope)
         computed = _COMPUTED.finditer(source.bare)
         self._lost[path] += sum(match[1] in self._routers[path] for match in computed)
+        routed = -1  # the "(" of the last route("/x"), which gets its calls behind it
         for router, start, verb, opener, base in self._calls(path):
             parts = split(source, opener)
             if not parts:
@@ -854,6 +855,8 @@ class Routes:
             if unknown and not _CHAINED.match(source.bare, source.pairs.get(opener, opener) + 1):
                 self._lost[path] += 1
                 self._seen.add((path, opener))
+            if verb == "route" and len(parts) == 1:
+                routed = opener
             if verb == "basePath":
                 self._bases[router] = url
             elif verb in ("use", "register", "addHook") or (verb == "route" and len(parts) > 1):
@@ -887,6 +890,8 @@ class Routes:
                 else:
                     guards = self._guards(path, parts[:-1])
                 self._seen.add((path, opener))
+                if base:  # so the route("/x") before it was followed too
+                    self._seen.add((path, routed))
                 yield router, start, verb.upper(), base or address, guards, handler
 
     def _add_use(self, router: Router, start: int, verb: str, url: str, parts: list[Span]) -> bool:

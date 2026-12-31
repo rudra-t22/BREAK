@@ -61,3 +61,10 @@ def test_a_check_in_a_short_form_hook_counts():
 )
 def test_a_call_that_gives_no_route_is_not_followed(code):
     assert t01_admin.not_checked(repo(code)) != []
+
+
+def test_a_route_with_its_calls_behind_it_is_followed():
+    code = f'{FASTIFY}app\n  .route("{URL}")\n  .delete({ARROW});\n'
+    files = repo(code)
+    assert found(files) == ["breaksec.t01.admin-without-check"]
+    assert t01_admin.not_checked(files) == []
