@@ -2,7 +2,9 @@
 
 PYTHONPATH can name the current folder, for example with an empty part. In a hostile project that
 folder may hold its own argparse.py. So take those folders out before anything else is imported.
-Python always loads `sys` and `os` itself when it starts. The commands of install.cmd and install.sh
+Python always loads `sys` and `os` itself when it starts, and for -m also a few more, such as
+`importlib`, `warnings` and `types`: this file can't stop those. So for somebody else's code, use
+`python -I -m breaksec`, or the installed command. The commands of install.cmd and install.sh
 are stricter: they start Python with -I, which ignores PYTHONPATH completely.
 """
 
