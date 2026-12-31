@@ -103,6 +103,16 @@ _HALTS = re.compile(
     r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthori[sz]ed|deny|reject|abort)"
     r"\w{0,20}\("
 )
+# What a `catch` can do to stop whoever called the function. `return` only ends the function.
+_THROWN = re.compile(
+    r"\bthrow\b|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthori[sz]ed|require"
+    r"|assert|ensure)\w{0,30}\("
+)
+_PASSES_ON = re.compile(
+    r"\bthrow\b|\bprocess\.exit\(|\bnext\(\s?\w"
+    r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)\("
+)
+_USES_ANSWER = re.compile(r"(?:[=(:?&|,!+\[<>-]|\b(?:return|yield))$")
 _ELSE = re.compile(r"[\s;]*else\b\s*")
 _SPACE = re.compile(r"[\s;]*")
 _CATCH = re.compile(r"\s*(?:catch\b\s*(?:\([^()]*\))?|finally\b)\s*(?=\{)")
@@ -226,6 +236,27 @@ def not_awaited(helper: Source, start: int, source: Source, at: int) -> bool:
     if re.search(r"(?:\bawait|\breturn|=>|\byield)[\s(!]*$", before) or after.startswith(".then"):
         return False
     return not re.search(r"\bPromise\.\w+\(\s*\[[^\[\]]*$", before)
+
+
+def answer_ignored(helper: Source, start: int, end: int, source: Source, at: int) -> bool:
+    """`await requireAdmin();`, where requireAdmin catches its own refusal and only returns.
+
+    A caller that looks at what it returns is fine. One that doesn't goes on after the refusal.
+    """
+    before = source.bare[max(at - 200, 0) : at].rstrip().removesuffix("await").rstrip()
+    if _USES_ANSWER.search(before):
+        return False
+    for opener in _tries(helper.bare):
+        close = helper.pairs.get(opener, opener) if start <= opener < end else 0
+        caught = _CATCH.match(helper.bare, close + 1) if close else None
+        if not caught or "catch" not in helper.bare[caught.start() : caught.end()]:
+            continue
+        if _PASSES_ON.search(helper.code, caught.end(), _body_end(helper, caught.end())):
+            continue  # `throw e` or redirect("/login") do stop the caller
+        refuses = _THROWN.search(helper.code, opener, close)
+        if refuses and first_change(helper, opener, close) == close:
+            return True
+    return False
 
 
 def first_change(source: Source, start: int, end: int) -> int:
@@ -381,6 +412,8 @@ class Access:
         if not helper or source.bare[at] == "<":
             return True
         other = parse(self.repo.files[helper[0]])
+        if answer_ignored(other, helper[1].start, helper[1].end, source, at):
+            return False
         return not not_awaited(other, helper[1].start, source, at)
 
     def sent_to(self, request: Request, path: str, at: int, name: str) -> frozenset[str]:
