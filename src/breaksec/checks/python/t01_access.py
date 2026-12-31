@@ -182,8 +182,8 @@ def _urls(stem: str, route: t.Route, prefixes: dict, mounts: dict) -> list[str]:
     """The address of a route, once for each place where its router is included."""
     owner = f"{stem}:router" if route.owner == "router" else route.owner
     own = prefixes.get(owner, "")
-    found = mounts.get(owner, []) + mounts.get(f"{stem}.py", [])
-    ways = [prefix + ("" if replaces else own) for _, _, prefix, replaces, _ in found[:20]]
+    found = mounts.get(owner, [])[:20] + mounts.get(f"{stem}.py", [])[:20]
+    ways = [prefix + ("" if replaces else own) for _, _, prefix, replaces, _ in found]
     return [way + route.url for way in ways or [own]]
 
 

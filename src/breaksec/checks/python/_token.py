@@ -57,17 +57,33 @@ def _options(node: ast.expr, tree: ast.Module, seen: tuple) -> bool | None:
 
 
 def _variable(name: str, tree: ast.Module, seen: tuple) -> bool | None:
-    """All that this file puts into the variable. One "off" is enough."""
-    found = []
+    """All that this file puts into the variable. One "off" is enough. Each name is worked out
+    once, so that a hostile file with many calls stays quick."""
+    if not hasattr(tree, "options"):
+        tree.options = _put_into(tree), {}
+    values, known = tree.options
+    if name not in known:
+        known[name] = None  # for variables that hold each other
+        found = [
+            _off(value) if is_entry else _options(value, tree, seen)
+            for is_entry, value in values.get(name, [])[:50]
+        ]
+        off = True in found
+        known[name] = True if off else None if None in found or not found else False
+    return known[name]
+
+
+def _put_into(tree: ast.Module) -> dict[str, list[tuple[bool, ast.expr]]]:
+    """name -> (is it one entry, the value) for `name = ..` and `name["verify_signature"] = ..`"""
+    found: dict[str, list[tuple[bool, ast.expr]]] = {}
     for node in t.everything(tree):
         if not isinstance(node, ast.Assign | ast.AnnAssign) or not node.value:
             continue
         for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-            if isinstance(target, ast.Name) and target.id == name:
-                found.append(_options(node.value, tree, seen))
-            elif isinstance(target, ast.Subscript) and t.dotted(target.value) == name:
-                if t.text_of(target.slice) == "verify_signature":
-                    found.append(_off(node.value))
-    if True in found:
-        return True
-    return None if None in found or not found else False
+            if isinstance(target, ast.Name):
+                found.setdefault(target.id, []).append((False, node.value))
+            elif isinstance(target, ast.Subscript) and t.text_of(target.slice) == (
+                "verify_signature"
+            ):
+                found.setdefault(t.dotted(target.value), []).append((True, node.value))
+    return found

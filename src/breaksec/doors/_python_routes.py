@@ -59,6 +59,7 @@ class Routes:
         self.reader, self.checks, self.app = reader, checks, reader.app
         self.parts: dict[Key, Part] = {}
         self.hooks: list[tuple[str, t.Function, str]] = []  # for all doors
+        self.known_ways: dict[Key, list[Way]] = {}  # many routes share one router
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(getattr(node, "value", None), ast.Call) and isinstance(
@@ -172,7 +173,9 @@ class Routes:
         text = self.app.text(path, route.args[0] if route.args else t.keyword(route, "path"))
         if not key and not (text or "").startswith("/"):
             return []  # @mock.patch("os.remove")
-        ways = list(islice(self._ways(key), _MAX_WAYS + 1)) if key else [("", [], [])]
+        if key and key not in self.known_ways:
+            self.known_ways[key] = list(islice(self._ways(key), _MAX_WAYS + 1))
+        ways = self.known_ways[key] if key else [("", [], [])]
         if len(ways) > _MAX_WAYS:
             self.reader.notes.append("NOT CHECKED: a router is included in too many ways")
         found = []
