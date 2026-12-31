@@ -573,7 +573,7 @@ def _other_servers(doors: _Doors) -> int:
     """How many files answer requests in a way that BREAK doesn't read, and list no route."""
     manifests = (p for p in doors.repo.files if PurePosixPath(p).name == "package.json")
     wrangler = any(_WORKER_PACKAGES & packages_in(doors.repo.files[p]) for p in manifests)
-    found = []
+    found, own = [], 0
     for path in doors.paths:
         # supabase/functions is listed already. Tools for developers are not part of the app.
         if "supabase/functions/" in path or is_test_code(path) or _TOOL.search(path):
@@ -588,9 +588,11 @@ def _other_servers(doors: _Doors) -> int:
         server = _SERVE.search(source.bare) or (
             _CREATE_SERVER.search(source.bare) and _NODE_HTTP.search(source.code)
         )
-        if netlify or worker or server or _PAGES_FUNCTION.search(source.bare):
+        if worker and "pathname" in source.code:
+            own += 1  # it answers some addresses itself, whatever it passes on
+        elif netlify or worker or server or _PAGES_FUNCTION.search(source.bare):
             found.append(path)
-    return _not_listed(doors, found)
+    return own + _not_listed(doors, found)
 
 
 def _not_listed(doors: _Doors, paths: list[str]) -> int:
@@ -639,6 +641,21 @@ def not_checked(repo: Repo) -> list[str]:
             "ONLY PARTLY CHECKED: BREAK could not read every page, route or action in "
             f"{len(doors.unread)} file(s), so some are not in this list"
         )
+    if any("initTRPC" in repo.files[path] for path in doors.paths):
+        notes.append("NOT CHECKED: the procedures of tRPC are not in this list")
+    if any(
+        re.search(r"(?m)^[ \t]*type\s+Mutation\b|\btypeDefs\b", repo.files[p]) for p in doors.paths
+    ):
+        notes.append("NOT CHECKED: GraphQL queries and mutations are not in this list")
+    return notes + other_gaps(repo)
+
+
+def other_gaps(repo: Repo) -> list[str]:
+    """The ways into an app that BREAK knows about but doesn't read. `doors` doesn't list them,
+    and `scan` doesn't check who can use them, so both say so."""
+    if not any(map(is_code, repo.files)):
+        return []
+    doors, notes = _doors_of(repo), []
     if found := _other_servers(doors):
         notes.append(
             f"NOT CHECKED: {found} file(s) answer requests without a framework that BREAK reads, "
@@ -646,15 +663,9 @@ def not_checked(repo: Repo) -> list[str]:
         )
     if found := _vercel_functions(doors):
         notes.append(
-            f"NOT CHECKED: {found} file(s) in api/ are not in this list. "
+            f"NOT CHECKED: {found} file(s) in api/ are not listed or checked. "
             "On Vercel, anyone can call them"
         )
-    if any("initTRPC" in repo.files[path] for path in doors.paths):
-        notes.append("NOT CHECKED: the procedures of tRPC are not in this list")
-    if any(
-        re.search(r"(?m)^[ \t]*type\s+Mutation\b|\btypeDefs\b", repo.files[p]) for p in doors.paths
-    ):
-        notes.append("NOT CHECKED: GraphQL queries and mutations are not in this list")
     manifests = [text for path, text in repo.files.items() if path.endswith("package.json")]
     if any(_OTHERS & packages_in(text) for text in manifests):
         notes.append(
