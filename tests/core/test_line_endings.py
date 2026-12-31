@@ -43,3 +43,18 @@ def answers(guard, use, end):
 @pytest.mark.parametrize("guard", GUARDS)
 def test_same_answer_with_windows_line_endings(guard, use):
     assert answers(guard, use, "\r\n") == answers(guard, use, "\n")
+
+
+ONE_LINE_GUARD = (
+    "const app = express();\nconst onlyBoss = (req, res, next) =>\n"
+    "  req.user?.role === 'boss-admin' ? next() : res.status(403).end();\n"
+    "app.delete('/api/admin/users', onlyBoss, async (req, res) => {\n"
+    "  await db.user.deleteMany();\n  res.end();\n});\n"
+)
+
+
+@pytest.mark.parametrize("trailing", ["", " ", "\r"], ids=["lf", "space", "crlf"])
+def test_an_arrow_whose_answer_is_on_the_next_line(trailing):
+    text = ONE_LINE_GUARD.replace("\n", f"{trailing}\n")
+    files = {"package.json": '{"dependencies": {"express": "5.0.0"}}', "server.js": text}
+    assert t01_admin.check(Repo(Path(), files)) == []

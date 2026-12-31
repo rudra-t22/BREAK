@@ -395,7 +395,7 @@ _CHOOSES = re.compile(
     r"\breturn\s*+(?:\(\s*+)?(?:<[^<>{}]{0,200}>\s*+){0,3}\{?((?:[^;{}<>\n?]|\?\.){1,200})\?(?![.?])"
 )
 # A helper may only answer yes or no, and so does next-auth's `authorized` callback.
-_ANSWERS = re.compile(r"(?:\breturn\s|=>\s(?!\{))((?:(?!=>)[^;{}\n]){1,300}==[^;{}\n]{1,200})")
+_ANSWERS = re.compile(r"(?:\breturn\s|=>\s++(?!\{))((?:(?!=>)[^;{}\n]){1,300}==[^;{}\n]{1,200})")
 _AUTHORIZED = re.compile(r"\bauthorized\s?[:(][^;]{0,100}?(?:=>|return)([^;\n]{0,300})")
 _PART = re.compile(r"(?:[^&|]|&(?!&)|\|(?!\|))+")
 _CALL = re.compile(r"\b([A-Za-z_]\w{0,80})\s?(?=\()|<([A-Z]\w{0,80})")
