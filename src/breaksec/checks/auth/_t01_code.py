@@ -100,6 +100,8 @@ class Source:
 
     def __init__(self, text: str) -> None:
         text = text.removeprefix("\ufeff")  # an invisible mark that some editors add
+        # Windows line endings: a space keeps every position, and no pattern has to know "\r"
+        text = text.replace("\r\n", " \n")
         tokens = _tokens(text)
         self.code = _blank(text, [token for token in tokens if token[2]])
         self.bare = _blank(text, tokens)
