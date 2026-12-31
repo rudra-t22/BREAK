@@ -9,10 +9,10 @@ from dataclasses import dataclass, replace
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
-from breaksec.doors._door import Does, Door
+from breaksec.doors._door import Does, Door, Reason
 from breaksec.doors._python_app import Assignment, targets
-from breaksec.doors._python_checks import Checks, make_door, share_personal
-from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, UNSURE, Gate, both
+from breaksec.doors._python_checks import Checks, door_of, make_door, share_personal
+from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, Gate, both, unsure
 from breaksec.doors._python_reader import Act, Env, Reader, Story, TooMuchCode
 
 _MAX_ADDRESSES = 5_000  # urls.py files that include each other could give endless ones
@@ -54,7 +54,8 @@ class Django:
                 if name == "LoginRequiredMiddleware":
                     self.around.append(LOGIN)
                 elif own and self.reader.refuses(file, ast.walk(own)):
-                    self.around.append(UNSURE)  # it stops some visitors at some addresses
+                    # It stops some visitors at some addresses.
+                    self.around.append(unsure(Reason.CHECK, file, own, name))
 
     # Which addresses are there?
 
@@ -73,7 +74,8 @@ class Django:
             try:
                 doors += self._doors(replace(a, url="/" + a.url.lstrip("/")))
             except (TooMuchCode, RecursionError):
-                doors.append(Door(a.url, "page", UNSURE.opens, Does.SHOWS, a.path, a.line))
+                gate = unsure(Reason.TOO_MUCH, a.path, a.view)
+                doors.append(door_of(gate, a.url, "page", Does.SHOWS, (a.path, a.line)))
         return doors
 
     def _module(self, path: str, node: ast.expr) -> str | None:
@@ -157,14 +159,18 @@ class Django:
             return self._class(a, *there)
         last = name.split(".")[-1]  # a view of a library
         does = max(_ready([last]).values(), default=None, key=list(Does).index)
-        gate = both(*self._around(a, Env("GET"), a.view)) if does else UNSURE
+        if does:
+            gate = both(*self._around(a, Env("GET"), a.view))
+        else:
+            gate = unsure(Reason.LIBRARY, a.path, a.view, last)
         if name.endswith("site.urls"):  # Django's admin site only lets staff in
             gate, does = CERTAIN, Does.DELETES
         elif last.startswith("PasswordChange"):
             gate, does = PERSONAL, Does.CHANGES
         elif _OPEN_PAGES.match(last):
             gate = OPEN
-        return [Door(a.url, "page", gate.opens, does or Does.SHOWS, a.path, a.line, gate.personal)]
+        does = does or Does.SHOWS
+        return [door_of(gate, a.url, "page", does, (a.path, a.line), gate.personal)]
 
     def _around(self, a: Address, env: Env, node: ast.AST) -> list[Gate]:
         """The middleware, and the decorators in urls.py"""
@@ -196,7 +202,7 @@ class Django:
             if rest:
                 given = marks.get("permission_classes")
                 listed = given.args[0] if isinstance(given, ast.Call) else None
-                gates.append(self._permissions(path, listed))
+                gates.append(self._permissions(path, listed, function))
             story = self.reader.read(path, function, {}, env)
             gate = both(*gates)
             found.append(make_door(env, a.url, not rest, gate, story, (path, function.lineno)))
@@ -214,7 +220,8 @@ class Django:
             self.reader.notes.append("NOT CHECKED: what the view sets of Django REST framework do")
             methods = []
         if not methods:
-            return [Door(a.url, "address", UNSURE.opens, Does.SHOWS, path, node.lineno)]
+            gate = unsure(Reason.LIBRARY, path, node, node.name)
+            return [door_of(gate, a.url, "address", Does.SHOWS, (path, node.lineno))]
         found = []
         for method in methods:
             env = Env(method, around=node)
@@ -226,7 +233,7 @@ class Django:
                 there = self.app.member(path, node, "permission_classes")
                 changed = self.app.method(path, node, "get_permissions")
                 given = there if there and not changed else (path, None)
-                gates.append(self._permissions(*given))
+                gates.append(self._permissions(*given, node))
             # self.request.user.orders.all(), or form.instance.owner = self.request.user
             steps = ("get_object", "get_queryset", "form_valid", "perform_create")
             helpers = [f for s in steps if (f := self.app.method(path, node, s))]
@@ -252,26 +259,32 @@ class Django:
                             self.checks.decorator(file, d, env) for d in part.decorator_list
                         )
                         if self.reader.refuses(file, t.walk(part)) or part.name == "as_view":
-                            yield UNSURE
+                            yield unsure(Reason.CHECK, file, part, part.name)
             elif re.search(r"View$|ViewSet$", item):
                 return
             elif item == "UserPassesTestMixin":
                 test = self.app.method(*parents[0], "test_func")
                 proof = self.reader.read(*test, {}, env).truthy if test else OPEN
-                yield UNSURE if proof == OPEN else proof
+                if proof == OPEN:
+                    proof = unsure(Reason.CHECK, *(test or parents[0]), "test_func")
+                yield proof
             elif item.endswith("Mixin") and w.CHECK_NAME.search(item):
                 if self.app.missing(file, item):
-                    yield UNSURE  # a check of this app that we can't read
+                    yield unsure(Reason.MISSING, file, parents[0][1], item)
                     continue
-                yield LOGIN if item == "LoginRequiredMixin" else _permission(item)
+                place = file, parents[0][1]
+                yield LOGIN if item == "LoginRequiredMixin" else _permission(item, *place)
 
-    def _permissions(self, path: str, given: ast.expr | None) -> Gate:
+    def _permissions(self, path: str, given: ast.expr | None, view: ast.AST) -> Gate:
         """[IsAuthenticated, IsOwner] of Django REST framework: all of them have to say yes. Without
         such a list, the settings decide."""
         listed = getattr(given, "elts", None)
-        if not listed or any(self.app.missing(path, t.dotted(p)) for p in listed):
-            return UNSURE
-        return both(*(_permission(w.last(p)) for p in listed))
+        if not listed:
+            return unsure(Reason.SETTINGS, path, given or view)
+        for p in listed:
+            if self.app.missing(path, t.dotted(p)):
+                return unsure(Reason.MISSING, path, p, w.last(p))
+        return both(*(_permission(w.last(p), path, p) for p in listed))
 
 
 def _ready(names: list[str]) -> dict[str, Does]:
@@ -284,11 +297,11 @@ def _ready(names: list[str]) -> dict[str, Does]:
     return found
 
 
-def _permission(name: str) -> Gate:
+def _permission(name: str, path: str, node: ast.AST) -> Gate:
     """A permission class or a mixin"""
     if name in ("AllowAny", "IsAuthenticated"):
         return OPEN if name == "AllowAny" else LOGIN
-    return CERTAIN if _CERTAIN.match(name) else UNSURE
+    return CERTAIN if _CERTAIN.match(name) else unsure(Reason.CHECK, path, node, name)
 
 
 def _clean(url: str) -> str:

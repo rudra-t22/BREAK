@@ -8,8 +8,18 @@ from dataclasses import replace
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
-from breaksec.doors._door import Does, Door
-from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both, either
+from breaksec.doors._door import Does, Door, Opens, Reason
+from breaksec.doors._python_gate import (
+    CERTAIN,
+    LOGIN,
+    OPEN,
+    Gate,
+    because,
+    both,
+    either,
+    least,
+    unsure,
+)
 from breaksec.doors._python_reader import Env, Reader, Reading, Story
 
 _LOGIN = re.compile(
@@ -47,13 +57,15 @@ class Checks:
         if _NOTHING.search(last) or not w.CHECK_NAME.search(last):
             return OPEN
         if self.app.missing(path, t.dotted(node)):
-            return UNSURE  # a check of this app that we can't read
+            return unsure(Reason.MISSING, path, node, last)  # a check of this app
         if _LOGIN.match(last):
             options = {k.arg: k.value for k in getattr(node, "keywords", [])}
             if "optional" in options:  # @jwt_required(optional=True)
                 return OPEN
             return CERTAIN if "role" in options and not w.only_ordinary(node) else LOGIN
-        return CERTAIN if _CERTAIN.match(last) and not w.only_ordinary(node) else UNSURE
+        if _CERTAIN.match(last) and not w.only_ordinary(node):
+            return CERTAIN
+        return unsure(Reason.CHECK, path, node, last)
 
     def own_decorator(self, path: str, function: t.Function, env: Env, depth: int) -> Gate:
         """It gets the page as its first argument. What is proven where it calls the page?"""
@@ -70,7 +82,9 @@ class Checks:
         # It is named like a check and it asks something, but we did not understand what.
         asks = any(isinstance(n, ast.If | ast.IfExp | ast.Raise) for n in ast.walk(function))
         doubt = gate == OPEN and w.CHECK_NAME.search(function.name) and (asks or not reached)
-        return UNSURE if doubt else gate
+        if doubt:
+            return unsure(Reason.CHECK, path, function, function.name)
+        return because(gate, Reason.ROLES, path, function.lineno, function.name)
 
     def test(self, path: str, node: ast.expr, env: Env) -> Gate:
         """user_passes_test(lambda user: user.is_staff), or with the name of a function"""
@@ -82,17 +96,18 @@ class Checks:
             gate = self.reader.read(*found, kinds, env).truthy
         else:
             gate = OPEN
-        return gate if gate != OPEN else UNSURE
+        return gate if gate != OPEN else unsure(Reason.CHECK, path, node, t.dotted(node))
 
     def hook(self, path: str, function: t.Function, watch: str, env: Env) -> Gate:
         """A middleware: what is proven where it calls the page (`watch`)? Or a function that Flask
         runs before each page: it goes on to the page only if this returns nothing."""
         story = self.reader.read(path, function, {}, env, watch, 1)
         empty = [g for v, g in story.returns if getattr(v, "value", v) is None]
-        gate = either(story.reached if watch else empty) if watch or empty else UNSURE
-        if gate == UNSURE and not self.reader.refuses(path, t.walk(function)):
+        doubt = unsure(Reason.CHECK, path, function, function.name)
+        gate = either(story.reached if watch else empty) if watch or empty else doubt
+        if gate == doubt and not self.reader.refuses(path, t.walk(function)):
             return OPEN  # it only treats some addresses in another way, such as their language
-        return gate
+        return because(gate, Reason.ROLES, path, function.lineno, function.name)
 
 
 def make_door(
@@ -115,11 +130,23 @@ def make_door(
     main = [a for a in acts if a.does is worst]
     inside = either(a.gate for a in main) if worst in (Does.CHANGES, Does.DELETES) else seen
     personal = gate.personal or inside.personal or any(a.personal or a.gate.personal for a in main)
-    opens = both(gate, inside).opens
-    if opens is OPEN.opens and w.URL_CODE.search(url):
-        opens = UNSURE.opens  # an invitation: only for people who have the link
+    gate = both(gate, because(inside, Reason.ROLES, *place))
+    if gate.opens is OPEN.opens and w.URL_CODE.search(url):
+        # An invitation: only for people who have the link
+        gate = because(Gate(Opens.UNSURE), Reason.LINK, *place)
     name, kind = (url, "page") if page and method == "GET" else (f"{method} {url}", "address")
-    return Door(name, kind, opens, worst, *place, personal)
+    return door_of(gate, name, kind, worst, place, personal)
+
+
+def door_of(
+    gate: Gate, name: str, kind: str, does: Does, place: tuple[str, int], personal: bool = False
+) -> Door:
+    """If it is not sure who can open the door, then also what BREAK does know, and why it stops."""
+    if gate.opens is not Opens.UNSURE:
+        return Door(name, kind, gate.opens, does, *place, personal)
+    gate = because(gate, Reason.CHECK, *place)
+    otherwise = least(gate.otherwise) if gate.otherwise else None
+    return Door(name, kind, gate.opens, does, *place, personal, least(gate), gate.why, otherwise)
 
 
 def answers(story: Story) -> Gate:

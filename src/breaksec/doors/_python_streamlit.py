@@ -8,9 +8,9 @@ from posixpath import basename, dirname, join, normpath
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
-from breaksec.doors._door import Door
+from breaksec.doors._door import Door, Reason
 from breaksec.doors._python_checks import make_door
-from breaksec.doors._python_gate import OPEN, UNSURE, Gate, both
+from breaksec.doors._python_gate import OPEN, Gate, both, unsure
 from breaksec.doors._python_reader import Env, Reader, Story, TooMuchCode
 
 
@@ -41,7 +41,7 @@ class Streamlit:
         pages = listed or [p for p in scripts if basename(dirname(p)) == "pages"]
         for path in filter(scripts.get, pages):
             # Which pages are in the menu may depend on who is asking.
-            gate = UNSURE if listed else OPEN
+            gate = unsure(Reason.MENU, path, scripts[path]) if listed else OPEN
             found.append(self._door(f"/{_title(path)}", path, scripts[path], gate))
         return found
 
@@ -56,10 +56,11 @@ class Streamlit:
         try:
             story = self.reader.read(path, script)
         except (TooMuchCode, RecursionError):
-            gate, story = both(gate, UNSURE), Story()
+            gate, story = both(gate, unsure(Reason.TOO_MUCH, path, script)), Story()
         asked = [w.words(n) for n in t.walk(script) if w.last(n) == "text_input"]
         if re.search(r"(?i)\bcode\b", " ".join(asked)) and "stop" in t.names(script):
-            gate = both(gate, UNSURE)  # it only goes on with the code of an invitation
+            # It only goes on with the code of an invitation.
+            gate = both(gate, unsure(Reason.LINK, path, script))
         line = next(filter(_calls, script.body)).lineno
         return make_door(Env("GET"), name, True, gate, story, (path, line))
 

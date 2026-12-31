@@ -13,7 +13,7 @@ class Opens(StrEnum):
     EVERYONE = "everyone"
     ACCOUNT = "account"  # anyone who has an account
     CERTAIN = "certain"  # only people with a role, or only the app's own server
-    UNSURE = "unsure"  # there is a check, but BREAK can't tell what it proves
+    UNSURE = "unsure"  # there is a check, but BREAK can't tell what it proves. See Door.why
 
 
 class Does(StrEnum):
@@ -25,6 +25,42 @@ class Does(StrEnum):
     DELETES = "deletes"
 
 
+class Reason(StrEnum):
+    """Why BREAK is not sure. The first ones are the most important: they doubt the login itself.
+    report.py has the sentence for each."""
+
+    WAY_IN = "way-in"  # the login has a second way in: for guests, or for development
+    LOGIN = "login-unclear"  # BREAK can't follow how the login finds the visitor
+    UNCHECKED = "token-unclear"  # a token is read, and maybe not checked
+    TOO_MUCH = "too-much-code"
+    MISSING = "code-not-found"
+    LINK = "secret-link"  # an invitation or a signed link, and no login
+    PERMISSION = "permission-unclear"  # it asks something about the visitor
+    STATE = "other-answer"  # some accounts get "409 conflict" instead of "not allowed"
+    ROLES = "different-roles"  # one way in for buyers and one for sellers
+    ADDRESS = "depends-on-address"
+    ELSEWHERE = "maybe-not-used"  # a check of an app that this door may not belong to
+    SETTINGS = "settings-decide"
+    MENU = "menu-decides"
+    LIBRARY = "ready-made"  # the door itself is code of a package
+    CHECK = "check-unclear"
+
+
+# With one of these, even "you need an account" would be a guess.
+DOUBTS_LOGIN = {Reason.WAY_IN, Reason.LOGIN, Reason.UNCHECKED}
+
+
+@dataclass(frozen=True)
+class Why:
+    """One reason, and the place of the code that BREAK could not judge."""
+
+    reason: Reason
+    path: str
+    line: int
+    name: str = ""  # the function, if it has a name. Text from the repo, so clean it first
+    more: int = 0  # for WAY_IN: how many other such ways the same function has
+
+
 @dataclass(frozen=True)
 class Door:
     name: str  # what the owner knows it by: "/harbour-office", "POST /api/boats", "table boats"
@@ -34,6 +70,10 @@ class Door:
     path: str
     line: int
     personal: bool = False  # the code or rule uses who is asking, such as "only my own orders"
+    # Only for doors that are UNSURE. Without them, the door is just "not sure".
+    at_least: Opens | None = None  # ACCOUNT: surely an account. EVERYONE: nothing is proven
+    why: tuple[Why, ...] = ()  # the most important one first
+    otherwise: Opens | None = None  # with Reason.WAY_IN: what all others need at least
 
     @property
     def look(self) -> str:

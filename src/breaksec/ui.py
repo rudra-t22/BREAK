@@ -151,22 +151,27 @@ class Screen:
                 continue
             style = f"bold {colours.get(who, 'magenta')}"
             self.console.print(_safe(f"{heading} ({len(group)})", style))
-            for door in group:
-                what = "" if door.does is Does.SHOWS else f"{door.does} data"
-                name = _safe(printable_name(report.door_name(door)))
-                row = Text.assemble("  ", name, "  ", (what, "dim"))
-                self.console.print(row)
-                if door.look:
-                    note = f"look at this: {door.look}"
-                    self.console.print(Padding(_safe(note, "bold yellow"), (0, 0, 0, 4)))
-                    self.console.print(
-                        Padding(_safe(report.door_place(door), "cyan"), (0, 0, 0, 4))
-                    )
+            unsure = who is Opens.UNSURE
+            for indent, row in report.unsure_doors(group) if unsure else ((2, d) for d in group):
+                if isinstance(row, Door):
+                    self._door(row, indent)
+                else:
+                    style = "bold" if indent == 2 else ""
+                    self.console.print(Padding(_safe(row, style), (0, 0, 0, indent)))
             self.console.print()
         self.console.print(Rule(style="dim"))
         for warning in warnings:
             self.console.print(_safe(f"! {report.for_github(printable_name(warning))}", "yellow"))
         self.console.print(_safe(f"{len(doors)} doors. {report.DOORS_NOTE}", "dim"))
+
+    def _door(self, door: Door, indent: int) -> None:
+        what = "" if door.does is Does.SHOWS else f"{door.does} data"
+        name = _safe(printable_name(report.door_name(door)))
+        self.console.print(Text.assemble(" " * indent, name, "  ", (what, "dim")))
+        if door.look:
+            place = _safe(report.door_place(door), "cyan")
+            for note in (_safe(f"look at this: {door.look}", "bold yellow"), place):
+                self.console.print(Padding(note, (0, 0, 0, indent + 2)))
 
     def finding(self, finding: Finding) -> None:
         if self.fancy:

@@ -10,10 +10,10 @@ from itertools import islice
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
-from breaksec.doors._door import Door, Opens
+from breaksec.doors._door import Door, Opens, Reason
 from breaksec.doors._python_app import Assignment, targets
 from breaksec.doors._python_checks import Checks, make_door, share_personal
-from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both
+from breaksec.doors._python_gate import OPEN, Gate, both, for_accounts, unsure
 from breaksec.doors._python_reader import Env, Reader, Story, TooMuchCode
 
 _APPS = {"Flask", "FastAPI", "Quart", "Starlette"}
@@ -60,6 +60,7 @@ class Routes:
         self.parts: dict[Key, Part] = {}
         self.hooks: list[tuple[str, t.Function, str]] = []  # for all doors
         self.known_ways: dict[Key, list[Way]] = {}  # many routes share one router
+        self.keeps_name: dict[int, bool] = {}  # see _surely_filled
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(getattr(node, "value", None), ast.Call) and isinstance(
@@ -218,12 +219,16 @@ class Routes:
                 gates += [self.dependency(file, d)[0] for file, d in checks]
                 asked = Env(method, url, endpoint)  # only the hooks look at the address
                 gates += [self.checks.hook(*h, asked) for h in hooks]
-                gates += [UNSURE for h in others if self.checks.hook(*h, env) != OPEN]
+                gates += [
+                    unsure(Reason.ELSEWHERE, h[0], h[1], h[1].name)
+                    for h in others
+                    if self.checks.hook(*h, env) != OPEN
+                ]
                 kinds, own = self.parameters(path, function)
                 story = self.reader.read(path, function, kinds, env)
                 gate = both(*gates, own)
             except (TooMuchCode, RecursionError):
-                gate, story = UNSURE, Story()
+                gate, story = unsure(Reason.TOO_MUCH, path, function, function.name), Story()
             found.append(make_door(env, url, page, gate, story, (path, function.lineno)))
         return share_personal(found)
 
@@ -261,16 +266,19 @@ class Routes:
         """(what is proven, what the value is) of Depends(x)."""
         wanted = call.args[0] if call.args else t.keyword(call, "dependency") or annotation
         if wanted is None or depth > 6:
-            return UNSURE, ""
+            return unsure(Reason.CHECK, path, call), ""
         found = self.app.find(path, t.dotted(wanted))
         if found and not isinstance(found[1], t.Function | ast.ClassDef):
             wanted = found[1]  # admin_only = require_role("admin"), bearer = HTTPBearer()
             found = self.app.find(found[0], t.dotted(wanted))
         if not found or not isinstance(found[1], t.Function | ast.ClassDef):
             if self.app.missing(path, t.dotted(wanted)):
-                return UNSURE if w.CHECK_NAME.search(w.last(wanted)) else OPEN, ""
-            return _library(wanted)
+                name = w.last(wanted)
+                check = w.CHECK_NAME.search(name)
+                return unsure(Reason.MISSING, path, call, name) if check else OPEN, ""
+            return _library(path, wanted)
         file, node = found
+        filled = ""
         made = isinstance(wanted, ast.Call)  # Depends(require_role("admin")): that makes the check
         if isinstance(node, ast.ClassDef):
             method = self.app.method(file, node, "__call__" if made else "__init__")
@@ -280,28 +288,48 @@ class Routes:
         elif made:
             inner = [n for n in node.body if isinstance(n, t.Function)]
             if not inner:
-                return UNSURE, ""
+                return unsure(Reason.CHECK, file, node, node.name), ""
+            filled = self._surely_filled(node, wanted)
             node = inner[-1]
         kinds, gate = self.parameters(file, node, depth + 1)
-        story = self.reader.read(file, node, kinds)
+        story = self.reader.read(file, node, kinds, filled=filled)
         gate = both(gate, self.reader.proof(file, node, story))
-        if gate.opens is CERTAIN.opens:
-            # get_current_user() may ask for one of several roles, and each account has one.
-            if w.CURRENT_USER.search(node.name) or (made and w.only_ordinary(wanted)):
-                gate = LOGIN
+        # get_current_user() may ask for one of several roles, and each account has one.
+        if w.CURRENT_USER.search(node.name) or (made and w.only_ordinary(wanted)):
+            gate = for_accounts(gate)
         # A function that only reads an unchecked token doesn't find the visitor.
         unproven = story.forged and story.passes.opens is Opens.EVERYONE
         visitor = gate != OPEN and not unproven and w.CURRENT_USER.search(node.name)
         return gate, "visitor" if visitor else story.kind
 
+    def _surely_filled(self, factory: t.Function, call: ast.Call) -> str:
+        """The name `permissions`, if require(*permissions) is called as require("close"). Python
+        makes a tuple of them, which can't lose anything unless the name gets a new value."""
+        several = factory.args.vararg
+        named = len([*factory.args.posonlyargs, *factory.args.args])
+        first, extra = call.args[:named], call.args[named:]
+        if any(isinstance(a, ast.Starred) for a in first):
+            return ""  # we can't count what a *list gives
+        if not several or all(isinstance(a, ast.Starred) for a in extra):
+            return ""
+        if id(factory) not in self.keeps_name:  # each once: many routes use the same one
+            nodes = list(ast.walk(factory))
+            used = [n for n in nodes if isinstance(n, ast.Name) and n.id == several.arg]
+            given = [n for n in nodes if isinstance(n, ast.arg) and n.arg == several.arg]
+            same = len(given) == 1 and all(isinstance(n.ctx, ast.Load) for n in used)
+            self.keeps_name[id(factory)] = same
+        return several.arg if self.keeps_name[id(factory)] else ""
 
-def _library(node: ast.expr) -> tuple[Gate, str]:
+
+def _library(path: str, node: ast.expr) -> tuple[Gate, str]:
     """A dependency that isn't in this repo"""
     last = w.last(node)
     if _TOKEN_LIBRARY.match(last):
         return OPEN, "token"  # it only asks that some token is there, not that it is right
     kind = "visitor" if w.CURRENT_USER.search(last) else ""
-    return UNSURE if w.CHECK_NAME.search(last) and "Form" not in last else OPEN, kind
+    if not w.CHECK_NAME.search(last) or "Form" in last:
+        return OPEN, kind
+    return unsure(Reason.LOGIN if kind else Reason.CHECK, path, node, last), kind
 
 
 def _depends(path: str, node: ast.AST | None) -> list[tuple[str, ast.Call]]:

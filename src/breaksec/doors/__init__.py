@@ -13,10 +13,10 @@ import pkgutil
 
 from breaksec.check_runner import run_checks
 from breaksec.coverage import not_covered
-from breaksec.doors._door import Does, Door, Opens
+from breaksec.doors._door import Does, Door, Opens, Reason, Why
 from breaksec.models import Repo
 
-__all__ = ["Does", "Door", "Opens", "find_doors"]
+__all__ = ["Does", "Door", "Opens", "Reason", "Why", "find_doors"]
 
 _ORDER = {who: number for number, who in enumerate(Opens)}
 

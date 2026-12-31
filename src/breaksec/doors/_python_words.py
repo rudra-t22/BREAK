@@ -7,8 +7,11 @@ import re
 from collections.abc import Iterable
 
 from breaksec.checks.python import _tree as t
-from breaksec.doors._door import Does
-from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, UNSURE, Gate
+from breaksec.doors._door import Does, Opens
+from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, Gate
+
+# The code asks for a detail of somebody who is logged in, but which people have it?
+_ONLY_SOME = Gate(Opens.UNSURE, account=True)
 
 # The visitor
 VISITOR = re.compile(
@@ -142,7 +145,7 @@ def about_visitor(field: str | None, truth: bool, forbids: bool) -> Gate:
     if not field or _ORDINARY.search(field):
         return LOGIN
     # Any other yes-or-no detail: is_warden, or `if not person["organiser"]: abort(403)`
-    return CERTAIN if forbids or field.startswith("is_") else UNSURE
+    return CERTAIN if forbids or field.startswith("is_") else _ONLY_SOME
 
 
 def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
@@ -157,7 +160,7 @@ def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
     if fixed or isinstance(other, ast.Constant):
         return CERTAIN
     if ROLE.search(field):
-        return UNSURE if other_kind else CERTAIN
+        return _ONLY_SOME if other_kind else CERTAIN
     # `user.id == user_id` with a number from the address: only the visitor's own page
     return PERSONAL if other_kind or re.search(r"(?i)id$|^(email|username|sub|)$", field) else LOGIN
 
