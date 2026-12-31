@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterator
 from functools import lru_cache
 
+from breaksec.checks.python import _token
 from breaksec.checks.python import _tree as t
 
 # Checks that only prove that somebody is logged in, not who they are.
@@ -25,6 +26,10 @@ _ROLE_FIELD = re.compile(r"(?i)(^|_)(role|roles|user_type|position)$")
 # People with these roles are ordinary visitors, so an address with this word is no staff area.
 _ORDINARY = {"user", "member", "customer", "student", "patient", "client", "guest", "active"}
 _ORDINARY |= {"owner", "author", "public", "published", "verified", "logged", "in", "authenticated"}
+_CHECKED = re.compile(  # these read a token; all but an unchecked jwt.decode also check it
+    r"(^|\.)(jwt\.decode|verify_id_token|verify_session_cookie|verify_oauth2_token"
+    r"|verify_jwt_in_request)$"
+)
 _DEPTH = 3  # how many checks that depend on other checks are followed
 
 
@@ -50,9 +55,12 @@ class App:
         self.aliases: dict[str, str] = {}  # Me = Annotated[User, Depends(x)]: "Me" -> "x"
         self.class_of: dict[int, ast.ClassDef] = {}  # the class around a method
         self._kinds: dict[str, str] = {}
+        self._file_of: dict[int, ast.Module] = {}  # function -> the file it is written in
+        self._forged: dict[int, bool] = {}
         for path, _, tree in trees:
             for node in t.everything(tree):
                 if isinstance(node, t.Function):
+                    self._file_of[id(node)] = tree
                     self.functions.setdefault(node.name, []).append((path, node))
                 elif isinstance(node, ast.ClassDef):
                     methods = (n for n in node.body if isinstance(n, t.Function))
@@ -100,7 +108,32 @@ class App:
             self._kinds[name] = self._find_kind(name, depth)
         return self._kinds[name]
 
+    def forged(self, function: t.Function, route_calls: list | tuple = (), depth: int = 0) -> bool:
+        """Does it take the visitor from a token whose signature nobody checks, itself or in a
+        function that it calls or depends on?"""
+        key = id(function)
+        if key not in self._forged:
+            self._forged[key] = False  # for functions that call each other in a circle
+            self._forged[key] = self._reads_unchecked(function, route_calls, depth)
+        return self._forged[key]
+
+    def _reads_unchecked(self, function: t.Function, route_calls, depth: int) -> bool:
+        tree = self._file_of[id(function)]
+        calls = [n for n in _pieces(function) if isinstance(n, ast.Call)]
+        decodes = [c for c in calls if _CHECKED.search(t.dotted(c))]
+        if decodes:  # it may read the header first and then check the signature
+            return all(_token.unchecked(c, tree) for c in decodes)
+        if depth >= _DEPTH:
+            return False
+        called = [t.dotted(c.func).split(".")[-1] for c in calls]
+        called = [name for name in called if len(self.functions.get(name, [])) == 1]
+        called += [name for _, name in self.dependencies(function, route_calls)]
+        inner = [f for name in called for _, f in self.functions.get(name, [])[:1]]
+        return any(self.forged(f, (), depth + 1) for f in inner)
+
     def _find_kind(self, name: str, depth: int) -> str:
+        if any(self.forged(f) for _, f in self.functions.get(name, [])[:3]):
+            return ""  # whatever its name says
         found = "login" if _LOGIN.match(name) else ""
         for _, function in self.functions.get(name, [])[:3]:
             nodes = _pieces(function)

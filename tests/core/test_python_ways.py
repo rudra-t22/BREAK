@@ -120,3 +120,136 @@ def test_django_addresses_included_twice_are_both_there():
         "POST /a/x",
         "POST /b/x",
     }
+
+
+# A token whose signature nobody checks
+
+HEAD = """
+from fastapi import FastAPI, Depends, Header, HTTPException
+import jwt
+app = FastAPI()
+"""
+ADMIN_ROUTE = """
+@app.delete("/admin/users")
+def wipe(who=Depends(dep), db=Depends(get_db)):
+    db.query(User).delete(); db.commit()
+"""
+ROLE_CHECK = """
+def dep(authorization: str = Header()):
+    p = DECODE
+    if p["role"] != "admin":
+        raise HTTPException(403)
+    return p
+"""
+UNCHECKED = [
+    'jwt.decode(authorization, options={"verify_signature": False})',
+    'jwt.decode(authorization, KEY, algorithms=["HS256"], options={"verify_signature": False})',
+    "jwt.decode(authorization, verify=False)",
+    "jwt.decode(authorization, KEY, False)",
+    "jwt.decode(authorization, options=dict(verify_signature=False))",
+    "jwt.decode(authorization, options=NO_CHECK)",
+    "jwt.decode(authorization, options=LATER)",
+    'jwt.decode(authorization, options={**NO_CHECK, "verify_exp": True})',
+]
+OPTIONS = 'NO_CHECK = {"verify_signature": False}\nLATER = {}\nLATER["verify_signature"] = False\n'
+CHECKED = [
+    'jwt.decode(authorization, KEY, algorithms=["HS256"])',
+    'jwt.decode(authorization, KEY, algorithms=["HS256"], options={"verify_exp": False})',
+    'jwt.decode(authorization, KEY, algorithms=["HS256"], options={"verify_signature": True})',
+    "jwt.decode(authorization, KEY, verify=True)",
+]
+
+
+def token_app(decode: str, more: str = "") -> dict[str, str]:
+    return {"main.py": HEAD + OPTIONS + ROLE_CHECK.replace("DECODE", decode) + more + ADMIN_ROUTE}
+
+
+@pytest.mark.parametrize("decode", UNCHECKED)
+def test_a_token_without_signature_check_proves_nothing(decode):
+    assert opens(token_app(decode))["DELETE /admin/users"] in ("unsure", "everyone")
+    assert admin_findings(token_app(decode))
+
+
+@pytest.mark.parametrize("decode", CHECKED)
+def test_a_checked_token_still_counts(decode):
+    assert opens(token_app(decode))["DELETE /admin/users"] == "certain"
+    assert not admin_findings(token_app(decode))
+
+
+def test_options_that_break_cannot_read_are_not_sure():
+    files = token_app("jwt.decode(authorization, KEY, options=settings.JWT_OPTIONS)")
+    assert opens(files)["DELETE /admin/users"] == "unsure"
+
+
+def test_reading_the_header_first_and_then_checking_is_fine():
+    decode = 'jwt.decode(authorization, keys[h["kid"]], algorithms=["RS256"])'
+    files = token_app(decode)
+    files["main.py"] = files["main.py"].replace(
+        "    p = ", "    h = jwt.decode(authorization, verify=False)\n    p = "
+    )
+    assert opens(files)["DELETE /admin/users"] == "certain"
+    assert not admin_findings(files)
+
+
+USER_FROM_HEADER = """
+def get_current_user(authorization: str = Header(), db=Depends(get_db)):
+    payload = jwt.decode(authorization, options={"verify_signature": False})
+    user = db.get(User, payload["sub"])
+    if not user:
+        raise HTTPException(401)
+    return user
+
+def dep(user=Depends(get_current_user)):
+    if user.role != "admin":
+        raise HTTPException(403)
+    return user
+"""
+
+
+def test_a_user_looked_up_from_an_unchecked_token_is_not_the_visitor():
+    files = {"main.py": HEAD + USER_FROM_HEADER + ADMIN_ROUTE}
+    assert opens(files)["DELETE /admin/users"] in ("unsure", "everyone")
+    assert admin_findings(files)
+
+
+def test_flask_unchecked_token_in_a_decorator_and_in_the_route():
+    code = """
+from flask import Flask, request, abort
+from functools import wraps
+import jwt
+app = Flask(__name__)
+def admin_required(f):
+    @wraps(f)
+    def inner(*a, **k):
+        data = jwt.decode(request.headers["Authorization"], options={"verify_signature": False})
+        if data["role"] != "admin":
+            abort(403)
+        return f(*a, **k)
+    return inner
+@app.post("/admin/a")
+@admin_required
+def a():
+    db.session.query(User).delete(); db.session.commit()
+@app.post("/admin/b")
+def b():
+    data = jwt.decode(request.headers["Authorization"], verify=False)
+    if data["role"] != "admin":
+        abort(403)
+    db.session.query(User).delete(); db.session.commit()
+"""
+    found = opens({"app.py": code})
+    assert found["POST /admin/a"] == "unsure"
+    assert found["POST /admin/b"] == "everyone"
+    assert len(admin_findings({"app.py": code})) == 2
+
+
+@pytest.mark.parametrize("where", ["APIRouter(dependencies=[Depends(dep)])", "APIRouter()"])
+def test_a_router_guard_that_reads_an_unchecked_token_is_none(where):
+    router = f'r = {where}\n@r.delete("/admin/x")\ndef x(db=Depends(get_db)):\n'
+    router += "    db.query(User).delete()\n"
+    more = "" if "dep" in where else ", dependencies=[Depends(dep)]"
+    code = HEAD.replace("FastAPI,", "FastAPI, APIRouter,")
+    code += ROLE_CHECK.replace("DECODE", "jwt.decode(authorization, verify=False)")
+    files = {"main.py": code + router + f"app.include_router(r{more})\n"}
+    assert admin_findings(files)
+    assert not admin_findings({"main.py": files["main.py"].replace("verify=False", "KEY")})

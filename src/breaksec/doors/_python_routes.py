@@ -10,7 +10,7 @@ from itertools import islice
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
-from breaksec.doors._door import Door
+from breaksec.doors._door import Door, Opens
 from breaksec.doors._python_app import Assignment, targets
 from breaksec.doors._python_checks import Checks, make_door, share_personal
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both
@@ -284,7 +284,9 @@ class Routes:
             # get_current_user() may ask for one of several roles, and each account has one.
             if w.CURRENT_USER.search(node.name) or (made and w.only_ordinary(wanted)):
                 gate = LOGIN
-        visitor = gate != OPEN and w.CURRENT_USER.search(node.name)
+        # A function that only reads an unchecked token doesn't find the visitor.
+        unproven = story.forged and story.passes.opens is Opens.EVERYONE
+        visitor = gate != OPEN and not unproven and w.CURRENT_USER.search(node.name)
         return gate, "visitor" if visitor else story.kind
 
 
