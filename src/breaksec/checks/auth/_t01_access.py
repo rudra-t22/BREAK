@@ -272,30 +272,42 @@ def answer_ignored(helper: Source, start: int, end: int, source: Source, at: int
     return False
 
 
+@lru_cache(maxsize=64)  # asked about many lines of the same function
+def _conditional_parts(source: Source, start: int, end: int) -> tuple[tuple[int, int], ...]:
+    """The parts of a function that run only if some condition says so."""
+    # Imported here: _js_code.py imports this file.
+    from breaksec.doors._js_code import elses, ifs
+
+    def halting(span: tuple[int, int]) -> bool:  # its first lines, so hostile files stay quick
+        return bool(_HALTS.search(source.code, span[0], min(span[1], span[0] + 1000)))
+
+    others = elses(source, start, end)
+    refusing = {condition for condition, _, other in others if halting(other)}
+    parts = [
+        body for c, body, _ in ifs(source, start, end) if c not in refusing and _says(source, c)
+    ]
+    parts += [other for c, body, other in others if not halting(body) and _says(source, c)]
+    return tuple(parts)
+
+
+def _says(source: Source, condition: tuple[int, int]) -> bool:
+    """Is this condition about something else than who or what is asking?"""
+    # Without strings and names of settings: `process.env.REQUIRE_ADMIN` says nothing
+    text = re.sub(r"process\.env\.\w+", "", source.bare[condition[0] : condition[1]][:500])
+    return not _ABOUT_THE_VISIT.search(text)
+
+
 def runs_sometimes(source: Source, at: int, start: int, end: int) -> bool:
     """Is the line at `at` behind a condition that says nothing about who or what is asking?
 
     `if (STRICT) await requireAdmin()`, `else`, `&&`, `? :`. A condition about the method, the
     address or the role is fine, and so is the other half of an `if` that turns people away.
     """
-    # Imported here: _js_code.py imports this file.
-    from breaksec.doors._js_code import choices, elses, ifs
+    from breaksec.doors._js_code import choices
 
-    def matters(condition: tuple[int, int]) -> bool:
-        # Without strings and names of settings: `process.env.REQUIRE_ADMIN` says nothing
-        text = re.sub(r"process\.env\.\w+", "", source.bare[slice(*condition)])
-        return not _ABOUT_THE_VISIT.search(text)
-
-    halting = lambda span: bool(_HALTS.search(source.code, *span))  # noqa: E731
-    others = elses(source, start, end)
-    refusing = {condition for condition, _, other in others if halting(other)}
-    for condition, body, _ in ifs(source, start, end):
-        if body[0] <= at < body[1] and condition not in refusing and matters(condition):
-            return True
-    for condition, body, other in others:
-        if other[0] <= at < other[1] and not halting(body) and matters(condition):
-            return True
-    return any(matters(condition) for condition, _ in choices(source, at, start))
+    if any(a <= at < b for a, b in _conditional_parts(source, start, end)):
+        return True
+    return any(_says(source, condition) for condition, _ in choices(source, at, start))
 
 
 def lets_the_unknown_pass(source: Source, opener: int, start: int, end: int) -> bool:
@@ -316,7 +328,7 @@ def lets_the_unknown_pass(source: Source, opener: int, start: int, end: int) -> 
             if any(
                 body[1] <= opener
                 and re.search(gone, source.code[slice(*condition)])
-                and _HALTS.search(source.code, *body)
+                and _HALTS.search(source.code, body[0], min(body[1], body[0] + 1000))
                 for condition, body, _ in ifs(source, start, end)
             ):
                 continue
@@ -464,13 +476,15 @@ class Access:
                 found = max(found, judge.condition(match.start(1), match.end(1)))
         for match in _IF.finditer(source.bare, start, end):
             level = judge.if_statement(match.end(), end)
-            late = (
-                match.start() > changes
-                or swallowed(source, match.start(), start, end)
-                or runs_sometimes(source, match.start(), start, end)
-                or lets_the_unknown_pass(source, match.end(), start, end)
-            )
-            found = max(found, min(level, Level.UNCLEAR) if late else level)
+            if level > Level.UNCLEAR:  # asked only then: hostile files have 50,000 ifs
+                late = (
+                    match.start() > changes
+                    or swallowed(source, match.start(), start, end)
+                    or runs_sometimes(source, match.start(), start, end)
+                    or lets_the_unknown_pass(source, match.end(), start, end)
+                )
+                level = Level.UNCLEAR if late else level
+            found = max(found, level)
         return found
 
     def _counts(self, path: str, name: str, at: int, start: int, end: int, changes: int) -> bool:
