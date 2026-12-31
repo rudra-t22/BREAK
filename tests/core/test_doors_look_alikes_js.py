@@ -103,7 +103,13 @@ def test_a_decoded_token_is_no_login(read, use):
     [(use, CERTAIN if use in ("membership", "role of the user", "role", "list") else ACCOUNT) for use in USES],
 )  # fmt: skip
 def test_a_verified_token_is_a_login(use, opens, helper):
-    assert only(app(VERIFIED, use, helper)).opens is opens
+    files = app(VERIFIED, use, helper)
+    (route,) = [path for path in files if "crates/[id]" in path]
+    # The door shows things of that same crew: only then the membership counts
+    files[route] = files[route].replace(
+        "findMany()", "findMany({ where: { yardId: (await params).id } })"
+    )
+    assert only(files).opens is opens
 
 
 def test_a_look_at_the_header_before_the_real_check():

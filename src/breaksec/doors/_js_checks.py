@@ -11,14 +11,15 @@ more strictly:
 
 `prove(expression, True)` answers: what do we know about the visitor if this expression is true?
 Whenever something looks like a check and BREAK can't follow it, the answer is WEAK: "unsure", with
-the reason and its line (`_js_pass.py`). `_js_address.py` reads lists of public addresses.
+the reason and its line (`_js_pass.py`). `_js_rules.py` reads conditions about the address, and
+`_js_teams.py` knows which team a membership is about.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import islice
 
 from breaksec.checks.auth._app_kind import packages_in
@@ -44,6 +45,8 @@ from breaksec.checks.auth._t01_code import (
 )
 from breaksec.checks.auth._t01_middleware import matcher_covers
 from breaksec.doors import _js_address as address
+from breaksec.doors import _js_rules as rules
+from breaksec.doors import _js_teams as teams
 from breaksec.doors._door import Reason, Why
 from breaksec.doors._js_address import Visit
 from breaksec.doors._js_code import (
@@ -65,7 +68,9 @@ from breaksec.doors._js_pass import (
     because,
     both,
     either,
+    for_team,
     forged,
+    member,
     others,
     reasons,
     way_in,
@@ -158,6 +163,15 @@ _ENV = re.compile(r"\b(?:process|Deno|import\.meta)\.env\b|\benv\.[A-Z]")
 _PUBLIC_KEY = re.compile(r"\b(?:NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|PUBLIC|NUXT_PUBLIC)_\w+")
 # KEY = process.env.KEY ?? "changeme": without the setting, everybody who reads the code knows it
 _SPARE_KEY = re.compile(r"\benv\b[\w.\[\]\"']{1,80}\s?(?:\|\||\?\?)\s?[\"'`][^\"'`\n]")
+# KEYS = [process.env.KEY, "dev"]: the same in a list, apart from the "," in .split(",")
+_SPLITS = re.compile(r"\.\s?(?:split|join)\([^()]{0,40}\)|\benv\[[^\[\]]{0,80}\]")
+_SPARE_TEXT = re.compile(r"[\"'`][^\"'`\n]{1,200}[\"'`]")
+# Anybody can send the right one of these: no secret, whatever it is compared with
+_NO_SECRET = re.compile(
+    r"(?i)(?<![a-z])(?:origin|referr?er|host(?:_?name)?|ips?|ip_?addr\w*|remote_?addr\w*|(?:user_?)?name"
+    r"|user_?id|country|region|version)(?![a-z])|forwarded|e-?mail|user-?agent"
+)
+_IS_SECRET = re.compile(r"(?i)key|secret|token|signature|passw|pwd|authorization|bearer|credential")
 _DEVELOPMENT = re.compile(r"NODE_ENV|VERCEL_ENV|\.env\.(?:DEV|PROD|MODE)\b")
 _FROM_CALLER = re.compile(r"(?i)header|query|body|cookie|auth|token|secret|key|signature|params")
 _PASSWORD = re.compile(
@@ -175,7 +189,10 @@ _LITERAL = re.compile(r"[\"'`][^\"'`$]*[\"'`]|\d+")
 _ID = re.compile(r"(?:(?<![a-z])(?:id|uid|sub|email|username)|I[dD]|Email|Name)[!)]*$")
 _OPERATOR = re.compile(r"[(\[{]|[!=]==?|\s[<>]=?\s|\s(?:in|instanceof)\s")
 _PATHNAME = re.compile(r"\b(?:pathname|nextUrl|path)\b|\breq(?:uest)?\.(?:url|originalUrl)\b")
-_ADDRESS = re.compile(r"[\"'`](/[^\"'`\n]{0,200})[\"'`]")
+_ROUTE_ENTRY = re.compile(  # jwt(...).unless({ path: [{ url: "/login", methods: ["POST"] }] })
+    r"\{\s*url\s*:\s*([^{}\[\],]{1,300}?)\s*(?:,\s*methods\s*:\s*\[([^\[\]]*)\]\s*)?,?\s*\}"
+)
+_ONLY_PARAMETER = re.compile(r"[^=(]{0,200}=\s*(?:async\s+)?(\w+)\s*=>")
 _METHOD = re.compile(r"\s*[\w.]{0,30}\bmethod\s?([!=])==?\s?[\"']([A-Z]+)[\"']\s*")
 
 # --- What happens next ---
@@ -223,6 +240,7 @@ _CALL = re.compile(
 )
 # getAuth().verifyIdToken(token): a check on what another call gave back
 _THEN_CHECKS = re.compile(r"\)\s?\.\s?(verifyIdToken|verifySessionCookie)\s?(?=\()")
+_PARAMETERS = re.compile(r"\([^()]{1,300}\)(?=\s*(?::[^=;{}()]{1,80})?=>)|\b\w+(?=\s*=>)")
 _CALLBACK = re.compile(r"\(([\w\s,]{1,80})\)\s*(?:=>|\{)")  # (err, user) =>
 _KEPT = re.compile(r"\b(?:const|let|var)\s+(\w+)\s*=\s*\Z")
 _KEYWORD = re.compile(r"async|if|for|while|switch|catch|return|function|await|typeof|new|super")
@@ -258,8 +276,6 @@ _FILLED_IN = re.compile(r"\$\{([^{}]{1,200})\}")
 _NAME = re.compile(r"(?<![\w.$])[A-Za-z_$][\w$]{0,80}")
 _NAMES = re.compile(r"(?<![\w.$])[A-Za-z_$][\w$]{0,80}(?:\??\.[A-Za-z_$][\w$]{0,80})?")
 _QUOTES = "\"'`"
-# Express: these leave out the part of the address where the router is mounted
-_ONLY_REST = re.compile(r"\breq(?:uest)?\.(?:path|url)\b|\bpath\b")
 # A switch in the settings of an app
 _SWITCH = re.compile(
     r"(?i)(?:demo|guest|dev(?:elopment)?|test|debug|kiosk|preview|maintenance|open)_?mode|is_?(?:dev|demo"
@@ -271,6 +287,8 @@ _ASSIGNED = re.compile(
     r"\b(?:const|let|var)\s+(\w{1,80}|\{(?:[^{}]|\{[^{}]{0,200}\}){0,500}\}|\[[^\[\]]{0,200}\])"
     r"(?:\s?:[^=\n;]{0,200})?\s?=(?![=>])\s*|(?<![\w.$?])(\w{1,80})\s=\s(?![=>])"
 )
+_FILLED_UP = re.compile(r"(?<![\w.$])(\w{1,80})\s?(?:\?\?|\|\|)=\s*")
+_INSTEAD = re.compile(r"\.\s?catch\(\s*\(?\w{0,40}\)?\s*=>\s*")  # getUser().catch(() => GUEST)
 _AWAIT = re.compile(r"[\s(!]*(?:await\s+)?[\s(]*(?:(?:Number|String|Boolean)\()?(?:await\s+)?")
 _GUEST_FLAG = re.compile(r"(?i)anonymous|guest")
 _GUEST = re.compile(r"(?i)(?:^|[._])(?:demo|guest|dev|fake|mock|test|anon|dummy|local)"
@@ -376,6 +394,13 @@ class Checks:
         # Express cuts the address in req.path. If there is another server too, we can't tell.
         self.only_express = "express" in packages and not packages & {"fastify", "hono", "koa"}
         self.asked_address = False  # did a check look at the address or the method?
+        # Express opens /Admin and /admin/ for the route /admin. Hono and Fastify don't, but they
+        # read %61 as "a". And in Hono, request.url is the whole address, with https://
+        servers = packages & {"fastify", "hono"}
+        self.ignores_case = "express" in packages or not servers
+        self.decodes, self.whole_url = bool(servers), "hono" in packages
+        self.reader = address.Reader()
+        self._rules: dict[tuple, tuple[bool, rules.Rule | None]] = {}
         self._guards: dict[tuple, Proof] = {}
         self._scopes: dict[tuple, Scope] = {}
         names: set[str] = set()
@@ -461,6 +486,18 @@ class Checks:
                 return self.only_decodes(file, call[1], deep + 1)
         return False
 
+    def rule(self, scope: Scope, start: int, end: int) -> tuple[bool, rules.Rule | None]:
+        """(is this condition about the address, what it says). None: BREAK can't read it."""
+        key = scope.path, scope.start, start, end, scope.given
+        if key not in self._rules:
+            text = scope.code[start:end]
+            names = {name[0] for name in islice(_NAME.finditer(scope.bare, start, end), 30)}
+            found = rules.read(scope, start, end)
+            about = found or _PATHNAME.search(text)
+            about = about or any(rules.address_of(scope, name) for name in names)
+            self._rules[key] = bool(about), found
+        return self._rules[key]
+
     def is_async(self, place: Place) -> bool:
         """Does this function give back a promise?"""
         if place not in self._async:
@@ -529,7 +566,7 @@ class Checks:
             parts = split(source, opener)
             wraps = spared[0].startswith("except")
             listed = parts[:1] if wraps else parts
-            spares = scope.lists_address(" ".join(source.code[a:b] for a, b in listed))
+            spares = scope.spares(listed, wraps)
             if spares:
                 return Pass.ANYONE
             inside = parts[1:] if wraps else [(start, spared.start())]
@@ -634,6 +671,8 @@ class Scope:
                 for name, (at, _) in zip(match[1].strip("[]").split(","), asked, strict=False):
                     if name.strip() in self.values:
                         self.values[name.strip()] = at, name.strip()
+        for match in islice(_FILLED_UP.finditer(self.code, self.start, self.end), MAX_LOOKS):
+            self.later.setdefault(match[1], []).append(match.end())  # user ??= GUEST
         for name in {name.partition(".")[0] for name in fixed}:
             # function needs(role = "mate"): this is no new value inside the function
             header = self.source.pairs.get(self.bare.find("(", self.start, self.end), self.start)
@@ -646,6 +685,24 @@ class Scope:
         self._open: list[Why] = []  # for _with_ways()
         self._asked: set[tuple] = set()  # what depends on the address of the door
         self._calls: list[tuple[str, int, int]] | None = None
+        self.names: dict[str, str] = {}  # for _js_teams.py: what the values are called
+
+    @cached_property
+    def spans(self) -> list[tuple[str, Span]]:
+        """Each name with the place of its value"""
+        return [(name, value) for name in self.values if (value := self.value(name))]
+
+    @cached_property
+    def parameters(self) -> set[str]:
+        """The words between the brackets of this function, and of those inside it"""
+        opener = self.bare.find("(", self.start, self.end)
+        closer = self.source.pairs.get(opener, opener)
+        is_function = re.match(
+            r"\)\s*(?::[^;(){}]{1,200})?(?:=>|\{)", self.bare[closer : closer + 250]
+        )
+        texts = [self.bare[opener:closer][:2000]] if is_function else []
+        texts += [m[0] for m in islice(_PARAMETERS.finditer(self.bare, self.start, self.end), 500)]
+        return {word for text in texts for word in re.findall(r"[A-Za-z_$][\w$]*", text)}
 
     def _is_new(self, name: str) -> bool:
         root = re.escape(name.partition(".")[0])
@@ -782,6 +839,9 @@ class Scope:
         bare, source, text = self.bare, self.source, self.code[start:end]
         if bare[start] == "(" and source.pairs.get(start) == end - 1:
             return self.prove(start + 1, end - 1, want)
+        if self.checks.rule(self, start, end)[1]:  # a list of public addresses, also with ||
+            says = self._address(start, end)[1]
+            return Pass.ANYONE if says is None or says is want else Pass.NOBODY
         for operator, all_needed in (("||", not want), ("&&", want), ("??", not want)):
             found = split_on(source, start, end, operator)
             if len(found) > 1:
@@ -814,7 +874,7 @@ class Scope:
         never = _EMPTY.fullmatch(text) or method and re.search("OPTIONS|HEAD", text)
         if never:  # `user.isAdmin ?? false`: false is never true. And OPTIONS is no real visit.
             return Pass.NOBODY if want else Pass.ANYONE
-        about_address, says = self._address(text)
+        about_address, says = self._address(start, end)
         if about_address:
             return Pass.ANYONE if says is None or says is want else Pass.NOBODY
         at = start
@@ -864,6 +924,8 @@ class Scope:
 
     def is_setting(self, start: int, end: int) -> bool:
         """Does a setting of the app decide this, such as DEMO_MODE, and nothing else?"""
+        if self.checks.rule(self, start, end)[1]:
+            return False  # all of it is about the address
         names = [match[0] for match in islice(_NAMES.finditer(self.bare, start, end), 10)]
         texts = [self.code[start:end], *(self.origin(name)[:300] for name in names)]
         if next(self.visitors_in(start, end), None):
@@ -872,72 +934,99 @@ class Scope:
             map(_SWITCH.search, names)
         )
 
-    def _address(self, text: str) -> tuple[bool, bool | None]:
-        """(is this about the address, is it true for this door). None if BREAK can't tell."""
-        name = re.match(r"\s*([\w$]+)\s*(?:\.\s*(?:some|includes|find|has|test)\s*)?\(", text)
-        listed = self.origin(name[1]) if name else ""
-        matcher = "createRouteMatcher" in listed
-        if not matcher and not _PATHNAME.search(text):
+    def _address(self, start: int, end: int) -> tuple[bool, bool | None]:
+        """(is this about the address, is it true for this door). None if BREAK can't tell: one
+        part of a condition or a list that it can't read is enough for that."""
+        about, rule = self.checks.rule(self, start, end)
+        if not about:
             return False, None
         self.checks.asked_address = True
         if not self.visit.url:
             return True, None
-        full, seen = self.visit.url, self.visit.seen
-        urls = [full]
-        if not matcher and _ONLY_REST.search(text) and seen != full:
-            # Express: req.path leaves out the part where the router is mounted. Fastify doesn't.
-            urls = [seen] if self.checks.only_express else [full, seen]
-        answers = {
-            None if u is None else self._covers(text, name, listed, matcher, u) for u in urls
-        }
-        return True, answers.pop() if len(answers) == 1 else None
+        found = self._holds(rule) if rule else self._helper_covers(start, end)
+        return True, found if found is None or not rule else found != rule.negated
 
-    def _covers(self, text: str, name, listed: str, matcher: bool, url: str) -> bool | None:
-        # [locale]/admin is /en/admin
-        urls = {url, re.sub(r"^/\[[^/]*\]", "", url) or "/"}
-        if matcher:
-            covers = [matcher_covers(a, u) for _, a in address.texts_in(listed) for u in urls]
-            return address.together(covers) if covers else None
-        called = re.match(r"\s*([\w$.]+)\s*\(", text)
-        if called and (places := self.checks.declared(self.path, called[1])):
-            return self._helper_covers(places[0], text)
-        for word in re.findall(r"(?:With|includes|match)\(\s*([\w.]+)\s*\)|===?\s*([\w.]+)", text):
-            if not _PATHNAME.search(word[0] or word[1]):
-                listed += self.origin(word[0] or word[1])
-        found = address.together([self.lists_address(text + listed, text, u) for u in sorted(urls)])
-        return found if found is None else found != ("!=" in text)
+    def _holds(self, rule: rules.Rule) -> bool | None:
+        """Does this rule count for the door that we look at, however its address is written?"""
+        visit, checks = self.visit, self.checks
+        kind, query = set(rule.kind.split()), "query" in rule.kind
+        if rules.UNREAD in kind or query and (visit.next or checks.whole_url):
+            return None
+        urls = {visit.url}
+        if visit.next:  # [locale]/admin is /en/admin
+            urls.add(re.sub(r"^/\[[^/]*\]", "", visit.url) or "/")
+        elif "rest" in kind and checks.ignores_case:
+            # Express: req.path leaves out the part where the router is mounted. Others don't.
+            urls = {visit.seen} if checks.only_express else {visit.url, visit.seen}
+        if None in urls:
+            return None
+        if rule.kind == rules.MATCHER:
+            covers = [
+                matcher_covers(e.pattern, u) if e else None for e in rule.entries for u in urls
+            ]
+            return address.together(covers)
+        answers = {address.together(self._covers(rule, url, kind, query)) for url in urls}
+        return answers.pop() if len(answers) == 1 else None
 
-    def lists_address(self, listed: str, how: str = "", url: str = "") -> bool | None:
-        """Is the address of this door in a list such as ["/login", /^\\/public/]? `how`: the code
-        that compares them."""
-        url, method = url or self.visit.url, self.visit.method
-        if not url:
+    def _covers(self, rule: rules.Rule, url: str, kind: set[str], query: bool) -> list[bool | None]:
+        visit, checks = self.visit, self.checks
+        ways = [url]
+        if not visit.plain and not visit.next:
+            raw = checks.decodes and (query or "url" in kind)
+            ways = address.spellings(url, checks.ignores_case, raw)
+        if "lower" in kind:
+            ways = list(dict.fromkeys(way.lower() for way in ways))
+        query = query and not visit.plain
+        return [checks.reader.covers(e, ways, query) if e else None for e in rule.entries]
+
+    def spares(self, parts: list[Span], is_list: bool) -> bool | None:
+        """Is this door in except("/login", ...) or .unless({ path: ["/login"] })?"""
+        url, method = self.visit.url, self.visit.method
+        if not url or not parts:
             return None
-        texts, patterns = address.texts_in(listed), address.patterns_in(listed)
-        if "endsWith" in how or re.search(r"\bRegExp\s*\(", listed) or not texts and not patterns:
-            return None
-        inside = re.search(r"\b(?:path|url|originalUrl|pathname)\s*\??\.\s*includes\(", how)
-        answers = [address.fits(*pattern, url) for pattern in patterns]
-        for verb, text in texts:
-            if verb and method and verb != method:
+        listed = parts[0]
+        if not is_list:
+            values = values_in(self.source, listed[0]) if self.bare[listed[0]] == "{" else {}
+            if set(values) != {"path"}:
+                return None
+            listed = values["path"]
+        answers: list[bool | None] = []
+        for code in rules.listed(self, *listed):
+            methods = ""
+            if route := _ROUTE_ENTRY.fullmatch(code):
+                code, methods = route[1], route[2] or ""
+            text, pattern = address.text_in(code), address.pattern_in(code)
+            if methods and method and method not in re.findall(r"[A-Z]+", methods):
                 answers.append(False)
-            elif "startsWith" in how:
-                answers.append(address.starts_with(url, text))
-            elif inside:
-                answers.append(None if text not in url else True)
+            elif pattern:
+                answers.append(self.checks.reader.fits(*pattern, url))
             else:
-                answers.append(address.equals(url, text))
+                answers.append(None if text is None else address.equals(url, text))
         return address.together(answers)
 
-    def _helper_covers(self, place: Place, text: str) -> bool | None:
+    def _helper_covers(self, start: int, end: int) -> bool | None:
         """isPublic(req.path), where isPublic is a short function of this app"""
-        other = self.checks.scope(place, visit=self.visit)
-        if place[0] == self.path and place[1] <= self.start < place[2]:
+        call = _CALL.match(self.bare, start, end)
+        places = self.checks.declared(self.path, call[1]) if call and call[1] else []
+        if len(places) != 1 or self.source.pairs.get(call.end()) != end - 1:
             return None
-        found = other.only_answer()
-        if not found or not _PATHNAME.search(other.code, *found):
-            return None  # it calls the address p, or it does more than one thing
-        truth, lie = (other.prove(*found, want) for want in (True, False))
+        file, begin, stop = places[0]
+        if file == self.path and begin <= self.start < stop:
+            return None
+        other = parse(self.checks.repo.files[file])
+        only = _ONLY_PARAMETER.match(other.bare, begin, stop)  # (p) => and p =>
+        names = [only.span(1)] if only else split(other, other.bare.find("(", begin, stop))
+        given = set()
+        for value, name in zip(split(self.source, call.end()), names, strict=False):
+            kind = rules.address_of(self, self.code[slice(*value)])
+            word = re.match(r"\w+", other.code[slice(*name)])
+            if kind and word:
+                given.add(f"@{word[0]}:{kind}")
+        helper = self.checks.scope(places[0], frozenset(given), self.visit)
+        found = helper.only_answer()
+        if not found:
+            return None  # it does more than one thing
+        truth, lie = (helper.prove(*found, want) for want in (True, False))
         if Pass.NOBODY in (truth, lie) and truth != lie:
             return lie == Pass.NOBODY
         return None
@@ -999,13 +1088,11 @@ class Scope:
         knows, sources = [self.login(*left), self.login(*right)], [self.origin(a), self.origin(b)]
         level = max(knows)
         if any(map(_ENV.search, sources)):  # compared with a secret that only the server knows
-            other = sources[0] if _ENV.search(sources[1]) else sources[1]
-            asks = level >= Pass.ACCOUNT or claimed or _FROM_CALLER.search(other)
-            if asks and any(map(_PUBLIC_KEY.search, sources)):
-                return because(Pass.WEAK, self.why(Reason.UNCHECKED, left[0]))
-            if asks and any(map(_SPARE_KEY.search, sources)):
-                return way_in(Pass.CERTAIN, self.why(Reason.WAY_IN, left[0]))
-            return Pass.CERTAIN if asks else Pass.ANYONE
+            sent, ours = (a, b) if _ENV.search(sources[1]) else (b, a)
+            if level >= Pass.ACCOUNT and not claimed:
+                return Pass.CERTAIN  # user.email === process.env.OWNER_EMAIL
+            asks = claimed or _FROM_CALLER.search(self.origin(sent))
+            return self._secret(sent, ours, left[0]) if asks else Pass.ANYONE
         if re.search(rf"(?:\|\||\?\?)\s*{re.escape(b)}", sources[0]):  # user.role ?? "captain"
             return because(Pass.UNKNOWN, self.why(Reason.PERMISSION, left[0]))
         if _ROLE.search(a) or _ROLE.search(b):
@@ -1018,6 +1105,21 @@ class Scope:
             return Pass.CERTAIN if special and not common else Pass.ACCOUNT
         me = a if knows[0] >= knows[1] else b
         return Pass.OWNER if _ID.search(a) or _ID.search(b) or me.isidentifier() else Pass.ACCOUNT
+
+    def _secret(self, sent: str, ours: str, at: int, is_list: bool = False) -> Proof:
+        """The caller sent the same text as in our settings. Is that a secret, or something that
+        everybody knows, such as the address of the website?"""
+        sent, made = f"{sent} {self.origin(sent)}", f"{ours} {self.origin(ours)}"
+        if ours in self.values and self.values[ours][1][0] == "{":  # { KEY = "dev" } = process.env
+            spare = re.search(rf"\b{re.escape(ours)}\s*=\s*[\"'`][^\"'`]", self.values[ours][1])
+            made += " env.KEY || 'x'" if spare else ""
+        if _NO_SECRET.search(sent) or not _IS_SECRET.search(f"{sent} {made}"):
+            return because(Pass.WEAK, self.why(Reason.UNCHECKED, at))
+        if _PUBLIC_KEY.search(made):
+            return because(Pass.WEAK, self.why(Reason.UNCHECKED, at))
+        if _SPARE_KEY.search(made) or is_list and _SPARE_TEXT.search(_SPLITS.sub("", made)):
+            return way_in(Pass.CERTAIN, self.why(Reason.WAY_IN, at))
+        return Pass.CERTAIN
 
     def login(self, start: int, end: int) -> Proof:
         """Like who(), but a second way into the login is only noted: see _with_ways()."""
@@ -1061,26 +1163,29 @@ class Scope:
             return True
         return ".from(" in text and not _PICKS_ROW.search(text)
 
-    def _is_membership(self, start: int, end: int, counted: bool = False) -> bool:
+    def _membership(self, start: int, end: int, counted: bool = False) -> Proof | None:
         """Is this one row that says that the visitor belongs to one team, board or project?
 
         db.membership.findFirst({ where: { teamId, userId: user.id } }). Somebody made this row for
         this person and this team, so it is more than a login. If all of it comes from the visitor
         (`teamId: user.teamId`), everybody has such a row. An empty list is "true" too, so for a
-        list somebody has to look at what is in it (`counted`).
+        list somebody has to look at what is in it (`counted`). The answer remembers which team.
         """
         text = self.code[start:end]
         if not counted and _MANY.search(text) and not _ONE.search(text):
-            return False
+            return None
         if not _QUERY.search(text) or not _MEMBERS.search(text) or _WRITES.search(text):
-            return False
+            return None
+        if teams.is_no_member(text):
+            return None
         mine = [
             (a, b) for a, b in self.visitors_in(start, end)
             if self.is_id(a, b) and self._is_checked(a, b)
             and not _INVITED_BY.search(self.code[max(a - 60, start) : a])
         ]  # fmt: skip
         if not mine or any(self._sent(*me) for me in mine):
-            return False
+            return None
+        named: list[str] = []  # how the query names the team
         for key in islice(_KEY_VALUE.finditer(self.code, start, end), 40):
             name = next(filter(None, key.groups()))
             if _PERSON_KEY.search(name):
@@ -1091,20 +1196,30 @@ class Scope:
             value = self.code[at:stop].strip()
             if value and not _LITERAL.fullmatch(value) and not _EMPTY.fullmatch(value):
                 if not any(a < stop and at < b for a, b in mine):
-                    return True
-        return self._sql_membership(start, end, mine)
+                    named.append(value)
+        named = named or self._in_sql(start, end, mine)
+        return member(teams.team_of(self, named, start)) if named else None
 
-    def _sql_membership(self, start: int, end: int, mine: list[Span]) -> bool:
-        """`... where team_id = $1 and user_id = $2`, [teamId, user.id]"""
+    def _in_sql(self, start: int, end: int, mine: list[Span]) -> list[str]:
+        """teamId, in `... where team_id = $1 and user_id = $2`, [teamId, user.id]"""
         keys = [k for k in _SQL_KEY.findall(self.code[start:end]) if not _PERSON_KEY.search(k)]
         opener = self.bare.find("[", start, end)
         if not keys or opener < 0:
-            return False
-        return any(
-            not any(a < stop and at < b for a, b in mine)
-            and not _LITERAL.fullmatch(self.code[at:stop].strip())
+            return []
+        return [
+            self.code[at:stop]
             for at, stop in split(self.source, opener)
-        )
+            if not any(a < stop and at < b for a, b in mine)
+            and not _LITERAL.fullmatch(self.code[at:stop].strip())
+        ]
+
+    def _in_list(self, listed: str) -> Proof:
+        """team.members.some(...), memberIds.includes(user.id), team.roles[user.id]"""
+        if self._from_caller(listed):
+            return Pass.WEAK
+        holder = re.match(r"\W*([\w$]+(?:\??\.[\w$]+)*)", listed)
+        name = holder[1] if holder else ""
+        return member(teams.team_of(self, [name.rpartition(".")[0].rstrip("?") or name]))
 
     def _claimed(self, text: str) -> bool:
         texts = text, self._root(text)
@@ -1119,14 +1234,17 @@ class Scope:
         """A term without a comparison: `user`, `me.isVet`, `isAdmin(user)`, `list.includes(x)`."""
         if cast := _CAST.search(self.bare, start, end):  # getUser() as Member
             return self.prove(start, cast.start(), want)
+        if want and (guest := self._instead(start, end)):
+            level = self.prove(start, guest[0], want)
+            return way_in(level, guest[1]) if level >= Pass.ACCOUNT else level
         if start not in self._waited and self.is_promise(start, end):
             return Pass.ANYONE if want else Pass.NOBODY
         text, opener = self.code[start:end], self.bare.find("(", start, end)
         keyed = _BY_KEY.fullmatch(text)  # board.roles[user.id]
         if want and keyed and self.is_who(start + keyed.start(2), start + keyed.end(2)):
-            return Pass.WEAK if self._from_caller(keyed[1]) else Pass.MEMBER
-        if want and self._is_membership(start, end):
-            return Pass.MEMBER
+            return self._in_list(keyed[1].rstrip("?!."))
+        if want and (found := self._membership(start, end)) is not None:
+            return found
         if opener > 0 and re.search(r"\.(?:includes|has|some|find)\s?$", self.bare[start:opener]):
             return self._with_ways(self._listed, start, opener) if want else Pass.ANYONE
         call = _CALL.match(self.bare, start, end)
@@ -1134,8 +1252,10 @@ class Scope:
             return self._called(call[1], start, end, want)
         root = re.match(r"([A-Za-z_$][\w$]*)([\w$.?!\[\]\"']*)", text)
         if not root:  # { user, role }
-            is_visitor = text[:1] == "{" and next(self.visitors_in(start, end), None)
-            return Pass.ACCOUNT if want and is_visitor else Pass.ANYONE
+            named = list(self.visitors_in(start, end)) if want and text[:1] == "{" else []
+            if any(self._is_checked(*who) for who in named):
+                return Pass.ACCOUNT
+            return because(Pass.WEAK, self.why(Reason.UNCHECKED, start)) if named else Pass.ANYONE
         rest, value, level = re.sub(r"[?!]|\[0\]", "", root[2]), self.value(root[1]), Pass.ANYONE
         fields = value and (rest or self.values[root[1]][1][0] in "{[")
         if fields and self.is_promise(*value):  # a promise has no .user
@@ -1148,8 +1268,8 @@ class Scope:
                     return Pass.CERTAIN  # the row that says that this visitor is an admin
                 counted = "[0]" in root[2] or "ength" in rest or "Count" in rest
                 counted = counted or self.values[root[1]][1][0] == "["  # const [row] = ...
-                if self._is_membership(*value, counted):
-                    return Pass.MEMBER
+                if (found := self._membership(*value, counted)) is not None:
+                    return found
             names = self.values[root[1]][1]
             if not rest and names[0] not in "{[":
                 found = self.prove(*value, want)
@@ -1217,10 +1337,15 @@ class Scope:
         for place in self.checks.declared(self.path, name):
             other = self.checks.scope(place, self.given_to(start, end, place))
             key = "answer", want, field
-            level = both(level, other.once(key, lambda other=other: other.answer(want, field)))
+            found = other.once(key, lambda other=other: other.answer(want, field))
+            level = both(level, self._from_helper(found, at, end, place))
             if level and self._never_awaited(place, at):  # a promise is always "true"
                 return at_most_weak(level, self.why(Reason.CHECK, at, name))
         return level
+
+    def _from_helper(self, found: Proof, at: int, end: int, place: Place) -> Proof:
+        """needMember(teamId, user): the team has another name here than in the helper"""
+        return for_team(found, lambda team: teams.seen_by_caller(self, at, end, place, team))
 
     def _never_awaited(self, helper: Place, at: int) -> bool:
         """if (!isAdmin(user)) ..., where isAdmin is async"""
@@ -1253,9 +1378,10 @@ class Scope:
         if (rights := self._rights(start, opener, fixed)) is not None:
             return rights
         if _ENV.search(self._list_in(listed)) and self._comes_with_request(value):
-            return Pass.CERTAIN  # KEYS.includes(req.get("x-api-key")): a list of secrets
+            # KEYS.includes(req.get("x-api-key")): is it a list of secrets?
+            return self._secret(value, self._list_in(listed, words=True), start, is_list=True)
         if _MEMBER_LIST.search(self._list_in(listed, words=True)) and self.is_who(*inside):
-            return Pass.WEAK if self._from_caller(listed) else Pass.MEMBER
+            return self._in_list(self._list_in(listed, words=True))
         if self._claimed(value) or level < Pass.ACCOUNT:
             return min(level, Pass.WEAK)
         if re.search(r"(?i)email$", value) and re.search(r"(?i)admin|staff|allow", listed):
@@ -1335,10 +1461,20 @@ class Scope:
             parts = split_on(self.source, start, end, operator)
             if len(parts) > 1:
                 return because(self._someone(parts), why)
+        if guest := self._instead(start, end):
+            level = self.who(start, guest[0])
+            return way_in(level, guest[1]) if level >= Pass.ACCOUNT else level
         halves = self._halves(start, end)
         if any(self.is_made_up(*half) for half in halves):  # DEMO ? DEMO_USER : await getUser()
             return because(self._someone(halves), why)
         return because(self._who(start, end), why)
+
+    def _instead(self, start: int, end: int) -> tuple[int, Why] | None:
+        """Where `.catch(() => GUEST)` starts: if the login fails, somebody made up comes in"""
+        caught = _INSTEAD.search(self.bare, start, end)
+        if caught and self.is_made_up(caught.end(), expression_end(self.source, caught.end(), end)):
+            return caught.start(), self.why(Reason.WAY_IN, caught.start())
+        return None
 
     def _someone(self, parts: list[Span]) -> Proof:
         """One of these values is the visitor. Is one of them made up?"""
@@ -1357,12 +1493,16 @@ class Scope:
         if start not in self._waited and self.is_promise(start, end):
             return because(Pass.WEAK, self.why(Reason.CHECK, start))
         if verified or _LOOKS_UP.search(text) or self.checks.visitor.match(self.code, first):
-            own = _CALL.match(self.bare, first, end)  # our own getSession() may have a way in
+            own = _CALL.match(self.bare, first, end)  # our own getUser() may read a plain cookie
             if not verified and own and own[1] and self.checks.declared(self.path, own[1]):
                 level = self._proves(own[1], start, end, True)
-                if others(level) or not _LOOKS_UP.search(f"{own[1]}("):
-                    return level if others(level) else Pass.ACCOUNT  # client().auth.getUser(token)
-                return min(level or Pass.WEAK, Pass.ACCOUNT)  # our own getSession()
+                if others(level):
+                    return level
+                stop = self.source.pairs.get(own.end(), own.end())
+                named = _LOOKS_UP.search(f"{own[1]}()")
+                if not named or _LOOKS_UP.search(self.code, stop, end):
+                    return Pass.ACCOUNT  # client().auth.getUser(token)
+                return min(level or Pass.WEAK, Pass.ACCOUNT)
             return Pass.ACCOUNT
         root, call = _NAME.match(self.bare, first, end), _CALL.match(self.bare, first, end)
         if root and self._is_given(root[0], start):
@@ -1601,10 +1741,10 @@ class Scope:
                 conditions += [c for c, inner, _ in self.elses if inner == body]
         for condition in conditions:
             # `if (SECRET && signature)` is no setting: who sends no signature isn't checked
-            if all(self.is_setting(*part) for part in self._parts(condition)):
+            if all(self.is_setting(*part) for part in self.parts(condition)):
                 return way_in(found, self.why(Reason.WAY_IN, condition[0]))
         for condition in conditions:
-            if self._address(self.code[slice(*condition)])[0]:
+            if any(self._address(*part)[0] for part in self.parts(condition)):
                 return at_most_weak(found, self.why(Reason.ADDRESS, condition[0]))
         return at_most_weak(found, self.why(Reason.CHECK, conditions[0][0] if conditions else at))
 
@@ -1677,8 +1817,11 @@ class Scope:
             if found and (runs := self.runs(start, skip)) is not None:
                 if runs:
                     level = both(level, found)
-                elif self.checks.by_name(name, "") is not Pass.ANYONE or self._way(start):
-                    sometimes.append(self._sometimes(found, start))
+                else:
+                    doubt = self._sometimes(found, start)
+                    by_address = reasons(doubt)[:1] and reasons(doubt)[0].reason is Reason.ADDRESS
+                    if self.checks.by_name(name, "") or others(doubt) or by_address:
+                        sometimes.append(doubt)
         for used in _MIDDLEWARE.finditer(self.bare, self.start, self.end):  # TanStack Start
             for start, end in split(self.source, used.end()):
                 level = both(level, self.checks.guard(self.path, start, end, self.visit))
@@ -1694,7 +1837,10 @@ class Scope:
         if mode != "handler" and (unchecked := self._unchecked_visitor()):
             return unchecked
         made_up = self._made_up_visitors() if level and mode != "handler" else []
-        return way_in(level, *made_up) if made_up else level
+        level = way_in(level, *made_up) if made_up else level
+        if mode == "handler":
+            return level
+        return for_team(level, lambda team: teams.handed_on(self, team, mode == "guard"))
 
     def _without_dead_half(self, body: Span) -> str:
         """`return optional ? next() : refuse()`, where the caller said that nothing is optional"""
@@ -1707,11 +1853,6 @@ class Scope:
         halves = split_on(self.source, chosen.end(), stop, ":")
         a, b = halves[bool(not _EMPTY.fullmatch(value))] if len(halves) == 2 else (0, 0)
         return text[: max(a - body[0], 0)] + " " * (b - a) + text[max(b - body[0], 0) :]
-
-    def _way(self, at: int) -> bool:
-        """Does a setting decide if this line runs?"""
-        found = self._sometimes(Pass.ACCOUNT, at)
-        return others(found) is not None
 
     def _made_up_visitors(self) -> list[Why]:
         """if (DEMO) req.user = DEMO_USER: middleware that lets somebody in without a login"""
@@ -1785,10 +1926,13 @@ class Scope:
             return found
         if not conditions:
             return None
-        if all(self.prove(*c, not want) is Pass.NOBODY for c, want in conditions):
+        # Who writes /LOGIN instead of /login has to log in, but the usual visitor doesn't
+        usual = self.visit._replace(plain=bool(self.visit.url))
+        usual = self.checks.scope((self.path, self.start, self.end), self.given, usual)
+        if all(usual.prove(*c, not want) is Pass.NOBODY for c, want in conditions):
             return Pass.ANYONE  # a public address
-        parts = [part for c, _ in conditions for part in self._parts(c)]
-        if any(self._address(self.code[a:b]) == (True, None) for a, b in parts):
+        parts = [part for c, _ in conditions for part in self.parts(c)]
+        if any(self._address(*part) == (True, None) for part in parts):
             return because(Pass.WEAK, self.why(Reason.ADDRESS, conditions[0][0][0]))
         if any(self.is_setting(*c) for c, _ in conditions):
             return None
@@ -1802,7 +1946,7 @@ class Scope:
             return Pass.ANYONE  # `if (!token) return next()`: here a login is optional
         return because(Pass.WEAK, self.why(Reason.CHECK, condition[0]))
 
-    def _parts(self, condition: Span) -> list[Span]:
+    def parts(self, condition: Span) -> list[Span]:
         """a, b and c in `a && b || c`"""
         parts = split_on(self.source, *condition, "||")
         return [inner for part in parts for inner in split_on(self.source, *part, "&&")]
@@ -1867,11 +2011,11 @@ class Scope:
         # `return getUser()` in a helper: what getUser returns keeps nobody out
         inner = "handler" if leads else mode if whole else "helper"
         found = [
-            checks.wall(
+            self._from_helper(
+                checks.wall(place, inner, self.visit, given=self.given_to(start, end, place)),
+                start,
+                end,
                 place,
-                inner,
-                self.visit,
-                given=self.given_to(start, end, place),
             )
             for place in checks.declared(self.path, name)
             if not (place[0] == self.path and place[1] <= self.start < place[2])

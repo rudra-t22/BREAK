@@ -12,7 +12,7 @@ import pytest
 
 from breaksec.doors import javascript
 from breaksec.doors._door import Opens, Reason
-from breaksec.doors._js_address import fits
+from breaksec.doors._js_address import Reader
 from breaksec.models import Repo
 
 EVERYONE, ACCOUNT, CERTAIN, UNSURE = Opens.EVERYONE, Opens.ACCOUNT, Opens.CERTAIN, Opens.UNSURE
@@ -461,7 +461,11 @@ NO_ROW = "  if (!row) return new Response('', { status: 404 });\n"
     ],
 )  # fmt: skip
 def test_members(code, opens):
-    assert only(handler(code)).opens is opens
+    files = handler(code)
+    files[ROUTE] = files[ROUTE].replace(
+        "prisma.crate.findMany()", "prisma.crate.findMany({ where: { yardId: (await params).id } })"
+    )
+    assert only(files).opens is opens
 
 
 def test_members_named_by_the_visitor():
@@ -572,7 +576,7 @@ def test_options_of_a_guard(options, opens):
     ],
 )
 def test_patterns_are_read_and_never_run(pattern, url, answer):
-    assert fits(pattern, "", url) is answer
+    assert Reader().fits(pattern, "", url) is answer
 
 
 # --- In general ---
