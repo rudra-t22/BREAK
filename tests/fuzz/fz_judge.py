@@ -38,13 +38,22 @@ def judge(worker: Worker, job: dict) -> tuple[list[dict], dict]:
                 {"oracle": "memory", "cause": "more than 500 MB", "detail": f"{peak} MB"}
             )
         worker.stop()
-    if job["kind"] == "growth" and "times" in answer:
+    if job["kind"] == "growth" and answer.get("times"):
         first, second = answer["times"]
-        if second > GROWTH_SECONDS and second > GROWTH_RATIO * max(first, 0.1):
+        if _grows(first, second):
+            # Near a limit, other programs' load can decide it: measure again, take the faster.
+            again = worker.ask(job, job.get("limit", LIMITS["growth"]))
+            if again.get("times"):
+                first, second = map(min, answer["times"], again["times"])
+        if _grows(first, second):
             cause = f"twice the input takes much more than twice as long: {job['path']}"
             detail = f"unit {job['unit']!r}: {first:.2f} s, then {second:.2f} s"
             failures.append({"oracle": "growth", "cause": cause, "detail": detail})
     return failures, answer
+
+
+def _grows(first: float, second: float) -> bool:
+    return second > GROWTH_SECONDS and second > GROWTH_RATIO * max(first, 0.1)
 
 
 def _frame(stack: str) -> str:

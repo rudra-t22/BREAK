@@ -442,6 +442,9 @@ def main() -> int:
     parser.add_argument(
         "--inputs-only", action="store_true", help="make the inputs, compare them, run nothing"
     )
+    parser.add_argument(
+        "--skip-selftest", action="store_true", help="for running one target after another"
+    )
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -467,7 +470,9 @@ def main() -> int:
             disguise(run, make_list=True)
             return 0
         blind = []
-        if not args.quick:  # planting the faults takes longer than the whole quick run
+        if not (
+            args.quick or args.skip_selftest
+        ):  # planting the faults takes longer than the whole quick run
             checked = selftest(run.worker())
             run.stats["selftest"] = checked
             blind = [plant for plant, seen in checked.items() if seen == "NOT NOTICED"]
