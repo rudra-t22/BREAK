@@ -44,7 +44,8 @@ PLANTS = {
     "hides": (
         {
             "kind": "cli",
-            "files": CLEAN,
+            # two findings, as one of them is dismissed during the setup
+            "files": {".env": BASE[".env"], "firestore.rules": BASE["firestore.rules"]},
             "damage": [("editing", "replace", "x")],
             "commands": [["dismissed"]],
         },
