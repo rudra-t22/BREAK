@@ -1,5 +1,6 @@
 """A check only counts if it stops the visitor before anything happens."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -244,3 +245,43 @@ def test_a_middleware_of_this_project_that_is_not_found():
 def test_a_well_known_package_is_known_by_name():
     head = "import { requireAuth } from '@clerk/express';\napp.use(requireAuth());\n"
     assert express(WIPE, head) is Opens.ACCOUNT
+
+
+CATCHES = (
+    "export async function requireAdmin() {{\n  try {{\n    {body}\n"
+    "  }} catch (e) {{ console.error(e); return null; }}\n}}\n"
+)
+THROWS = (
+    "const s = await auth();\n    if (s?.user?.role !== 'admin') throw new Error('no');\n"
+    "    return s.user;"
+)
+
+
+@pytest.mark.parametrize("body", [THROWS, "return await verifyAdmin();"])
+def test_an_answer_that_is_kept_but_never_looked_at(body):
+    guard = {"lib/guard.ts": CATCHES.format(body=body)}
+    ignored = route(f"const admin = await requireAdmin();\n  {WIPE}", **guard)
+    assert ignored is U
+    assert route(f"await requireAdmin();\n  {WIPE}", **guard) is U
+
+
+def test_an_answer_that_is_looked_at():
+    guard = {"lib/guard.ts": CATCHES.format(body=THROWS)}
+    looks = "if (!admin) return new Response('', { status: 403 });"
+    assert route(f"const admin = await requireAdmin();\n  {looks}\n  {WIPE}", **guard) is C
+
+
+def test_an_answer_that_nobody_needs():
+    """A guard that throws has stopped the visitor already."""
+    assert route(f"const admin = await requireAdmin();\n  {WIPE}") is C
+
+
+def test_many_calls_of_a_helper_with_many_tries_stay_quick():
+    helper = (
+        "try { if (!s) throw new Error('no'); await db.boat.delete({}); } catch (e) { log(e); }\n"
+    )
+    helper *= 800
+    guard = {"lib/guard.ts": f"export async function requireAdmin() {{\n{helper}}}\n"}
+    began = time.process_time()
+    route("await requireAdmin();\n" * 800 + WIPE, **guard)
+    assert time.process_time() - began < 6

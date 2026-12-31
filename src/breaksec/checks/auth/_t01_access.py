@@ -106,12 +106,13 @@ _HALTS = re.compile(
 # What a `catch` can do to stop whoever called the function. `return` only ends the function.
 _THROWN = re.compile(
     r"\bthrow\b|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthori[sz]ed|require"
-    r"|assert|ensure)\w{0,30}\("
+    r"|assert|ensure|verify|check|validate|authorize)\w{0,30}\(|\bjwt\.verify\("
 )
 _PASSES_ON = re.compile(
     r"\bthrow\b|\bprocess\.exit\(|\bnext\(\s?\w"
     r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)\("
 )
+_KEPT_IN = re.compile(r"\b(?:const|let|var)\s+(\w+)\s*=$")
 _USES_ANSWER = re.compile(r"(?:[=(:?&|,!+\[<>-]|\b(?:return|yield))$")
 # A condition about these may decide whether a check runs: they describe the visit or the visitor
 _ABOUT_THE_VISIT = re.compile(
@@ -251,14 +252,26 @@ def not_awaited(helper: Source, start: int, source: Source, at: int) -> bool:
     return not re.search(r"\bPromise\.\w+\(\s*\[[^\[\]]*$", before)
 
 
-def answer_ignored(helper: Source, start: int, end: int, source: Source, at: int) -> bool:
+def answer_ignored(
+    helper: tuple[int, int], other: Source, source: Source, at: int, stop: int
+) -> bool:
     """`await requireAdmin();`, where requireAdmin catches its own refusal and only returns.
 
     A caller that looks at what it returns is fine. One that doesn't goes on after the refusal.
+    `other` is the file of the helper, and the function that calls it ends at `stop`.
     """
     before = source.bare[max(at - 200, 0) : at].rstrip().removesuffix("await").rstrip()
-    if _USES_ANSWER.search(before):
+    if kept := _KEPT_IN.search(before):  # const admin = await requireAdmin(), and never again
+        used = re.compile(rf"\b{kept[1]}\b").search(source.code, at, min(stop, at + 20_000))
+        if used:
+            return False
+    elif _USES_ANSWER.search(before):
         return False
+    return _catches_own_refusal(other, *helper)
+
+
+@lru_cache(maxsize=256)  # a helper is called in many places
+def _catches_own_refusal(helper: Source, start: int, end: int) -> bool:
     for opener in _tries(helper.bare):
         close = helper.pairs.get(opener, opener) if start <= opener < end else 0
         caught = _CATCH.match(helper.bare, close + 1) if close else None
@@ -498,7 +511,7 @@ class Access:
         if not helper or source.bare[at] == "<":
             return True
         other = parse(self.repo.files[helper[0]])
-        if answer_ignored(other, helper[1].start, helper[1].end, source, at):
+        if answer_ignored((helper[1].start, helper[1].end), other, source, at, end):
             return False
         return not not_awaited(other, helper[1].start, source, at)
 

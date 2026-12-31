@@ -915,7 +915,7 @@ class Scope:
         """A check that nobody waits for, or whose refusal nobody hears."""
         for file, start, end in self.checks.declared(self.path, name)[:1]:
             other = parse(self.checks.repo.files[file])
-            if answer_ignored(other, start, end, self.source, at):
+            if answer_ignored((start, end), other, self.source, at, self.end):
                 return True
             return not_awaited(other, start, self.source, at)
         return False
