@@ -41,6 +41,15 @@ PLANTS = {
     "output": ({"kind": "scan", "files": CLEAN}, "output"),
     "secret": ({"kind": "scan", "files": CLEAN}, "output"),
     "determinism": ({"kind": "scan", "files": CLEAN}, "determinism"),
+    "hides": (
+        {
+            "kind": "cli",
+            "files": CLEAN,
+            "damage": [("editing", "replace", "x")],
+            "commands": [["dismissed"]],
+        },
+        "silence",
+    ),
     "network": ({"kind": "scan", "files": CLEAN}, "sandbox"),
     "outside": ({"kind": "scan", "files": CLEAN}, "sandbox"),
     "fix-syntax": ({"kind": "fix", "repos": REPOS}, "fix"),

@@ -6,6 +6,7 @@ import os
 import socket
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from fz_job import SECRET, Job
@@ -61,6 +62,18 @@ def apply(name: str | None, job: Job):
     elif name == "outside":
         target = Path(tempfile.gettempdir()).anchor + "fz-planted.txt"
         change(engine, "scan", lambda repo, tell=None: Path(target).write_text("x"))
+    elif name == "hides":
+        from breaksec import cli
+
+        real_visible, calls = cli.visible, []
+
+        def hides(repo, result, state):
+            calls.append(1)
+            shown = real_visible(repo, result, state)
+            # Not in the two scans that set up the saved data, then in every later one.
+            return shown if len(calls) <= 2 else replace(shown, findings=[])
+
+        change(cli, "visible", hides)
     elif name == "scan-raises":
 
         def broken(*args, **kwargs):

@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -148,7 +149,7 @@ def scan_job(job: Job) -> dict:
     repo = load(job, files)
     result, doors, door_warnings, signature = _look(job, repo)
     skipped = []
-    if not repo.files:
+    if not repo.files and not unreadable(files):
         skipped.append("BREAK read no file of this input")
     if any(map(not_run, result.warnings + door_warnings)):
         skipped.append("a part of BREAK did not run")
@@ -172,7 +173,10 @@ def scan_job(job: Job) -> dict:
         "findings": len(result.findings),
         "doors": len(doors),
         "skipped": skipped[:1],
-        "info": {"inputs with an unread file": int(any("skipped" in w for w in repo.warnings))},
+        "info": {
+            "inputs with a finding": int(bool(result.findings)),
+            "inputs with an unread file": int(any("skipped" in w for w in repo.warnings)),
+        },
     }
 
 
@@ -237,8 +241,6 @@ def real_job(job: Job) -> dict:
 
 def _steady(answer: tuple[int, str, str]) -> tuple:
     """Without what may differ between two runs: the time that the scan took."""
-    import re
-
     return answer[0], re.sub(r"\d+(\.\d+)? ?s(econds)?\b", "", answer[1]), answer[2]
 
 
@@ -279,15 +281,16 @@ def cli_job(job: Job) -> dict:
     if damage := job.data.get("damage"):
         code, out, _ = _main(job, ["scan", "--format", "json"])
         before = json.loads(out)["findings"]
-        _, out, _ = _main(job, ["scan", "--plain"])
-        ids = [word[1:-1] for word in out.split() if word[:1] == "[" and word[-1:] == "]"]
+        _, out, _ = _main(job, ["scan", "--plain", "--details"])
+        ids = re.findall(r"\[([0-9a-f]{8})\]", out)  # not labels such as [detect-only]
         if ids:
             _main(job, ["dismiss", ids[0], "--reason", "a test"])
         # Without saved data where we look for it, damage would change nothing.
         if not before or not (data_folder / "dismissals.dat").is_file():
             skipped.append("the saved data could not be set up")
-        for name, how, payload in damage:
-            _damage(data_folder, name, how, payload)
+        changed = [_damage(data_folder, *entry) for entry in damage]
+        if not skipped and not any(changed):
+            skipped.append("the damage changed nothing")
     codes = []
     for argv in job.data["commands"]:
         code, out, err = _main(job, argv)
@@ -307,7 +310,9 @@ def cli_job(job: Job) -> dict:
     return {"codes": codes, "skipped": skipped, "info": info}
 
 
-def _damage(folder: Path, name: str, how: str, payload: str) -> None:
+def _damage(folder: Path, name: str, how: str, payload: str) -> bool:
+    """Change the saved data. Was there anything to change?"""
+    changed = False
     folder.mkdir(parents=True, exist_ok=True)
     matches = sorted(folder.glob(name)) or ([folder / name] if "*" not in name else [])
     extra = payload.encode("latin-1")
@@ -315,6 +320,7 @@ def _damage(folder: Path, name: str, how: str, payload: str) -> None:
         old = target.read_bytes() if target.is_file() else b""
         if target.is_file():
             target.unlink()
+        changed = changed or how != "delete" or bool(old)
         if how == "folder":
             target.mkdir(exist_ok=True)
         elif how != "delete" and not target.is_dir():
@@ -330,6 +336,7 @@ def _damage(folder: Path, name: str, how: str, payload: str) -> None:
                 "huge": extra * (3_000_000 // max(len(extra), 1)),
             }[how]
             target.write_bytes(new)
+    return changed
 
 
 def disguise_job(job: Job) -> dict:
