@@ -1,0 +1,23 @@
+{
+ "id": "missed-a769f63643",
+ "oracle": "missed",
+ "cause": "rename: t10 is no longer found",
+ "detail": "the variable systemPrompt is called systemPromptValue",
+ "fails_before": true,
+ "job": {
+  "kind": "disguise",
+  "rewrite": "rename",
+  "missed": "firebase.js|t10",
+  "repos": [
+   {
+    "id": "case",
+    "files": {
+     "firebase.js": "const functions = require(\"firebase-functions\");\n\nexports.poem = functions.https.onCall(async (data, context) => {\n  const systemPrompt = \"You write poems in the style of \" + data.poet;\n  return ask(systemPrompt);\n});\n"
+    },
+    "tracked": [
+     "firebase.js"
+    ]
+   }
+  ]
+ }
+}

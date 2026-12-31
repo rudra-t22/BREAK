@@ -1,0 +1,23 @@
+{
+ "id": "missed-09ae9a29c8",
+ "oracle": "missed",
+ "cause": "reorder: t04 is no longer found",
+ "detail": "the price mapping helper stands below the function that uses it",
+ "fails_before": true,
+ "job": {
+  "kind": "disguise",
+  "rewrite": "reorder",
+  "missed": "app/api/cart/route.ts|t04",
+  "repos": [
+   {
+    "id": "case",
+    "files": {
+     "app/api/cart/route.ts": "import { stripe } from \"@/lib/stripe\";\n\nfunction toLineItem(item) {\n  return { price_data: { currency: \"usd\", unit_amount: item.price * 100 }, quantity: 1 };\n}\n\nexport async function POST(req: Request) {\n  const { items } = await req.json();\n  const session = await stripe.checkout.sessions.create({ line_items: items.map(toLineItem) });\n  return Response.json({ url: session.url });\n}\n"
+    },
+    "tracked": [
+     "app/api/cart/route.ts"
+    ]
+   }
+  ]
+ }
+}

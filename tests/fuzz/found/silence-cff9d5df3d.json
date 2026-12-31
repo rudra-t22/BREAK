@@ -1,0 +1,18 @@
+{
+ "id": "silence-cff9d5df3d",
+ "oracle": "silence",
+ "cause": "doors says nothing about an unreadable .py file",
+ "detail": "extra.py has a syntax error: its route is missing from the list, and no warning names it",
+ "fails_before": true,
+ "expect": {
+  "findings": 1,
+  "doors": 1
+ },
+ "job": {
+  "kind": "scan",
+  "files": {
+   "app.py": "from flask import Flask\n\napp = Flask(__name__)\n\n\n@app.route(\"/admin\")\ndef admin():\n    return \"users\"\n",
+   "extra.py": "from flask import Flask\nfrom app import app\n\n\n@app.route(\"/admin/delete\")\ndef delete():\n    return \"gone\"\n\n\ndef (:\n"
+  }
+ }
+}

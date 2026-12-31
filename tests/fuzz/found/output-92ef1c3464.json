@@ -1,0 +1,24 @@
+{
+ "id": "output-92ef1c3464",
+ "oracle": "output",
+ "cause": "raw Cf character in stderr",
+ "detail": "an unknown argument is echoed raw (U+202E reverses text)",
+ "fails_before": true,
+ "expect": {
+  "codes": [
+   2
+  ]
+ },
+ "job": {
+  "kind": "cli",
+  "files": {},
+  "commands": [
+   [
+    "doors",
+    "text",
+    "\u202e"
+   ]
+  ],
+  "stdin": ""
+ }
+}
