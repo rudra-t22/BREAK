@@ -25,7 +25,7 @@ Run them from the project's root folder.
   problem.
 - `breaksec doors --format json` lists every page, action and table, who can open it, and `look` if something is
   strange. Show the user the doors that are open to everyone or to every account, and ask whether that is right:
-  only they know which page is for staff. If `opens` is `unsure`, a door of a Python app also has `at_least`
+  only they know which page is for staff. If `opens` is `unsure`, a door can also have `at_least`
   (`account`: an account is surely needed; `everyone`: nothing is sure) and `why`: each reason with its `meaning`,
   `path` and `line`. Read that code and tell the user what it does. With the reason `way-in`, the login may let
   somebody in without an account: always tell the user. `otherwise` then says what all others need at least.

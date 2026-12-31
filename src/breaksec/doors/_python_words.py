@@ -29,6 +29,7 @@ CHECKS_TOKEN = re.compile(  # these stop with an error if the token is wrong
 CHECKS_SIGNATURE = re.compile(
     r"(^|\.)(construct_event|verify_webhook_signature|Webhook\.verify|RequestValidator\.validate)$"
 )
+NOBODY = re.compile(r"(?i)anonym|nobody|not_?logged_?in|unauth")
 CURRENT_USER = re.compile(
     r"(?i)^(get_|load_|require_)?(current|logged_in|authenticated)_?(user|account|member)$"
 )
@@ -53,6 +54,7 @@ PERSON_MODEL = re.compile(
     r"(?i)^(user|customer|member|account|person|people|student|teacher|profile|employee|staff|patient"
     r"|client|resident|guest|admin|volunteer|get_user_model)(s|_?model|_?profiles?)?$"
 )
+ONE_PERSON = {"id", "pk", "uid", "sub", "email", "username"}  # each account has another one
 PERSON_FIELD = re.compile(r"^(email|username|name|login|sub|user|(\w{1,20}_)?u?id)$")
 CONVERSIONS = re.compile(
     r"^(str|int|float|UUID|dict|list|cast|(Pydantic)?ObjectId|loads|strip|removeprefix|split"
@@ -99,6 +101,7 @@ SQL = re.compile(
     r"(?is)^\s*(with\b.{0,2000}?\)\s*)?(select|insert|update|delete|replace|truncate|drop)\b"
 )
 SQL_WHERE = re.compile(r"(\w{1,60})\s*=\s*(?:\?|%|:|\$|\{|$)")
+SQL_ONE_ROW = re.compile(r"(\w{1,60})\s*=\s*(?:\?|%s)\s*(?:limit 1)?\s*;?")  # id = ?
 SQL_TABLE = re.compile(r"(?i)\b(?:from|into|update)\s+[\"`]?(\w{1,60})")
 DONE_BY = re.compile(  # who approved it is not who owns it
     r"(?i)(approved|updated|changed|modified|deleted|closed|reviewed|edited|handled|checked)_by"
@@ -120,6 +123,7 @@ _READS = re.compile(
     r"|values|order_by|count|count_documents|select)$"
 )
 _RUNS_SQL = re.compile(r"^(execute\w{0,6}|exec|fetch(row|val)?|scalars?|query|run|raw)$")
+ONE_RESULT = re.compile(r"^(first|one|one_or_none|scalar|scalar_one(_or_none)?|fetchone|unique)$")
 _DELETES = re.compile(r"^(a?delete|delete_one|delete_many|find_one_and_delete|drop_all)$")
 _CHANGES = re.compile(
     r"^(insert_one|insert_many|update_one|update_many|replace_one|find_one_and_(update|replace)|asave"

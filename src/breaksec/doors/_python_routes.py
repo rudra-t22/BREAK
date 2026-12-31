@@ -31,6 +31,7 @@ _TOKEN_LIBRARY = re.compile(
 
 Key = tuple[str, str]  # (file, name of the variable)
 _ANY_DOOR = Env()
+_MAX_PARTS = 200  # routers in one list
 _MAX_WAYS = 20  # ways in to one router that are followed, and routers inside each other
 
 
@@ -62,6 +63,7 @@ class Routes:
         self.reader, self.checks, self.app = reader, checks, reader.app
         self.parts: dict[Key, Part] = {}
         self.hooks: list[tuple[str, t.Function, str]] = []  # for all doors
+        self.loops: dict[int, tuple[str, str, list[ast.expr]]] = {}  # see _routers
         self.known_ways: dict[Key, list[Way]] = {}  # many routes share one router
         self.keeps_name: dict[int, bool] = {}  # see _surely_filled
         for path, tree in self.app.trees.items():
@@ -70,6 +72,10 @@ class Routes:
                     node, Assignment
                 ):
                     self._part(path, targets(node), node.value)
+        for path, tree in self.app.trees.items():
+            for node in t.everything(tree):
+                if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+                    self._loop(path, node)
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(node, t.Function):
@@ -100,9 +106,8 @@ class Routes:
         text = self.app.text(path, node)
         return "/<unknown>" if text is None else text
 
-    def key(self, path: str, node: ast.AST) -> Key | None:
+    def key(self, path: str, name: str) -> Key | None:
         """The router that `users.router` means in this file."""
-        name = t.dotted(node)
         found = (path, name) if (path, name) in self.parts else self.app.trace(path, name)
         if found in self.parts:
             return found
@@ -125,15 +130,38 @@ class Routes:
         if "middleware" in how:
             watch = (t.view_arguments(node)[1:] or ["call_next"])[0]
         func = call.func if isinstance(call, ast.Call) else call
-        key = self.key(path, getattr(func, "value", func)) if how != "before_app_request" else None
+        key = (
+            self.key(path, t.dotted(getattr(func, "value", func)))
+            if how != "before_app_request"
+            else None
+        )
         (self.parts[key].hooks if key else self.hooks).append((file, node, watch))
+
+    def _loop(self, path: str, loop: ast.For) -> None:
+        """for part in (boats, piers): app.include_router(part.router)"""
+        there = path, loop.iter
+        if isinstance(loop.iter, ast.Name | ast.Attribute):
+            there = self.app.find(path, t.dotted(loop.iter)) or there
+        calls = [n for part in loop.body for n in t.walk(part) if w.last(n) in _MOUNTS]
+        for call in calls if isinstance(there[1], ast.List | ast.Tuple) else ():
+            self.loops[id(call)] = (loop.target.id, there[0], there[1].elts[:_MAX_PARTS])
 
     def _mount(self, path: str, call: ast.Call) -> None:
         mount = w.last(call) == "mount" and len(call.args) > 1
-        child = self.key(path, call.args[1] if mount else call.args[0])
-        parent = self.key(path, getattr(call.func, "value", call.func))
+        given = call.args[1] if mount else call.args[0]
+        first, _, rest = t.dotted(given).partition(".")
+        name, file, parts = self.loops.get(id(call), ("", "", []))
+        if name and first == name:
+            for part in parts:
+                self._mount_one(path, call, mount, file, f"{t.dotted(part)}.{rest}".rstrip("."))
+        else:
+            self._mount_one(path, call, mount, path, t.dotted(given))
+
+    def _mount_one(self, path: str, call: ast.Call, mount: bool, file: str, what: str) -> None:
+        """`what`: the name of the router, as it is written in `file`"""
+        child = self.key(file, what)
+        parent = self.key(path, t.dotted(getattr(call.func, "value", call.func)))
         if parent and not child:
-            what = t.dotted(call.args[1] if mount else call.args[0])
             if not what.endswith("StaticFiles"):
                 note = f"NOT CHECKED: the addresses that {plain_name(what)} adds"
                 self.reader.notes.append(note)
@@ -194,7 +222,7 @@ class Routes:
     def _door(
         self, path: str, function: t.Function, route: ast.Call, decorators: list[ast.expr]
     ) -> list[Door]:
-        key = self.key(path, route.func.value)
+        key = self.key(path, t.dotted(route.func.value))
         text = self.app.text(path, route.args[0] if route.args else t.keyword(route, "path"))
         if not key and not (text or "").startswith("/"):
             return []  # @mock.patch("os.remove")

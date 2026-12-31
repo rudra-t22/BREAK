@@ -787,3 +787,122 @@ def test_view_set_addresses_are_never_left_out_silently():
     )
     views = REST_VIEWS.replace("class Piers(", second)
     assert "NOT CHECKED" in notes(site__urls=REST_URLS, harbour__views=views)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "for part in (boats, piers):\n  app.include_router(part.router, prefix='/v1')\n",
+        "ALL = [boats.router, piers.router]\nfor r in ALL:\n app.include_router(r, prefix='/v1')\n",
+    ],
+)
+def test_routers_that_are_included_in_a_loop(lines):
+    part = (
+        "from fastapi import APIRouter\nrouter = APIRouter()\n@router.get('/{}')\ndef x(): pass\n"
+    )
+    top = "from fastapi import FastAPI\nfrom harbour import boats, piers\napp = FastAPI()\n"
+    files = {
+        "main": top + lines,
+        "harbour__boats": part.replace("{}", "boats"),
+        "harbour__piers": part.replace("{}", "piers"),
+    }
+    assert set(doors(**files)) == {"GET /v1/boats", "GET /v1/piers"}
+    assert notes(**files) == ""
+
+
+ROW_LOGIN = """
+from fastapi import *
+app = FastAPI()
+def person(request: Request):
+    sent = jwt.decode(request.headers.get("authorization"), KEY, algorithms=["HS256"])
+    found = db.query(User).filter(User.id == sent["sub"]).first()
+    if not found:
+        raise HTTPException(401)
+    return found
+def by_cookie(request: Request):
+    number = request.cookies.get("session_id")
+    row = db.query(Session).filter(Session.id == number).first()
+    if row is None or row.expired:
+        raise HTTPException(401)
+    return row.user
+class Rank:
+    def __init__(self, allowed):
+        self.allowed = allowed
+    def __call__(self, user=Depends(person)):
+        if user.role not in self.allowed:
+            raise HTTPException(403)
+        return user
+warden = Rank(["warden"])
+@app.get("/x")
+"""
+
+
+@pytest.mark.parametrize(
+    ("check", "opens"),
+    [
+        ("person", A),
+        ("by_cookie", A),
+        ("warden", C),
+        ("Rank(['customer'])", A),
+    ],
+)
+def test_a_login_that_looks_up_a_row(check, opens):
+    assert one(main=f"{ROW_LOGIN}def x(user=Depends({check})):\n  return 1\n").opens is opens
+
+
+@pytest.mark.parametrize(
+    ("sql", "opens"),
+    [
+        ("SELECT is_warden FROM users WHERE id = ?", C),
+        ("SELECT is_warden FROM boats WHERE id = ?", U),  # a boat is no visitor
+        ("SELECT is_warden FROM users WHERE id = ? OR open = 1", U),
+    ],
+)
+def test_the_row_of_the_visitor_in_sql(sql, opens):
+    code = f"""
+from flask import Flask, abort, session
+app = Flask(__name__)
+@app.route("/x")
+def x():
+    user = db.execute("{sql}", (session.get("user_id"),)).fetchone()
+    if not user or not user["is_warden"]:
+        abort(403)
+    return "x"
+"""
+    found = one(main=code).opens
+    assert found is C if opens is C else found is not C
+
+
+@pytest.mark.parametrize(
+    ("other", "plain", "warden"),
+    [
+        ("TEST_SAILOR", (U, A), (U, C)),  # may have any role
+        ("AnonymousSailor()", (E, None), (C, None)),  # has none
+    ],
+)
+def test_a_login_that_never_says_401_itself(other, plain, warden):
+    code = f"""
+import jwt
+from fastapi import Depends, FastAPI, HTTPException, Request
+app = FastAPI()
+def current_user(request: Request):
+    if settings.quiet:
+        return {other}
+    return jwt.decode(request.headers.get("authorization"), KEY, algorithms=["HS256"])
+@app.get("/x")
+def x(user=Depends(current_user)):
+"""
+    door = one(main=f"{code}  return 1\n")
+    assert (door.opens, door.otherwise) == plain
+    check = "  if user['role'] != 'warden':\n    raise HTTPException(403)\n"
+    door = one(main=f"{code}{check}  return 1\n")
+    assert (door.opens, door.otherwise) == warden
+
+
+@pytest.mark.parametrize(
+    ("found", "opens"),
+    [("crews.get(number)", C), ("CREWS[number]", C), ("load('all')", A), ("db", A)],
+)
+def test_a_list_of_all_accounts_is_no_group(found, opens):
+    lines = f"crew = {found}|if user.id not in crew.members:|  raise HTTPException(404)"
+    assert fastapi(lines, "number, user: Me").opens is opens

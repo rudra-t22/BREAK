@@ -189,16 +189,20 @@ class Reader:
         gate = story.passes
         if needs_account(gate) or gate.otherwise:
             return gate
+        login = story.kind == "visitor" and not story.given or w.CURRENT_USER.search(function.name)
+        second = self._way_in(path, function, story) if login else None
         if gate.opens is Opens.EVERYONE:
             away = story.turns_away
             if not (self._sends_away(path, function) if away is None else away):
-                return gate
+                # `return AnonymousUser()` is an optional login, `return TEST_USER` a way in.
+                values = [v for v, g in story.returns if v and g.opens is Opens.EVERYONE]
+                nobody = any(w.NOBODY.search(w.words(v)) for v in values)
+                return second if second and not nobody else gate
             ways_out = [value for value, g in story.returns if g.opens is Opens.EVERYONE]
             if story.kind and not any(map(w.is_something, ways_out)):
                 return gate  # `if not token: return None`: here a login is optional
-        login = story.kind == "visitor" and not story.given or w.CURRENT_USER.search(function.name)
-        if login and (found := self._way_in(path, function, story)):
-            return found
+        if second:
+            return second
         reason = Reason.LOGIN if login else Reason.CHECK
         if gate.opens is Opens.EVERYONE:
             return replace(unsure(reason, path, function, function.name), personal=gate.personal)
@@ -602,6 +606,8 @@ class Reading:
             return "mine" if {"visitor", "mine"} & set(given) else ""
         if "visitor" in given and self.finds_visitor(links):
             return "visitor"
+        if "mine" in given and self.finds_person(links):
+            return "visitor"
         if base == "visitor" and not _first(given):
             # user.to_dict() is the visitor, and user.orders.all() is not
             return "visitor" if self.known(before) == "visitor" else "mine"
@@ -638,6 +644,28 @@ class Reading:
             return True
         person = any(map(w.PERSON_MODEL.search, words - {"user", "email"}))
         return person and any(map(w.PERSON_FIELD.search, keys))
+
+    def finds_person(self, links: list[ast.Call]) -> bool:
+        """db.query(User).filter(User.id == claims["sub"]).first(), or the same in SQL:
+        db.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()"""
+        for link in (x for x in links if len(x.args) == 2):
+            sql = w.sql_text(link.args[0]).lower()
+            only = w.SQL_ONE_ROW.fullmatch(sql.partition(" where ")[2])
+            tables, values = w.SQL_TABLE.findall(sql), getattr(link.args[-1], "elts", [])
+            if only and only[1] in w.ONE_PERSON and len(tables) == len(values) == 1:
+                if w.PERSON_MODEL.search(tables[0]) and self.kind(values[0]) == "visitor":
+                    return w.last(links[0]) == "fetchone"
+        tests = [a for link in links for a in link.args if isinstance(a, ast.Compare)]
+        if not tests or not w.ONE_RESULT.match(w.last(links[0])):
+            return False
+        return any(
+            isinstance(test.left, ast.Attribute)
+            and isinstance(test.ops[0], ast.Eq)
+            and test.left.attr in w.ONE_PERSON
+            and bool(w.PERSON_MODEL.search(t.last_name(test.left.value)))
+            and self.kind(test.comparators[0]) == "visitor"
+            for test in tests
+        )
 
     # What does it do?
 
@@ -720,7 +748,7 @@ class Reading:
             found = [self.app.text(self.path, e) for e in node.elts]
             return [] if None in found else found
         name = t.dotted(node) if isinstance(node, ast.Name | ast.Attribute) else ""
-        if self.app.library_name(self.path, name).endswith("permissions.SAFE_METHODS"):
+        if self.app.library_name(self.path, name).endswith("SAFE_METHODS"):
             return ["GET", "HEAD", "OPTIONS"]
         there = (self.path, self.tests[name]) if name in self.tests else None
         there = there or (self.app.find(self.path, name) if name else None)
@@ -808,6 +836,8 @@ class Reading:
                 return t.text_of(node.args[0])  # session.get("role")
             if before is None or self.kind(before) != "visitor" or self.target(node):
                 return ""  # User.query.get(..) is the visitor
+            if not node.args and w.ONE_RESULT.match(w.last(node)):
+                return ""  # db.query(Session).filter(Session.id == cookie).first()
             return t.last_name(node) or w.last(node)  # user.is_admin()
         if isinstance(node, ast.Name | ast.Attribute) and self.known(node) == "visitor":
             return None if w.ALWAYS_THERE.search(self.full(node)) else ""
@@ -862,7 +892,10 @@ class Reading:
         if not w.is_group(node):
             return False
         found = self.tests.get(t.dotted(node.value), node.value)
-        return isinstance(found, ast.Subscript) or bool(isinstance(found, ast.Call) and found.args)
+        asked = found.args if isinstance(found, ast.Call) else []
+        return isinstance(found, ast.Subscript) or any(
+            not isinstance(a, ast.Constant) for a in asked
+        )
 
 
 def _parts(statements: list[ast.stmt]) -> list[ast.AST]:
