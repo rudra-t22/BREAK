@@ -60,7 +60,7 @@ def _kind(source: Source, opener: int) -> tuple[str, Span | None]:
     head = before(source.bare, first)
     if re.search(r"\bif$", head):
         return "if", (first + 1, closer)
-    if re.search(r"\b(?:for|while|catch)$", head):
+    if re.search(r"\b(?:for|while|catch|switch)$", head):
         return "branch", None
     named = _NAMED.search(head)
     # A function with a name only runs if somebody calls it: `return guard`
