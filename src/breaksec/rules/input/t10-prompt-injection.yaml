@@ -144,7 +144,9 @@ rules:
           - pattern: $NAME = $VALUE
           - metavariable-regex: &prompt-name
               metavariable: $NAME
-              regex: (?i)^(\w*system_?(prompt|message|instructions?|content)|system|instructions)$
+              # The name may end in words that only say what kind of value it is: systemPromptText.
+              # Not in others: systemPromptId or instructionsUrl do not hold a prompt.
+              regex: (?i)^(system|(\w*system_?(prompt|message|instructions?|content)|instructions)(_?(value|text|str|string|template|\d))*)$
           - focus-metavariable: $NAME
     pattern-sanitizers: &prompt-sanitizers
       - pattern: $TEXT.length
@@ -206,7 +208,7 @@ rules:
                   - *prompt-place
                   - metavariable-regex:
                       metavariable: $PROMPT
-                      regex: (?i)^(?!\w*(system_?prompt|instructions)\()[^`]*+$
+                      regex: (?i)^(?!\w*(system_?prompt|instructions)(_?(value|text|str|string|template|\d))*\()[^`]*+$
                   - focus-metavariable: $PROMPT
 
   - id: breaksec.t10.unknown-text-in-system-prompt

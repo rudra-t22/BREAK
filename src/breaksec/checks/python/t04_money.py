@@ -53,19 +53,46 @@ _STORES |= {"session"}
 _GIFT = re.compile(r"(?i:donat|(?<![a-z])tips?(?![a-z]))|Tips?(?![a-z])")
 
 
+def _could_count(word: str) -> bool:
+    return bool(word) and not _PRICE.match(word) and not _NO_QUANTITY.search(word)
+
+
+def _multiplied(nodes) -> set[str]:
+    """The names that a price is multiplied by."""
+    words = set()
+    for node in nodes:
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            for price, other in ((node.left, node.right), (node.right, node.left)):
+                if _PRICE.match(t.last_name(price)) and _could_count(t.last_name(other)):
+                    words.add(t.last_name(other))
+    return words
+
+
+def _read_names(value: ast.expr) -> set[str]:
+    """The names of the fields that an expression reads: data["jars"] and form.get("jars")."""
+    names = set()
+    for node in ast.walk(value):
+        if isinstance(node, ast.Subscript):
+            names.add(t.text_of(node.slice))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "get" and node.args:
+                names.add(t.text_of(node.args[0]))
+    return set(filter(_could_count, names))
+
+
 def _quantity_words(trees: list) -> set[str]:
     """The app's own words for "how many": price * line.bags makes "bags" one of them."""
     words = set()
     for _, text, tree in trees:
         if "*" not in text:
             continue
-        for node in t.everything(tree):
-            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-                for price, other in ((node.left, node.right), (node.right, node.left)):
-                    word = t.last_name(other)
-                    if _PRICE.match(t.last_name(price)) and not _PRICE.match(word):
-                        if word and not _NO_QUANTITY.search(word):
-                            words.add(word)
+        words |= _multiplied(t.everything(tree))
+        # n = request.form.get("jars"), then price * n: the browser's word for it is "jars".
+        for function in t.functions(tree):
+            counted = _multiplied(t.walk(function))
+            for targets, value in t.assignments(function):
+                if counted.intersection(targets):
+                    words |= _read_names(value)
     return words
 
 
