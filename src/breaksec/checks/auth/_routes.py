@@ -701,6 +701,9 @@ class Routes:
                 continue
             if len(parts) == MAX_PARTS:  # there may be more, and the handler comes last
                 self._lost[path] += 1
+            # Before the address: `route.path` would be read as the first path of the list.
+            if verb == "use" and len(parts) == 2 and self._add_looped(router, start, parts):
+                continue
             address = self._address(path, parts[0])
             is_text = source.code[parts[0][0]] in "\"'`[" or bool(address)
             url = address or ""
@@ -742,8 +745,6 @@ class Routes:
             url, parts = prefix[1] if prefix else "", parts[:1]
         if verb == "use" and url.strip("/*") and self._answers(source, parts[-1]):
             self._lost[path] += 1
-        if verb == "use" and len(parts) == 2 and self._add_looped(router, start, parts):
-            return
         guards = []
         for part in parts:
             if verb == "use" and _AWAITED.search(source.bare, *part):

@@ -96,3 +96,14 @@ def test_a_router_that_nothing_mounts_stays_in_the_list_of_doors():
     found = repo(APP.replace("index", "nothing"), **{"src__admin.route": ADMIN})
     assert [door.name for door in javascript.check(found)] == ["DELETE /users"]
     assert javascript.not_checked(found) != []
+
+
+@pytest.mark.parametrize("path", ['"/admin"', "'/admin'"])
+def test_a_list_with_one_entry(path):
+    loop = (
+        f"const only = [\n  {{ path: {path}, route: adminRoute }},\n];\n"
+        "only.forEach((route) => {\n  router.use(route.path, route.route);\n});\n"
+    )
+    found = app_of(loop)
+    assert "/v1/admin/users" in urls(found)
+    assert [f.rule_id for f in t01_admin.check(found)] == ["breaksec.t01.admin-without-check"]
