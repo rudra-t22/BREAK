@@ -15,6 +15,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import NoReturn
 
 from breaksec import __version__, local_state
 from breaksec.diff import unified_diff
@@ -121,8 +122,14 @@ def _next_finding(result: ScanResult, done: Counter[tuple[str, str]]) -> Finding
     return None
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        """The message can repeat an argument, such as a file name from a hostile repo."""
+        super().error(printable_name(message))
+
+
 def _arguments() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="breaksec", description=__doc__)
+    parser = _Parser(prog="breaksec", description=__doc__)
     parser.add_argument("--version", action="version", version=f"BREAK {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     scan_cmd = commands.add_parser("scan", help="report problems; changes nothing")

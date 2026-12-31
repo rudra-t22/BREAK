@@ -69,3 +69,12 @@ def test_a_folder_that_is_not_there_is_named(tmp_path, monkeypatch, capsys, comm
     error = capsys.readouterr().err
     assert "not a folder" in error
     assert "gone" in error
+
+
+def test_a_wrong_argument_is_shown_without_hidden_signs(capsys):
+    with pytest.raises(SystemExit) as end:
+        cli.main(["doors", "app", "\u202egone\x1b[2J"])
+    assert end.value.code == 2
+    error = capsys.readouterr().err
+    assert "\\x202egone\\x1b[2J" in error
+    assert "\u202e" not in error and "\x1b" not in error
