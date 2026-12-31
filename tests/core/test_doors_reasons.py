@@ -715,3 +715,75 @@ def test_a_view_set_that_break_cant_read_is_still_listed():
     urls = REST_URLS.replace("views.Ships)", "make_ships())")
     found = rest(urls=urls)
     assert any(name.endswith("/api/ships/") and opens is U for name, opens in found.items())
+
+
+def test_routes_on_classes():
+    found = doors(
+        main="""
+from flask import Flask, session, abort
+from flask_restx import Api, Resource
+app = Flask(__name__)
+api = Api(app, prefix="/api")
+def signed_in(view):
+    def inner(*args, **kwargs):
+        if not session.get("user_id"):
+            abort(401)
+        return view(*args, **kwargs)
+    return inner
+
+@api.route("/boats/<int:number>")
+class Boats(Resource):
+    def get(self, number):
+        return db.session.query(Boat).all()
+    @signed_in
+    def delete(self, number):
+        db.session.query(Boat).delete()
+
+@api.route("/piers")
+class Piers(Resource):
+    method_decorators = [signed_in]
+    def get(self):
+        return 1
+"""
+    )
+    assert {name: door.opens for name, door in found.items()} == {
+        "GET /api/boats/<number>": E,
+        "DELETE /api/boats/<number>": A,
+        "GET /api/piers": A,
+    }
+
+
+def notes(**files: str) -> str:
+    repo = Repo(Path(), {f"{name.replace('__', '/')}.py": text for name, text in files.items()})
+    return " ".join(python.not_checked(repo))
+
+
+@pytest.mark.parametrize(
+    ("line", "said"),
+    [
+        ("app.include_router(users.get_auth_router(backend))", "users.get_auth_router"),
+        ("app.mount('/old', old_app)", "old_app"),
+        ("app.add_api_route('/x', show)", "in another way"),
+        ("app.include_router(inner)", ""),
+        ("app.mount('/static', StaticFiles(directory='static'))", ""),
+    ],
+)
+def test_addresses_that_break_cant_see_are_never_left_out_silently(line, said):
+    code = "from fastapi import *\nfrom lib import old_app, users\napp = FastAPI()\n"
+    found = notes(main=f"{code}inner = APIRouter()\n{line}\n")
+    assert said in found and bool(found) is bool(said)
+
+
+def test_view_set_addresses_are_never_left_out_silently():
+    more = "other = DefaultRouter()\nother.register('lost', views.Ships)\n"
+    more += "router.registry.extend(other.registry)\nurlpatterns = ["
+    assert "GET /api/lost/" in rest(urls=REST_URLS.replace("urlpatterns = [", more))
+    looped = REST_URLS.replace("router.register(", "for x in ALL: router.register(x, x.view)\nY(")
+    assert "/api/<unknown>/" in rest(urls=looped)
+    empty = REST_URLS.replace("router.register(", "fill(router, ")
+    assert "NOT CHECKED" in notes(site__urls=empty, harbour__views=REST_VIEWS)
+    second = (
+        "    @fresh.mapping.delete\n    def clear(self, request):\n        pass\n\nclass Piers("
+    )
+    views = REST_VIEWS.replace("class Piers(", second)
+    assert "NOT CHECKED" in notes(site__urls=REST_URLS, harbour__views=views)

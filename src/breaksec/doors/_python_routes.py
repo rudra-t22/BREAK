@@ -12,13 +12,15 @@ from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Door, Opens, Reason
 from breaksec.doors._python_app import Assignment, targets
-from breaksec.doors._python_checks import Checks, make_door, share_personal
+from breaksec.doors._python_checks import Checks, make_door, plain_name, share_personal
 from breaksec.doors._python_gate import OPEN, Gate, both, for_accounts, unsure
 from breaksec.doors._python_reader import Env, Reader, Story, TooMuchCode
 
 _APPS = {"Flask", "FastAPI", "Quart", "Starlette"}
 _PARTS = {"APIRouter", "Blueprint", "Api", "Namespace"}
 _MOUNTS = {"include_router", "register_blueprint", "mount", "add_namespace"}
+_OTHER_ROUTES = {"add_url_rule", "add_resource", "add_api_route", "add_route"}
+_OTHER_ROUTES |= {"add_api_websocket_route", "add_websocket_route"}
 _METHODS = {"get", "post", "put", "patch", "delete"}
 _ROUTES = _METHODS | {"route", "api_route", "websocket"}
 _URL_PART = re.compile(r"[<{](?:\w{1,30}(?:\([^)]{0,80}\))?:)?(\w{1,60})(?::\w{1,30})?[>}]")
@@ -130,6 +132,11 @@ class Routes:
         mount = w.last(call) == "mount" and len(call.args) > 1
         child = self.key(path, call.args[1] if mount else call.args[0])
         parent = self.key(path, getattr(call.func, "value", call.func))
+        if parent and not child:
+            what = t.dotted(call.args[1] if mount else call.args[0])
+            if not what.endswith("StaticFiles"):
+                note = f"NOT CHECKED: the addresses that {plain_name(what)} adds"
+                self.reader.notes.append(note)
         if not child or not parent or child == parent:
             return
         prefix = self._text(path, call.args[0]) if mount else self._prefix(path, call)
@@ -163,9 +170,25 @@ class Routes:
                         below = [x for x in node.decorator_list[place + 1 :] if not _is_route(x)]
                         if _is_route(d):
                             found += self._door(path, node, d, below)
-                elif w.last(node) in ("add_url_rule", "add_resource"):
+                elif isinstance(node, ast.ClassDef):
+                    for d in filter(_is_route, node.decorator_list):
+                        found += self._class(path, node, d)
+                elif w.last(node) in _OTHER_ROUTES:
                     note = f"NOT CHECKED: addresses that {path} adds in another way"
                     self.reader.notes.append(note)
+        return found
+
+    def _class(self, path: str, node: ast.ClassDef, route: ast.Call) -> list[Door]:
+        """Flask-RESTX: @api.route("/boats") class Boats(Resource): def get(self): .."""
+        found = []
+        every = self.app.member(path, node, "method_decorators")
+        shared = getattr(every[1], "elts", [every[1]]) if every else []
+        for name in ("get", "post", "put", "patch", "delete"):
+            if method := self.app.method(path, node, name):
+                # The same as @api.get("/boats") above that method
+                func = ast.Attribute(route.func.value, name, ast.Load())
+                one = ast.copy_location(ast.Call(func, route.args, route.keywords), route)
+                found += self._door(*method, one, [*method[1].decorator_list, *shared])
         return found
 
     def _door(

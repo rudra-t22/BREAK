@@ -170,6 +170,11 @@ def answers(story: Story) -> Gate:
     return either(g for _, g in good or story.returns)
 
 
+def plain_name(name: str) -> str:
+    """A name from the repo, for a warning"""
+    return re.sub(r"[^\w.]", "", name)[:60] or "another package"
+
+
 def share_personal(doors: list[Door]) -> list[Door]:
     """GET shows a form, POST stores it as the visitor's own: then GET is no staff page either."""
     own = any(d.personal for d in doors if d.does in (Does.CHANGES, Does.DELETES))

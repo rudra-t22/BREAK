@@ -11,7 +11,7 @@ from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Does, Door, Reason
 from breaksec.doors._python_app import Assignment, targets
-from breaksec.doors._python_checks import Checks, door_of, make_door, share_personal
+from breaksec.doors._python_checks import Checks, door_of, make_door, plain_name, share_personal
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, Gate, both, unsure
 from breaksec.doors._python_reader import Act, Env, Reader, Story, TooMuchCode
 from breaksec.doors._python_rest import ACTIONS, Rest, Rule, action_mark, permission, ready_actions
@@ -143,18 +143,32 @@ class Django:
             found = list(self._patterns(path, view.args[0], url, depth + 1))
             name = t.text_of(view.args[0]) or t.dotted(view.args[0])
             if not found and not name.startswith("django."):
-                name = re.sub(r"[^\w.]", "", name)[:60] or "another package"
-                self.reader.notes.append(f"NOT CHECKED: the addresses that {name} adds")
+                self.reader.notes.append(f"NOT CHECKED: the addresses that {plain_name(name)} adds")
             yield from found
 
-    def _router(self, path: str, router: ast.expr, prefix: str) -> Iterator[Address]:
+    def _router(
+        self, path: str, router: ast.expr, prefix: str, above: tuple = ()
+    ) -> Iterator[Address]:
         """Django REST framework: router.register("boats", BoatViewSet)"""
         file, name = self.app.trace(path, t.dotted(router))
+        if (file, name) in above or len(above) > 20:
+            return
+        empty = True
         for node in t.everything(self.app.trees[file]) if file else ():
-            if isinstance(node, ast.Call) and t.dotted(node) == f"{name}.register" and node.args:
-                url = f"{prefix}{_clean(self.app.text(file, node.args[0]) or '')}/"
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            other = t.dotted(node.args[0])
+            if t.dotted(node) == f"{name}.registry.extend" and other.endswith(".registry"):
+                empty = False
+                yield from self._router(file, node.args[0].value, prefix, (*above, (file, name)))
+            elif t.dotted(node) == f"{name}.register":
+                empty = False
+                text = self.app.text(file, node.args[0])
+                url = f"{prefix}{'<unknown>' if text is None else _clean(text)}/"
                 view = node.args[1] if len(node.args) > 1 else t.keyword(node, "viewset")
                 yield Address(url, file, node.lineno, view or node, router=True)
+        if empty:
+            self.reader.notes.append(f"NOT CHECKED: the addresses that {plain_name(name)} adds")
 
     # Who can open them?
 

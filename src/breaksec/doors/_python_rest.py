@@ -245,6 +245,9 @@ class Rest:
                 yield (f"<{key}>/" if action in ONE_ROW else ""), method, action
         for file, item in self.app.parents(path, node):
             for part in getattr(item, "body", ()):
+                marks = getattr(part, "decorator_list", [])
+                if any(".mapping." in t.dotted(d) for d in marks):  # @new.mapping.delete
+                    self.reader.notes.append("NOT CHECKED: second methods of a view set's actions")
                 mark = action_mark(part) if isinstance(part, t.Function) else None
                 if mark:
                     detail = t.keyword(mark, "detail")
