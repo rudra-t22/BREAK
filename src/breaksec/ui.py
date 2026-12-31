@@ -145,28 +145,33 @@ class Screen:
             return
         self._header(f"the doors of {printable_name(name)}")
         colours = {Opens.EVERYONE: "red", Opens.ACCOUNT: "yellow", Opens.CERTAIN: "green"}
-        for who, heading in report.WHO.items():
-            group = [door for door in doors if door.opens is who]
-            if not group:
-                continue
+        ways = report.way_in_lines(doors)
+        for line in ways:
+            self.console.print(_safe(line, "bold red" if line.startswith("WARNING") else ""))
+        if ways:
+            self.console.print()
+        for who, heading, group in report.door_sections(doors):
             style = f"bold {colours.get(who, 'magenta')}"
             self.console.print(_safe(f"{heading} ({len(group)})", style))
-            for door in group:
-                what = "" if door.does is Does.SHOWS else f"{door.does} data"
-                name = _safe(printable_name(report.door_name(door)))
-                row = Text.assemble("  ", name, "  ", (what, "dim"))
-                self.console.print(row)
-                if door.look:
-                    note = f"look at this: {door.look}"
-                    self.console.print(Padding(_safe(note, "bold yellow"), (0, 0, 0, 4)))
-                    self.console.print(
-                        Padding(_safe(report.door_place(door), "cyan"), (0, 0, 0, 4))
-                    )
+            for indent, row in report.section_rows(who, group):
+                if isinstance(row, Door):
+                    self._door(row, indent)
+                else:
+                    self.console.print(Padding(_safe(row), (0, 0, 0, indent)))
             self.console.print()
         self.console.print(Rule(style="dim"))
         for warning in warnings:
             self.console.print(_safe(f"! {report.for_github(printable_name(warning))}", "yellow"))
         self.console.print(_safe(f"{len(doors)} doors. {report.DOORS_NOTE}", "dim"))
+
+    def _door(self, door: Door, indent: int) -> None:
+        what = "" if door.does is Does.SHOWS else f"{door.does} data"
+        name = _safe(report.door_mark(door) + printable_name(report.door_name(door)))
+        self.console.print(Text.assemble(" " * indent, name, "  ", (what, "dim")))
+        if door.look:
+            place = _safe(report.door_place(door), "cyan")
+            for note in (_safe(f"look at this: {door.look}", "bold yellow"), place):
+                self.console.print(Padding(note, (0, 0, 0, indent + 2)))
 
     def finding(self, finding: Finding) -> None:
         if self.fancy:

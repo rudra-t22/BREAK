@@ -166,9 +166,16 @@ So `breaksec doors` lists every way into your app:
 - **Doors** are pages, addresses of your server, actions, and, with Supabase or Firebase, the tables that browsers use
   directly.
 - **Who can open it:** everyone, anyone with an account, or only certain people. BREAK reads the checks in the code,
-  in middleware and in the database rules. If there is a check but it can't tell what the check proves, it says
-  "not sure". It says the same about a check from your own project whose code it can't find. It can still be wrong: a check that comes from a package is judged by its name, and in Next.js a check
-  in a layout counts for the pages below it, although Next.js does not run a layout again on every visit.
+  in middleware and in the database rules. It can be wrong: a check that comes from a package is judged by its
+  name, and in Next.js a check in a layout counts for the pages below it, although Next.js does not run a layout
+  again on every visit.
+- **A second way in** gets a warning at the top. Some logins also let people in without an account: guests, or the
+  developer while testing. BREAK names the place in the code, and marks each door that it opens with `*`. Below
+  that, the doors stand in the group that fits everyone else. So "only certain people" with a `*` means: only
+  certain people, *and* anyone who can use the second way in. Check when it is open.
+- **"An account is needed, and maybe more"** and **"not sure"** mean that there is a check that BREAK can't judge, or
+  whose code it can't find. For Python apps it says why, with the file and line. Doors with the same reason stand
+  together, so you look at that code once.
 - **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
   then never uses who is asking. The second one finds a forgotten staff page, whatever its name is: if every customer
   can close every report, something is probably wrong.

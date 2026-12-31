@@ -7,8 +7,11 @@ import re
 from collections.abc import Iterable
 
 from breaksec.checks.python import _tree as t
-from breaksec.doors._door import Does
-from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, UNSURE, Gate
+from breaksec.doors._door import Does, Opens
+from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, Gate
+
+# The code asks for a detail of somebody who is logged in, but which people have it?
+_ONLY_SOME = Gate(Opens.UNSURE, account=True)
 
 # The visitor
 VISITOR = re.compile(
@@ -26,6 +29,7 @@ CHECKS_TOKEN = re.compile(  # these stop with an error if the token is wrong
 CHECKS_SIGNATURE = re.compile(
     r"(^|\.)(construct_event|verify_webhook_signature|Webhook\.verify|RequestValidator\.validate)$"
 )
+NOBODY = re.compile(r"(?i)anonym|nobody|not_?logged_?in|unauth")
 CURRENT_USER = re.compile(
     r"(?i)^(get_|load_|require_)?(current|logged_in|authenticated)_?(user|account|member)$"
 )
@@ -41,7 +45,7 @@ NOT_A_PERSON = re.compile(
 SIGN_IN_DATA = {"session", "cookies", "headers", "authorization", "token", "get_jwt_identity"}
 TOKEN_WORD = re.compile(
     r"(?i)token|auth|api_?key|secret|session|signature|passw|credential|bearer|sid$"
-    r"|(^|\W)(key|pin|pw)(\W|$)"
+    r"|(^|\W)(keys?|pin|pw)(\W|$)"
 )
 URL_CODE = re.compile(
     r"(?i)<(\w*(token|secret|signature|uidb64|hash)\w*|key|(invite|join|access|reset|verif\w*)_?code)>"
@@ -50,10 +54,16 @@ PERSON_MODEL = re.compile(
     r"(?i)^(user|customer|member|account|person|people|student|teacher|profile|employee|staff|patient"
     r"|client|resident|guest|admin|volunteer|get_user_model)(s|_?model|_?profiles?)?$"
 )
+ONE_PERSON = {"id", "pk", "uid", "sub", "email", "username"}  # each account has another one
 PERSON_FIELD = re.compile(r"^(email|username|name|login|sub|user|(\w{1,20}_)?u?id)$")
 CONVERSIONS = re.compile(
     r"^(str|int|float|UUID|dict|list|cast|(Pydantic)?ObjectId|loads|strip|removeprefix|split"
     r"|partition|replace|lower|encode|model_dump)$"
+)
+
+# A list of people that belongs to one thing: team.members, branch.managers
+_PEOPLE = re.compile(
+    r"(?i)(^|_)(member|manager|admin|editor|moderator|organi[sz]er|collaborator)(s|_ids)$"
 )
 
 # Roles
@@ -91,6 +101,7 @@ SQL = re.compile(
     r"(?is)^\s*(with\b.{0,2000}?\)\s*)?(select|insert|update|delete|replace|truncate|drop)\b"
 )
 SQL_WHERE = re.compile(r"(\w{1,60})\s*=\s*(?:\?|%|:|\$|\{|$)")
+SQL_ONE_ROW = re.compile(r"(\w{1,60})\s*=\s*(?:\?|%s)\s*(?:limit 1)?\s*;?")  # id = ?
 SQL_TABLE = re.compile(r"(?i)\b(?:from|into|update)\s+[\"`]?(\w{1,60})")
 DONE_BY = re.compile(  # who approved it is not who owns it
     r"(?i)(approved|updated|changed|modified|deleted|closed|reviewed|edited|handled|checked)_by"
@@ -112,6 +123,7 @@ _READS = re.compile(
     r"|values|order_by|count|count_documents|select)$"
 )
 _RUNS_SQL = re.compile(r"^(execute\w{0,6}|exec|fetch(row|val)?|scalars?|query|run|raw)$")
+ONE_RESULT = re.compile(r"^(first|one|one_or_none|scalar|scalar_one(_or_none)?|fetchone|unique)$")
 _DELETES = re.compile(r"^(a?delete|delete_one|delete_many|find_one_and_delete|drop_all)$")
 _CHANGES = re.compile(
     r"^(insert_one|insert_many|update_one|update_many|replace_one|find_one_and_(update|replace)|asave"
@@ -142,12 +154,14 @@ def about_visitor(field: str | None, truth: bool, forbids: bool) -> Gate:
     if not field or _ORDINARY.search(field):
         return LOGIN
     # Any other yes-or-no detail: is_warden, or `if not person["organiser"]: abort(403)`
-    return CERTAIN if forbids or field.startswith("is_") else UNSURE
+    return CERTAIN if forbids or field.startswith("is_") else _ONLY_SOME
 
 
 def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
     """user.role == "warden", user.email in ADMINS, user.id == order.user_id"""
-    texts = {t.text_of(n).lower() for n in ast.walk(other)} - {""}
+    # In order["buyer_id"], the text is only the name of a column.
+    keys = {id(n.slice) for n in ast.walk(other) if isinstance(n, ast.Subscript)}
+    texts = {t.text_of(n).lower() for n in ast.walk(other) if id(n) not in keys} - {""}
     fixed = _FIXED.search(t.dotted(other)) or _FIXED.search(last(other))
     if last(other).lower() in ORDINARY_ROLES and ROLE.search(field):  # Role.CUSTOMER
         return LOGIN
@@ -157,9 +171,16 @@ def visitor_equals(field: str, other: ast.expr, other_kind: str) -> Gate:
     if fixed or isinstance(other, ast.Constant):
         return CERTAIN
     if ROLE.search(field):
-        return UNSURE if other_kind else CERTAIN
+        return _ONLY_SOME if other_kind else CERTAIN
     # `user.id == user_id` with a number from the address: only the visitor's own page
     return PERSONAL if other_kind or re.search(r"(?i)id$|^(email|username|sub|)$", field) else LOGIN
+
+
+def is_group(node: ast.expr) -> bool:
+    """team.members, but not a list of all accounts such as MEMBERS or db.members"""
+    if not isinstance(node, ast.Attribute) or not _PEOPLE.search(node.attr):
+        return False
+    return not _DATA.search(t.dotted(node.value)) and not _FIXED.search(t.dotted(node.value))
 
 
 def is_something(value: ast.expr | None) -> bool:
@@ -171,7 +192,12 @@ def is_secret(node: ast.expr) -> bool:
     """settings.API_KEY, os.environ["CRON_SECRET"], API_KEY, st.secrets["password"]"""
     found = words(node)
     place = r"settings|config|environ|getenv|secrets|(^|\s)[A-Z][A-Z0-9_]+(\s|$)"
-    return bool(re.search(place, found) and TOKEN_WORD.search(found.replace("_", " _ ")))
+    return bool(re.search(place, found)) and is_token(found)
+
+
+def is_token(words: str) -> bool:
+    """Also x_kiln_key, where the word stands between underscores"""
+    return bool(TOKEN_WORD.search(words.replace("_", " _ ")))
 
 
 def words(node: ast.AST) -> str:
