@@ -37,7 +37,8 @@ _RESULTS = {
     Level.UNCLEAR: (
         "breaksec.t01.admin-check-unclear",
         "Something looks like a check for this admin {kind}, but BREAK could not work out whether "
-        "it keeps others out: a cookie or password whose value is not checked here, or a "
+        "it keeps others out: a cookie or password whose value is not checked here, a check that "
+        "comes too late or doesn't stop the code, a function whose code BREAK can't find, or a "
         "middleware with a matcher that BREAK can't read.",
     ),
     Level.SIGNED_IN: (
