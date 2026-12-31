@@ -122,3 +122,13 @@ def test_the_admin_id_from_the_address(read):
     assert found == ["admin-check-can-be-faked"]
     assert opens is not Opens.CERTAIN
 
+
+@pytest.mark.parametrize(
+    "action",
+    ["resetEverything()", "userService.removeAll()", "boats.deleteAll()"],
+)
+def test_an_action_of_a_helper_before_the_check(action):
+    guard = f"export async function requireAdmin() {{\n  const s = await auth();\n  {ROLE} throw new Error('no');\n}}\n"  # noqa: E501
+    found, opens = answers(app(f"await {action};\n  await requireAdmin();", guard))
+    assert found == ["admin-check-unclear"]
+    assert opens is Opens.UNSURE

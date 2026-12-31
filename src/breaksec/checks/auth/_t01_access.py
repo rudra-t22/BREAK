@@ -130,8 +130,11 @@ _BLOCK = re.compile(
     r"(?:\b(?:if|for|while|switch|catch)\s*\(.*\)|\b(?:else|try|finally|catch|do))$"
 )
 # Changes of data that are not found as database calls
+# resetEverything() and boats.removeAll() say what they do; `form.reset()` doesn't count
 _REMOVES = re.compile(
     r"(?<![\w.])(?:delete|remove|destroy|wipe|purge)\w{0,30}\(|\.(?:deleteUser|unlink)\("
+    r"|(?<![\w.])reset(?:All|Everything|Database|Db)\w{0,20}\("
+    r"|\.(?:delete|remove|destroy|wipe|purge|reset)(?:All|Everything)\w{0,20}\("
 )
 # Before the check these are normal: writing a log, or about the visitor's own session
 _OWN_WRITE = re.compile(
