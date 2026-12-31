@@ -31,6 +31,7 @@ _MAX_STEPS = 3_000_000  # for the whole app, so that a hostile repo stays quick
 _DOOR_STEPS = 60_000  # for one door, so that one strange function doesn't hide the others
 _MAX_ACTS = 300  # different things that one function does, with the functions it calls
 _MAX_CHAIN = 100  # a(1).b(2).c(3)... has this many parts at most
+_REFUSALS = {"Exception", "BaseException", "HTTPException", "PermissionDenied", "Forbidden"}
 _ADDRESS = re.compile(
     r"(^|\.)(request\.(path|path_info|full_path|url|endpoint|blueprint)|url_name)"
     r"(\.(path|lower|strip|rstrip))*$"
@@ -246,6 +247,9 @@ class Reading:
                 gate = self.visit(item.context_expr, gate)
                 if item.optional_vars:
                     self.bind(item.optional_vars, item.context_expr, gate)
+            if any(_swallows(item.context_expr) for item in node.items):
+                self.block(node.body, gate)  # the refusal is caught, so it proves nothing
+                return gate
             return self.block(node.body, gate)
         if isinstance(node, ast.For | ast.AsyncFor | ast.While):
             gate = self.visit(node.test if isinstance(node, ast.While) else node.iter, gate)
@@ -723,6 +727,13 @@ class Reading:
         sides = [self.tests.get(t.dotted(n), n) for n in (left, right)]
         tokens = all(w.TOKEN_WORD.search(w.words(n)) for n in sides)
         return CERTAIN if tokens and any(map(w.is_secret, sides)) else OPEN  # x_api_key == API_KEY
+
+
+def _swallows(node: ast.expr) -> bool:
+    """with suppress(Exception): an abort() inside doesn't stop anything"""
+    if not isinstance(node, ast.Call) or w.last(node) != "suppress":
+        return False
+    return any(w.last(a) in _REFUSALS for a in node.args)
 
 
 def _before(call: ast.Call | None) -> ast.expr | None:

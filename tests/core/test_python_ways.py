@@ -253,3 +253,53 @@ def test_a_router_guard_that_reads_an_unchecked_token_is_none(where):
     files = {"main.py": code + router + f"app.include_router(r{more})\n"}
     assert admin_findings(files)
     assert not admin_findings({"main.py": files["main.py"].replace("verify=False", "KEY")})
+
+
+# Checks in the Python form of the reviewer's JavaScript findings
+
+
+FLASK_CHECKS = """
+from flask import Flask, request, session, abort, redirect
+from contextlib import suppress
+app = Flask(__name__)
+def need_admin():
+    if session.get("role") != "admin":
+        abort(403)
+@app.post("/x")
+def x():
+BODY
+    db.session.query(User).delete(); db.session.commit()
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    if DEBUG:\n        need_admin()",
+        "    request.args.get('strict') and need_admin()",
+        "    need_admin() if DEBUG else None",
+        "    with suppress(Exception):\n        need_admin()",
+        "    try:\n        need_admin()\n    except Exception:\n        pass",
+        "    if session.get('role') != 'admin':\n        redirect('/login')",
+        "    user = User.query.get(request.json['user_id'])\n"
+        "    if user.role != 'admin':\n        abort(403)",
+        "    user = db.session.get(User, request.headers['X-User-Id'])\n"
+        "    if not user.is_admin:\n        abort(403)",
+        "    if request.json['role'] != 'admin':\n        abort(403)",
+    ],
+)
+def test_a_check_that_does_not_cover_the_door_proves_nothing(body):
+    found = opens({"app.py": FLASK_CHECKS.replace("BODY", body)})["POST /x"]
+    assert found in ("everyone", "unsure")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    need_admin()",
+        "    with db.session.begin():\n        need_admin()",
+        "    try:\n        need_admin()\n    finally:\n        log.info('x')",
+    ],
+)
+def test_a_check_that_always_runs_still_counts(body):
+    assert opens({"app.py": FLASK_CHECKS.replace("BODY", body)})["POST /x"] == "certain"
