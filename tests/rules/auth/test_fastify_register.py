@@ -60,3 +60,11 @@ def test_a_plugin_that_nothing_registers_has_no_address():
         f"module.exports = async function (fastify) {{ fastify{ROUTE} }};\n"
     )
     assert t01_admin.not_checked(files) != []
+
+
+def test_a_prefix_inside_the_plugin_is_not_its_own():
+    code = (
+        f'{FASTIFY}app.register(async (child) => {{\n  const s = {{ prefix: "/cache" }};\n'
+        f"  child{ROUTE}\n}});\n"
+    )
+    assert urls(repo(code)) == ["/users"]

@@ -358,6 +358,7 @@ class Routes:
         self._plain: set[Router] = set()  # Router(): without a mount it has no address
         self._plugins: set[Router] = set()  # a Fastify plugin: the same
         self._made: set[Router] = set()  # an app or a router that is made in its file
+        self._fastify_files: dict[str, bool] = {}  # for _is_fastify()
         self._homeless: set[tuple[str, int]] = set()  # (file, start) of routes on such a router
         self._lists: dict[tuple[str, str], list[int]] = {}  # (file, list) -> its entries
         self._answers_of: dict[tuple[str, str, bool], bool] = {}  # for _answers()
@@ -523,10 +524,12 @@ class Routes:
 
     def _is_fastify(self, path: str) -> bool:
         """A file whose app-like parameters can only be Fastify's."""
-        text = self.repo.files[path]
-        if "express" in text or "hono" in text.lower():
-            return False
-        return "fastify" in text or "fastify" in self._installed
+        if path not in self._fastify_files:  # asked once for each parameter of a file
+            text = self.repo.files[path]
+            other = "express" in text or "hono" in text.lower()
+            fastify = "fastify" in text or "fastify" in self._installed
+            self._fastify_files[path] = fastify and not other
+        return self._fastify_files[path]
 
     def _add_block(
         self, path: str, names: dict[str, list[int]], name: str, start: int, end: int
@@ -899,7 +902,8 @@ class Routes:
         path = router[0]
         source = parse(self.repo.files[path])
         if verb == "register":  # Fastify: register(adminRoutes, { prefix: "/admin" })
-            prefix = _PREFIX.search(source.code, *parts[-1])
+            # Only in the options: with one part, that is the plugin itself.
+            prefix = _PREFIX.search(source.code, *parts[-1]) if len(parts) > 1 else None
             url, parts = prefix[1] if prefix else "", parts[:1]
         read = False
         guards = []
