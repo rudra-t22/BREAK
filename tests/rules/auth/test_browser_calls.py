@@ -21,6 +21,7 @@ WRAPPER = 'export const load = (cb) => api.get("/users", (r) => cb(r));\n'
         ("public/app.js", 'api.delete("/users", () => {});\n'),
         ("static/app.js", WRAPPER),
         ("client/src/x.js", WRAPPER),
+        ("client/src/api/users.js", WRAPPER),
     ],
 )
 def test_browser_code_is_quiet(path, code):
@@ -38,3 +39,20 @@ def test_a_server_there_is_still_said(path):
         'module.exports = (web) => { web.delete("/users", async (req, res) => {}); };\n'
     )
     assert t01_admin.not_checked(files) != []
+
+
+@pytest.mark.parametrize(
+    ("path", "start"),
+    [
+        ("server/routes/public/orders.js", "export default (api) => {"),
+        ("routes/client/orders.js", "export default (api) => {"),
+        ("lib/public/orders.js", "module.exports = (api) => {"),
+    ],
+)
+def test_a_folder_of_the_server_can_be_called_public_too(path, start):
+    files = repo(SERVER)
+    files.files[path] = (
+        start + "\n  api.delete('/admin/x', async (req, res) => { await wipe(); });\n};\n"
+    )
+    (note,) = t01_admin.not_checked(files)
+    assert path in note

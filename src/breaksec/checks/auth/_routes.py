@@ -107,6 +107,11 @@ _NOT_A_SERVER = re.compile(
 )
 # Folders whose files a browser loads, unless they import a server
 _BROWSER_FOLDERS = frozenset({"public", "static", "client"})
+# But routes/public/orders.js is code of the server, and so is a file that Node.js loads.
+_SERVER_FOLDERS = frozenset(
+    {"server", "backend", "api", "routes", "routers", "controllers", "plugins", "handlers"}
+)
+_NODE_MODULE = re.compile(r"\bmodule\.exports\b|\brequire\(")
 _SERVER_IMPORT = re.compile(r"[\"'](?:express|hono|fastify)[\"'/]")
 _IS_FUNCTION = re.compile(
     r"(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b"
@@ -691,8 +696,12 @@ class Routes:
         source = parse(self.repo.files[path])
         if source.is_client:
             return True
+        browser = app_of(self.repo, path)[1] is Kind.BROWSER
         folders = path.lower().split("/")[:-1]
-        browser = app_of(self.repo, path)[1] is Kind.BROWSER or _BROWSER_FOLDERS & set(folders)
+        at = next((i for i, name in enumerate(folders) if name in _BROWSER_FOLDERS), None)
+        # client/src/api/users.js is for the browser, server/routes/public/users.js is not.
+        if at is not None and not _SERVER_FOLDERS & set(folders[:at]):
+            browser = browser or not _NODE_MODULE.search(source.bare)
         return bool(browser) and not _SERVER_IMPORT.search(source.code)
 
     def _looks_like_route(self, path: str, verb: str, opener: int) -> bool:
