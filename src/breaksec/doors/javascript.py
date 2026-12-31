@@ -204,6 +204,12 @@ class _Doors:
         folder, kind = app_of(self.apps, path)
         manifest = self.apps.files.get(f"{folder}package.json")
         is_next = manifest is None or "next" in packages_in(manifest)
+        # A monorepo can name next only at the top, and react in the app's own folder.
+        if not is_next and "react" in packages_in(manifest):
+            is_next = any(
+                "next" in packages_in(self.repo.files.get(str(parent / "package.json"), ""))
+                for parent in list(PurePosixPath(folder).parents)[:30]
+            )
         return folder if kind is Kind.OTHER and is_next else None
 
     def _page(self, folder: str, path: str, url: str, is_app: bool) -> Iterator[Door]:
