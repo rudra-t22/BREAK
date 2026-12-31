@@ -21,7 +21,16 @@ from enum import IntEnum
 from itertools import islice
 
 from breaksec.checks.auth._routes import definitions, split
-from breaksec.checks.auth._t01_access import _FOR_EVERYONE
+from breaksec.checks.auth._t01_access import (
+    _FOR_EVERYONE,
+    LOGS_IN,
+    SESSION_KEY,
+    first_change,
+    halts,
+    not_awaited,
+    own_code,
+    swallowed,
+)
 from breaksec.checks.auth._t01_code import (
     INLINE_ACTION,
     bound_names,
@@ -30,7 +39,17 @@ from breaksec.checks.auth._t01_code import (
     parse,
 )
 from breaksec.checks.auth._t01_middleware import matcher_covers
-from breaksec.doors._js_code import Span, around, before, expression_end, ifs, own_text, split_on
+from breaksec.doors._js_code import (
+    Span,
+    around,
+    before,
+    choices,
+    elses,
+    expression_end,
+    ifs,
+    own_text,
+    split_on,
+)
 from breaksec.models import Repo
 
 
@@ -162,6 +181,8 @@ _CALL = re.compile(
     r"(?<![\w$.])((?:[A-Za-z_$][\w$]{0,60}[?!]?\.){0,3}[A-Za-z_$][\w$]{0,60})\s?"
     r"(?:<[^<>()]{0,60}>)?(?=\()|<([A-Z]\w{0,80})"
 )
+# getAuth().verifyIdToken(token): a check on what another call gave back
+_THEN_CHECKS = re.compile(r"\)\s?\.\s?(verifyIdToken|verifySessionCookie)\s?(?=\()")
 _KEYWORD = re.compile(r"async|if|for|while|switch|catch|return|function|await|typeof|new|super")
 _ROLE_GUARD = re.compile(
     r"(?:require|ensure|assert|check|verify|enforce|authorize|guard|protect|restrict|only|with|is"
@@ -192,6 +213,20 @@ _ASSIGNED = re.compile(
 )
 _AWAIT = re.compile(r"[\s(!]*(?:await\s+)?[\s(]*(?:(?:Number|String|Boolean)\()?(?:await\s+)?")
 _QUERY = re.compile(r"(?i)[\"'`]\s{0,99}select\s|\.find\w{0,20}\(|\.select\(|\.get\(")
+# .eq("id", ...), .match({ ... }): without one, the database's own rules pick the row
+_PICKS_ROW = re.compile(r"\.(?:eq|match|filter|in|or|contains)\(")
+_SENT_BY_CALLER = re.compile(
+    r"\breq(?:uest)?\??\.(?:body|query|params|headers|cookies|json|formData|nextUrl|data)\b"
+    r"|\bsearchParams\b|\bformData\b|\bcookies\(\)"
+)
+_EXPORTED = re.compile(
+    r"\bexport\s+(?:default\s+)?(?:const\s+\w+\s?=\s?)?(?:async\s*)?(?:function\s*\w*\s?)?\($"
+)
+# const user = await getUserFromRequest(request), also when its code is not in the project
+_FROM_REQUEST = re.compile(
+    r"\b(?:get|require|verify|current)\w{0,20}(?:User|Session|Auth)\w{0,20}"
+    r"\(\s?(?:req|request|ctx|c|event)?\s?\)"
+)
 _OWN_ID = re.compile(
     r"(?:(?<![a-z_])_?(?:id|uid|sub)[\"'`]?\s*[:,=]\s*|\bfindBy(?:Id|Pk)\w*\(\s*|\.doc\(\s*)$"
 )
@@ -289,6 +324,8 @@ class Checks:
                 optional = re.search(r"credentialsRequired\s*:\s*false", found[2])
                 return Pass.ANYONE if optional else self.by_name(found[1], found[0])
         seen = max((self.wall(place, "guard", url) for place in places), default=None)
+        if seen is None and own_code(self.repo, path, name[0]):
+            seen = Pass.ANYONE  # its code can't be found, so its name alone says "not sure"
         return self.by_name(name[0], source.code[start:end], seen)
 
 
@@ -302,6 +339,7 @@ class Scope:
         self.source = parse(checks.repo.files[self.path])
         self.code, self.bare = self.source.code, self.source.bare
         self.ifs = ifs(self.source, self.start, self.end)
+        self.elses = elses(self.source, self.start, self.end)
         self.values: dict[str, tuple[int, str]] = {}  # name -> (its value, all names on the left)
         for match in islice(_ASSIGNED.finditer(self.code, self.start, self.end), MAX_LOOKS):
             for name in bound_names(match[1] or match[2]):
@@ -460,8 +498,25 @@ class Scope:
             return min(level, Pass.WEAK)
         if any(map(_EVERYONES_ROLE.fullmatch, roles)):
             return max(level, Pass.WEAK)
-        is_somebody = level >= Pass.ACCOUNT or _QUERY.search(self._root(holder))
+        is_somebody = level >= Pass.ACCOUNT or self._own_row(holder)
         return Pass.CERTAIN if is_somebody else Pass.UNKNOWN
+
+    def _own_row(self, holder: str) -> bool:
+        """Is this a row of the database, and did the visitor's own session choose which one?"""
+        root = re.match(r"\W*(\w+)", holder)
+        value = self.value(root[1]) if root else None
+        text = self.code[slice(*value)] if value else self._root(holder)
+        if not _QUERY.search(text):
+            return False
+        # An id that a cookie, a header or the body merely says chooses nothing
+        if value and any(not self._sent(a, b) for a, b in self.visitors_in(*value)):
+            return True
+        for found in islice(_NAME.finditer(text), 40):  # [user.id]: where does `user` come from?
+            if _FROM_REQUEST.search(self.origin(found[0].partition(".")[0])):
+                return True
+        if SESSION_KEY.search(text) or LOGS_IN.search(self.code, self.start, self.end):
+            return True
+        return ".from(" in text and not _PICKS_ROW.search(text)
 
     def _claimed(self, text: str) -> bool:
         return any(_CLAIMED.search(t) or _FROM_FORM.match(t) for t in (text, self._root(text)))
@@ -550,6 +605,9 @@ class Scope:
             whole = self.code[self.start : self.end]  # which secret is it compared with?
             ours = "timingSafeEqual" not in text or re.search(r"createHmac|\benv\b|SECRET", whole)
             return Pass.CERTAIN if ours else Pass.WEAK
+        if own_code(self.checks.repo, self.path, name):  # ours, but its code can't be found
+            named = looks_like_check or self.checks.by_name(name, text)
+            return max(self.who(start, end), Pass.WEAK if named else Pass.ANYONE)
         opener = self.bare.find("(", start, end)
         if last == "equals":  # order.owner.equals(req.user._id)
             level = max(self.who(start, opener), self.who(opener + 1, end - 1))
@@ -580,7 +638,10 @@ class Scope:
         if call and call[1] and (level := self._proves(call[1], start, end, True)):
             return min(level, Pass.ACCOUNT)
         if _QUERY.search(text):  # `select ... where token = ...`: the database knows whose it is
-            for at, _ in self.visitors_in(start, end, cookies=True):
+            keyed = SESSION_KEY.search(text)
+            for at, stop in self.visitors_in(start, end, cookies=True):
+                if not keyed and self._sent(at, stop):
+                    continue  # an id from a cookie or header: the caller picks the row
                 if _OWN_ID.search(self.code[max(at - 60, start) : at]) or _PEOPLE.search(text):
                     return Pass.ACCOUNT
         is_login = _COOKIE.search(text) and _LOGIN_WORD.search(text)
@@ -590,12 +651,33 @@ class Scope:
         """withUser(async (req, user) => ...), onCall(async ({ auth, data }) => ...)"""
         if name in self.given or not _GIVEN_NAME.fullmatch(name):
             return name in self.given
+        if f"!{name}" in self.given or self._action_argument(name, at):
+            return False
         for _, _, opener in around(self.source, at, self.start):
             head = self.bare[max(opener - 300, self.start) : opener]
             arrow = re.search(r"\(([^()]*)\)[^()]*$", head) if self.bare[opener] == "{" else None
             if arrow and re.search(rf"\b{re.escape(name)}\b", arrow[1]):
                 return True
         return False
+
+    def _action_argument(self, name: str, at: int) -> bool:
+        """wipe(userId) in a "use server" file: whoever calls the action chooses the value."""
+        for _, _, opener in around(self.source, at, self.start):
+            if self.bare[opener] != "{":
+                continue
+            head = self.bare[max(opener - 300, 0) : opener]
+            arrow = re.search(r"\(([^()]*)\)[^()]*$", head)
+            if arrow and re.search(rf"\b{re.escape(name)}\b", arrow[1]):
+                server = "use server" in self.code[:2000] + self.code[opener : opener + 80]
+                return server and bool(_EXPORTED.search(head[: arrow.start() + 1]))
+        return False
+
+    def _sent(self, start: int, end: int) -> bool:
+        """Is this value plainly something that the caller sent?"""
+        name = _NAME.match(self.bare, _AWAIT.match(self.bare, start).end(), end)
+        root = name[0].partition(".")[0] if name else ""
+        texts = self.code[start:end], self.origin(root) if root else ""
+        return any(map(_SENT_BY_CALLER.search, texts)) or self._action_argument(root, start)
 
     def visitors_in(self, start: int, end: int, cookies: bool = False) -> Iterator[Span]:
         """Where the visitor is named: `user.id`, `session.user.email`, `userId`."""
@@ -646,6 +728,8 @@ class Scope:
                 names.update(re.match(r"\W*(\w*)", self.code[a:b])[1] for a, b in inside)
             elif self.is_who(*value):  # a parameter `user`, or `{ user, id }: Auth`
                 names.update(re.findall(r"\w+" if text[:1] == "{" else r"^\w+", text))
+            elif self._sent(*value):
+                names.update(f"!{word}" for word in re.findall(r"^\w+", text))
         return frozenset(names)
 
     def asks_about(self, name: str, start: int, end: int) -> bool:
@@ -671,7 +755,24 @@ class Scope:
                     return None
                 always &= self.prove(*condition, False) is Pass.NOBODY
             always &= kind != "branch"
+        for condition, want in self._depends(at):
+            if _METHOD.fullmatch(self.code[slice(*condition)]):
+                continue
+            if self.prove(*condition, want) is Pass.NOBODY:
+                return None
+            always &= self.prove(*condition, not want) is Pass.NOBODY
         return always
+
+    def _depends(self, at: int) -> Iterator[tuple[Span, bool]]:
+        """The conditions without braces around a line: [(condition, the value it must have)]."""
+        for condition, body, _ in self.ifs:
+            if body[0] <= at < body[1] and self.bare[body[0]] != "{":
+                yield condition, True
+        for condition, body, other in self.elses:
+            stopped = _THROWS.search(own_text(self.source, body))
+            if other[0] <= at < other[1] and self.bare[other[0]] != "{" and not stopped:
+                yield condition, False
+        yield from choices(self.source, at, self.start)
 
     def calls(self) -> list[tuple[str, int, int]]:
         """(name, start, end) of every call in this code."""
@@ -681,6 +782,8 @@ class Scope:
                      if not self.bare.endswith("function ", 0, m.start())]  # fmt: skip
             found += [(f"auth.{m[1]}", m.start(1), m.end())
                       for m in _CHAINED.finditer(self.bare, self.start, self.end)]  # fmt: skip
+            found += [(m[1], m.start(1), m.end())
+                      for m in _THEN_CHECKS.finditer(self.bare, self.start, self.end)]  # fmt: skip
             pairs = self.source.pairs
             self._calls = [
                 (name, start, pairs.get(opener, opener) + 1)
@@ -693,11 +796,19 @@ class Scope:
         actions = INLINE_ACTION.finditer(self.code, self.start + 1, self.end)  # doors of their own
         skip += tuple((m.start(), self.source.pairs.get(m.start(2), m.end())) for m in actions)
         level, ways = Pass.ANYONE, []
+        changes = first_change(self.source, self.start, self.end)
+
+        def in_time(found: Pass, at: int, throws: bool = True) -> Pass:
+            """A check after the first change of data, or one whose error is caught, is weak."""
+            caught = found and throws and swallowed(self.source, at, self.start, self.end)
+            return min(found, Pass.WEAK) if at > changes or caught else found
+
         for condition, body, at in self.ifs:
             runs, after = self.runs(at, skip), own_text(self.source, body)
             if runs is None or self.prove(*condition, True) is Pass.NOBODY:
                 continue
-            found = self._refusal(condition, after, mode)
+            found = self._refusal(condition, body, after, mode)
+            found = in_time(found, at, not re.search(r"\breturn\b", after))
             if runs and self._goes_on(after, mode) and (mode == "guard" or found is Pass.ANYONE):
                 ways.append((condition, after))
             else:
@@ -708,7 +819,7 @@ class Scope:
         for name, start, end in self.calls():
             if any(a <= start < b for (a, b), _, _ in self.ifs):
                 continue
-            found = self._stops(name, start, end, mode)
+            found = in_time(self._stops(name, start, end, mode), start)
             if found > level and (runs := self.runs(start, skip)) is not None:
                 is_guard = self.checks.by_name(name, "") is not Pass.ANYONE
                 level = found if runs else max(level, Pass(is_guard))
@@ -738,7 +849,7 @@ class Scope:
         refuses = _THROWS.search(after) or _FORBIDDEN.search(after) or _NO_LOGIN.search(after)
         return "return" in after and not refuses
 
-    def _refusal(self, condition: Span, after: str, mode: str) -> Pass:
+    def _refusal(self, condition: Span, body: Span, after: str, mode: str) -> Pass:
         """What is known about people who come past `if (condition) { after }`."""
         asks_login, forbids = _NO_LOGIN.search(after), _FORBIDDEN.search(after)
         if not _KEEPS_OUT[mode].search(after) and not self._calls_thrower(after):
@@ -748,6 +859,9 @@ class Scope:
         level = self.prove(*condition, False)
         if level is Pass.NOBODY:
             return Pass.ANYONE  # everybody is sent on, such as from / to /home
+        stops = self._calls_thrower(after) or halts(self.source, after, body[0], self.end)
+        if not stops:  # res.status(403) without return: the next lines still run
+            return min(level, Pass.WEAK) if level else Pass.ANYONE
         if level >= Pass.ACCOUNT:
             return level
         text = self.code[slice(*condition)]
@@ -782,13 +896,24 @@ class Scope:
             if not (place[0] == self.path and place[1] <= self.start < place[2])
             and not parse(checks.repo.files[place[0]]).is_client
         ]
+        if found and not self.bare[start] == "<" and self._not_awaited(name, start):
+            return min(max(found), Pass.WEAK)
         seen = max(found, default=None)
+        if seen is None and own_code(checks.repo, self.path, name):
+            seen = Pass.ANYONE
         # `await isAdmin();` asks yes or no and throws the answer away. And deep inside other
         # helpers, a name such as verifySessionCookie says little.
         only_asks = re.search(r"(?:^|\.)(?:is|has|can|get)[A-Z_]\w*$", name)
         if only_asks or seen is Pass.ANYONE and checks.deep > 1:
             return seen or Pass.ANYONE
         return checks.by_name(name, text, seen)
+
+    def _not_awaited(self, name: str, at: int) -> bool:
+        """An async check that nobody waits for."""
+        for file, start, _ in self.checks.declared(self.path, name)[:1]:
+            other = parse(self.checks.repo.files[file])
+            return not_awaited(other, start, self.source, at)
+        return False
 
     def _catch_refuses(self, at: int, mode: str) -> bool:
         """try { jwt.verify(token) } catch { return res.status(401) }: does it keep people out?"""

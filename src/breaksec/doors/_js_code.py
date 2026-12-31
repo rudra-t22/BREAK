@@ -6,6 +6,7 @@ import re
 from bisect import bisect_left
 from functools import lru_cache
 
+from breaksec.checks.auth._t01_access import if_end
 from breaksec.checks.auth._t01_code import Source
 
 Span = tuple[int, int]
@@ -144,3 +145,75 @@ def own_text(source: Source, body: Span) -> str:
         a, b = at - body[0], min(inner[1], end) - body[0]
         text = text[:a] + " " * (b - a) + text[b:]
     return text
+
+
+# After `else`, and before the statement that depends on it
+_ELSE = re.compile(r"[\s;]*else\b\s*")
+
+
+def elses(source: Source, start: int, end: int) -> list[tuple[Span, Span, Span]]:
+    """(the condition, what happens if it is true, what happens otherwise) of each if/else."""
+    found = []
+    for condition, body, _ in ifs(source, start, end):
+        after = body[1] + (source.bare[body[1] : body[1] + 1] == "}")
+        if other := _ELSE.match(source.bare, after):
+            found.append((condition, body, (other.end(), if_end(source, other.end()))))
+    return found
+
+
+def _goes_on_here(source: Source, newline: int) -> bool:
+    """Is the line break at this position in the middle of an expression?"""
+    last = before(source.bare, newline)[-1:]
+    following = source.bare[newline : newline + 80].lstrip()[:1]
+    return following in tuple("&|?:.+") or last in tuple("&|?:+=(,")
+
+
+def choices(source: Source, at: int, start: int) -> list[tuple[Span, bool]]:
+    """What `&&`, `||`, `??` and `? :` ask before the code at `at` runs: [(condition, wanted)].
+
+    Read backwards from `at` to the start of its statement.
+    """
+    bare, found, opened = source.bare, [], []
+    colons, skipping, place = 0, False, at - 1
+    while place >= max(start, at - 600):
+        char, pair = bare[place], bare[place - 1 : place + 1]
+        if char in ")]}":
+            opener = source.pairs.get(place)
+            if char == "}" or opener is None:
+                break
+            place = opener
+        elif char in "([":
+            skipping, colons = False, 0
+        elif char in ";{" or pair == "=>" or char == "\n" and not _goes_on_here(source, place):
+            break
+        elif char == ",":
+            skipping = True  # the arguments before this one don't decide
+        elif skipping:
+            pass
+        elif pair in ("&&", "||", "??"):
+            found.append((place - 1, pair == "&&"))
+            place -= 1
+        elif char == ":":
+            colons += 1
+        elif char == "?" and bare[place + 1 : place + 2] != ".":
+            found.append((place, colons == 0))
+            colons = max(colons - 1, 0)
+        place -= 1
+    opened = max(place + 1, 0)
+    return [((_operand(source, opened, end), end), want) for end, want in found]
+
+
+def _operand(source: Source, start: int, end: int) -> int:
+    """Where the condition that ends at `end` starts."""
+    at, begin = start, start
+    while found := _OPERAND_EDGE.search(source.bare, at, end):
+        at = found.end()
+        closer = source.pairs.get(found.start(), 0) if found[0] in ("(", "[") else 0
+        if found.start() < closer < end:
+            at = closer + 1
+        else:
+            begin = at
+    return begin
+
+
+_OPERAND_EDGE = re.compile(r"[(\[,]|\breturn\b|(?<![=!<>])=(?![=>])")
