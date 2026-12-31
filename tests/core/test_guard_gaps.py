@@ -132,3 +132,15 @@ def test_an_action_of_a_helper_before_the_check(action):
     found, opens = answers(app(f"await {action};\n  await requireAdmin();", guard))
     assert found == ["admin-check-unclear"]
     assert opens is Opens.UNSURE
+
+
+def test_a_middleware_that_lets_the_admin_in():
+    code = (
+        "const app = express();\nconst onlyBoss = async (req, res, next) => {\n"
+        "  const user = await storage.getUser(req.session.userId);\n"
+        "  if (user && user.isAdmin) {\n    next();\n  } else {\n    res.status(403).end();\n  }\n"
+        "};\napp.get('/api/admin/users', onlyBoss, async (req, res) => {\n"
+        "  res.json(await storage.getAllUsers());\n});\n"
+    )
+    files = {"package.json": '{"dependencies": {"express": "5.0.0"}}', "server.js": code}
+    assert t01_admin.check(Repo(Path(), files)) == []

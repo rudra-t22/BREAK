@@ -122,6 +122,7 @@ _ABOUT_THE_VISIT = re.compile(
 _PRESENT = re.compile(
     r"(?:!!)?\s?\(?\s?([A-Za-z_$][\w$]*(?:\??\.[\w$]+)*)\s?\)?(?:\s?!==?\s?(?:null|undefined))?"
 )
+_NEGATIVE = re.compile(r"\A\s*!(?!!)|!=")
 _ELSE = re.compile(r"[\s;]*else\b\s*")
 _SPACE = re.compile(r"[\s;]*")
 _CATCH = re.compile(r"\s*(?:catch\b\s*(?:\([^()]*\))?|finally\b)\s*(?=\{)")
@@ -303,7 +304,9 @@ def lets_the_unknown_pass(source: Source, opener: int, start: int, end: int) -> 
 
     closer = source.pairs.get(opener, opener)
     parts = split_on(source, opener + 1, closer, "&&")
-    for a, b in parts if len(parts) > 1 else ():
+    # `if (user && user.isAdmin) next()` lets in; only `... && role !== "admin"` refuses
+    refuses = any(_NEGATIVE.search(source.code, a, b) for a, b in parts)
+    for a, b in parts if len(parts) > 1 and refuses else ():
         text = source.code[a:b].strip()
         if "process.env" not in text:
             present = _PRESENT.fullmatch(text)
