@@ -8,7 +8,7 @@ from fz_limits import Worker
 
 MEMORY_BOUND = 500_000_000  # bytes, for inputs of up to about 200 kB
 GROWTH_SECONDS, GROWTH_RATIO = 1.0, 3.0  # twice the input may not need more than 3 times as long
-# Seconds that one job of each kind may take. See docs/FUZZING.md for the measurements.
+# Seconds that one job of each kind may take.
 LIMITS = {"scan": 45, "cli": 30, "growth": 40, "real": 120, "fix": 600, "disguise": 600}
 
 
