@@ -60,7 +60,7 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
     answers: dict[str, tuple[list[Finding], list[str]]] = {}
     busy: dict[Connection, str] = {}  # our end of each process's pipe, and what it works on
     workers = []
-    watches: list[Callable[[], None]] = []
+    watches: dict[Connection, Callable[[], None]] = {}
     problem = "the checks ended too early"
 
     def start_process() -> None:
@@ -69,7 +69,7 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
         with _without_ctrl_c():
             worker.start()
         workers.append(worker)
-        watches.append(end_with_us(worker.pid))
+        watches[ours] = end_with_us(worker.pid)
         theirs.close()  # the process has its own copy; now we notice when it dies
         # Not an argument of the process: if BREAK stops while it sends, _work just ends, where
         # Python's own start of a process would print a traceback.
@@ -92,6 +92,8 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
                 try:
                     found, notes, error = ours.recv()
                 except (EOFError, OSError):  # it died: only this check is lost
+                    # Starting a process frees the numbers of the dead ones, so before that:
+                    watches.pop(ours)()
                     # After Ctrl+C, Python ends the processes while this thread still runs.
                     if todo and threading.main_thread().is_alive():
                         start_process()
@@ -100,11 +102,12 @@ def run_checks(repo: Repo, names: list[str]) -> tuple[list[Finding], list[str]]:
                     notes = [f"NOT CHECKED: {_short(name)} crashed ({error})"]
                 answers[name] = (found, notes)
                 if todo and error == "MemoryError":
-                    start_process()  # that one ends itself: see _work
+                    watches.pop(ours)()  # that one ends itself: see _work
+                    start_process()
                 elif todo:
                     busy[ours] = _give(ours, todo)
     finally:
-        for call_off in watches:  # before the join, after which a number can be used again
+        for call_off in watches.values():  # before the join, after which a number can be used again
             call_off()
         for worker in workers:
             worker.kill()

@@ -250,6 +250,22 @@ def test_no_new_check_process_while_break_is_ending(tmp_path, monkeypatch):
     assert len(warnings) == 2
 
 
+def test_a_dead_check_process_is_no_longer_watched_when_the_next_one_starts(tmp_path, monkeypatch):
+    # Starting a process frees the numbers of the dead ones, and another program may get them.
+    (tmp_path / "end_at_once.py").write_text("import os\ndef check(repo):\n    os._exit(0)\n")
+    (tmp_path / "quiet_check.py").write_text("def check(repo):\n    return []\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    seen = []
+
+    def watch(pid):
+        seen.append("watch")
+        return lambda: seen.append("call off")
+
+    monkeypatch.setattr(check_runner, "end_with_us", watch)
+    check_runner.run_checks(Repo(Path(), {}), ["end_at_once", "quiet_check"])
+    assert seen == ["watch", "call off", "watch", "call off"]
+
+
 def test_a_normal_run_returns_status_and_output(tmp_path):
     code = (
         "import sys; print(sys.argv[1:], repr(sys.stdin.read()));sys.stderr.write('e'); sys.exit(3)"
