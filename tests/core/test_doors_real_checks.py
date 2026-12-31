@@ -276,6 +276,36 @@ def test_an_answer_that_nobody_needs():
     assert route(f"const admin = await requireAdmin();\n  {WIPE}") is C
 
 
+def test_a_column_with_the_same_name_is_not_a_look_at_the_answer():
+    guard = {"lib/guard.ts": CATCHES.format(body=THROWS)}
+    keeps = "const user = await requireAdmin();\n  "
+    assert route(keeps + "await prisma.user.deleteMany();", **guard) is U
+    assert route(keeps + f"log({{ ...user }});\n  {WIPE}", **guard) is C
+
+
+@pytest.mark.parametrize(
+    "start, tried",
+    [
+        ("let p = null;", "p = jwt.verify(cookies().get('t')?.value, process.env.S);"),
+        ("const p = (await auth())?.user;", "await checkRateLimit(p);"),
+    ],
+)
+def test_a_guard_that_refuses_after_a_harmless_try(start, tried):
+    helper = (
+        "export async function requireAdmin() {{\n  {start}\n"
+        "  try {{ {tried} }} catch {{ {caught} }}\n  {then}\n}}\n"
+    )
+    refuses = "if (!p || p.role !== 'admin') throw new Error('no');"
+
+    def opens(caught, then):
+        text = helper.format(start=start, tried=tried, caught=caught, then=then)
+        return route(f"await requireAdmin();\n  {WIPE}", **{"lib/guard.ts": text})
+
+    assert opens("console.log(1);", refuses) is C
+    assert opens("return null;", refuses) is U  # the refusal below is never reached
+    assert opens("console.log(1);", "return p;") is not C
+
+
 def test_many_calls_of_a_helper_with_many_tries_stay_quick():
     helper = (
         "try { if (!s) throw new Error('no'); await db.boat.delete({}); } catch (e) { log(e); }\n"

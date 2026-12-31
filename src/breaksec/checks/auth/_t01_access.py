@@ -106,8 +106,10 @@ _HALTS = re.compile(
 # What a `catch` can do to stop whoever called the function. `return` only ends the function.
 _THROWN = re.compile(
     r"\bthrow\b|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthori[sz]ed|require"
-    r"|assert|ensure|verify|check|validate|authorize)\w{0,30}\(|\bjwt\.verify\("
+    r"|assert|ensure|authorize)\w{0,30}\("
 )
+# These may refuse, or only read a token or count visits
+_MAY_THROW = re.compile(r"(?<![\w.])(?:verify|check|validate)\w{0,30}\(|\bjwt\.verify\(")
 _PASSES_ON = re.compile(
     r"\bthrow\b|\bprocess\.exit\(|\bnext\(\s?\w"
     r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)\("
@@ -262,7 +264,9 @@ def answer_ignored(
     """
     before = source.bare[max(at - 200, 0) : at].rstrip().removesuffix("await").rstrip()
     if kept := _KEPT_IN.search(before):  # const admin = await requireAdmin(), and never again
-        used = re.compile(rf"\b{kept[1]}\b").search(source.code, at, min(stop, at + 20_000))
+        # `prisma.user` is a table, not the answer in `user`. `...user` is the answer.
+        name = re.compile(rf"(?:(?<![\w.])|(?<=\.\.\.)){kept[1]}\b")
+        used = name.search(source.code, at, min(stop, at + 20_000))
         if used:
             return False
     elif _USES_ANSWER.search(before):
@@ -277,9 +281,14 @@ def _catches_own_refusal(helper: Source, start: int, end: int) -> bool:
         caught = _CATCH.match(helper.bare, close + 1) if close else None
         if not caught or "catch" not in helper.bare[caught.start() : caught.end()]:
             continue
-        if _PASSES_ON.search(helper.code, caught.end(), _body_end(helper, caught.end())):
+        done = _body_end(helper, caught.end())
+        if _PASSES_ON.search(helper.code, caught.end(), done):
             continue  # `throw e` or redirect("/login") do stop the caller
         refuses = _THROWN.search(helper.code, opener, close)
+        if not refuses and _MAY_THROW.search(helper.code, opener, close):
+            # try { p = jwt.verify(t) } catch { p = null }, and then `if (!p) throw` is fine
+            goes_on = not _HALTS.search(helper.code, caught.end(), done)
+            refuses = not (goes_on and _PASSES_ON.search(helper.code, done, end))
         if refuses and first_change(helper, opener, close) == close:
             return True
     return False
