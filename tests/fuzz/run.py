@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import json
 import platform
 import shutil
@@ -33,6 +35,7 @@ from fz_shrink import shrink  # noqa: E402
 
 WORKERS = 3
 CASE_LIST = HERE / "cases.json"  # the findings that the BEFORE version finds: path|tNN
+INPUTS = HERE / "inputs.json"  # a fingerprint of each target's inputs in the whole run
 # target: (inputs in the whole run, inputs in the quick run)
 READERS = {
     "javascript": (3000, 60),
@@ -64,7 +67,13 @@ COMMANDS = [
 ]
 
 
+class OnlyInputs(Exception):
+    """Raised by --inputs-only, which makes the inputs and runs nothing."""
+
+
 class Run:
+    inputs_only = False
+
     def __init__(self, src: Path, sandbox: Path, out: Path, quick: bool) -> None:
         self.src, self.sandbox, self.out, self.quick = src, sandbox, out, quick
         self.local = threading.local()
@@ -89,6 +98,14 @@ class Run:
     def each(self, target: str, jobs: list[tuple[str, dict]], threads: int = WORKERS):
         """Run the jobs, note their failures, and give the answers."""
         started = time.monotonic()
+        made = json.dumps(jobs, sort_keys=True).encode()
+        fingerprint = hashlib.sha256(made).hexdigest()
+        self.stats.setdefault(target, {})["inputs_sha256"] = fingerprint
+        if not self.quick and INPUTS.exists():
+            same = json.loads(INPUTS.read_text("utf-8")).get(target) == fingerprint
+            self.stats[target]["inputs"] = "as recorded" if same else "DIFFERENT"
+        if self.inputs_only:
+            raise OnlyInputs
 
         def one(item: tuple[str, dict]):
             name, job = item
@@ -104,7 +121,7 @@ class Run:
                 peak = max(peak, answer.get("peak", 0))
                 for failure in failures:
                     self.note(target, name, job, failure)
-        self.stats.setdefault(target, {}).update(
+        self.stats[target].update(
             jobs=len(jobs),
             seconds=round(time.monotonic() - started, 1),
             slowest=round(slowest, 2),
@@ -142,8 +159,6 @@ class Run:
 
 
 def key(record: dict) -> str:
-    import hashlib
-
     text = f"{record['oracle']}|{record['cause']}"
     return f"{record['oracle']}-{hashlib.sha256(text.encode()).hexdigest()[:10]}"
 
@@ -263,7 +278,7 @@ def disguise(run: Run, make_list: bool = False) -> None:
                 both = sorted((expected & Counter(keys)).elements())
                 if both:
                     found[case_id] = both
-        CASE_LIST.write_text(json.dumps(found, indent=0, sort_keys=True) + "\n", "utf-8")
+        CASE_LIST.write_text(json.dumps(found, indent=0, sort_keys=True) + "\n", "utf-8", newline="\n")
         print(f"{len(found)} cases with {sum(map(len, found.values()))} findings")
         return
     table: dict[str, Counter] = {name: Counter() for name in rounds}
@@ -381,6 +396,9 @@ def main() -> int:
     parser.add_argument("--only", help="targets, with commas: " + ",".join(TARGETS))
     parser.add_argument("--make-case-list", action="store_true", help="only for BEFORE")
     parser.add_argument("--shrink", action="store_true", help="shrink the failures in --out")
+    parser.add_argument(
+        "--inputs-only", action="store_true", help="make the inputs, compare them, run nothing"
+    )
     args = parser.parse_args()
     out = (args.out or Path(tempfile.mkdtemp(prefix="breaksec-fuzz-results-"))).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -391,6 +409,16 @@ def main() -> int:
         return 0
     run = Run(args.src.resolve(strict=True), sandbox, out, args.quick)
     started = time.monotonic()
+    if args.inputs_only:
+        run.inputs_only = True
+        for name, target in TARGETS.items():
+            with contextlib.suppress(OnlyInputs):
+                target(run)
+        for name, stats in run.stats.items():
+            print(name, stats.get("inputs", ""), stats["inputs_sha256"])
+        run.save()
+        shutil.rmtree(sandbox, ignore_errors=True)
+        return 0
     try:
         if args.make_case_list:
             disguise(run, make_list=True)
