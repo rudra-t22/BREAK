@@ -13,7 +13,7 @@ import json
 from pathlib import PurePosixPath
 
 from breaksec.models import Repo
-from breaksec.safety import CODE_SUFFIXES, is_test_code, printable_name
+from breaksec.safety import CODE_SUFFIXES, GENERATED_DIRS, is_test_code, printable_name
 
 MAIN_SUFFIXES = CODE_SUFFIXES | {".sql", ".prisma", ".rules", ".html"}
 # Languages in which BREAK looks for some mistakes only: what it does there
@@ -62,9 +62,11 @@ SMALL_SHARE = 0.1
 
 def not_covered(repo: Repo) -> list[str]:
     """One warning for each part of the app that BREAK can't judge."""
+    skipped = _skipped(repo)
     main = sum(PurePosixPath(path).suffix.lower() in MAIN_SUFFIXES for path in repo.files)
     if not main and not repo.languages:
-        return ["NOT CHECKED: there is no code here that BREAK can read. Is this the right folder?"]
+        empty = "NOT CHECKED: there is no code here that BREAK can read. Is this the right folder?"
+        return [empty, *skipped]
     total = main + sum(repo.languages.values())
     warnings = []
     for language, count in sorted(repo.languages.items()):
@@ -83,7 +85,18 @@ def not_covered(repo: Repo) -> list[str]:
         reasons.discard(_FIREBASE)  # threat 14 judges that file
     if unreadable:
         reasons.add(_unreadable(unreadable))
-    return warnings + [f"ONLY PARTLY CHECKED: {reason}" for reason in sorted(reasons)]
+    return warnings + [f"ONLY PARTLY CHECKED: {reason}" for reason in sorted(reasons)] + skipped
+
+
+def _skipped(repo: Repo) -> list[str]:
+    """Folders that look like a tool's own, so nothing in them was read."""
+    # Not dist/ and the like: those are built from files that BREAK reads, and most apps have one.
+    skipped = [p for p in repo.skipped if PurePosixPath(p).name not in GENERATED_DIRS]
+    if not skipped:
+        return []
+    names = ", ".join(map(printable_name, skipped[:3]))
+    more = f" and {len(skipped) - 3} more" if len(skipped) > 3 else ""
+    return [f"NOT CHECKED: BREAK did not read these folders: {names}{more}"]
 
 
 def _unreadable(paths: list[str]) -> str:

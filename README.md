@@ -46,7 +46,7 @@ list are left out. The IDs are different on every computer.
 | Vite + React with Supabase | Good |
 | TanStack Start with Supabase | Good |
 | Firebase | Basic: it misses about half. Needs your rules file (such as `firestore.rules`) in the folder |
-| Express, Hono, Fastify | Fair |
+| Express, Hono, Fastify | Basic: it reads the common ways to write routes, and can miss others |
 | Python: Flask, FastAPI, Django, Streamlit | Basic: it misses about half |
 | Vue, Svelte, Astro | The scripts in each page, and unsafe HTML |
 
@@ -123,7 +123,8 @@ ANYONE WITH AN ACCOUNT can open these (2)
 ```
 
 It is a list to look through, not a list of mistakes. BREAK can miss a door or misread a check. It ends with exit
-code 0 if BREAK noticed nothing that it could not read, and with 2 if it did, or if BREAK failed.
+code 0 if BREAK noticed nothing that it could not read, and with 2 if it did, or if BREAK failed. Code 0 does
+not mean that the list is complete: BREAK can miss a way of writing a route or a check.
 
 After any fix, run your app's own tests. BREAK never runs them.
 
@@ -161,6 +162,9 @@ If you move the project, run `breaksec move-project OLD-FOLDER NEW-FOLDER`.
 
 `breaksec fix` and `breaksec prompt` use the codes of `scan`, counting what is left afterwards. So they also
 give 1 if you dismissed every problem. Stopping BREAK with Ctrl+C gives 130.
+
+A Supabase app without its SQL files in the folder is never "checked in full", because its rules are only in the
+Supabase dashboard. Code 0 also can't promise that BREAK knew every way your app is written.
 
 ### On GitHub, for every change
 

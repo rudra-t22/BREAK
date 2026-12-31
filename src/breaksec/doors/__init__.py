@@ -10,13 +10,11 @@ limit, like the other checks (check_runner.py).
 from __future__ import annotations
 
 import pkgutil
-from pathlib import PurePosixPath
 
 from breaksec.check_runner import run_checks
 from breaksec.coverage import not_covered
 from breaksec.doors._door import Does, Door, Opens
 from breaksec.models import Repo
-from breaksec.safety import GENERATED_DIRS, printable_name
 
 __all__ = ["Does", "Door", "Opens", "find_doors"]
 
@@ -36,15 +34,4 @@ def find_doors(repo: Repo) -> tuple[list[Door], list[str]]:
     )
     if not doors:  # an empty list must not look like "nothing is open"
         problems.append("BREAK found no doors. It may not know how this app is built")
-    return doors, [*not_covered(repo), *repo.warnings, *_skipped(repo), *problems]
-
-
-def _skipped(repo: Repo) -> list[str]:
-    """Folders that look like a tool's own, so nothing in them was read."""
-    # Not dist/ and the like: those are built from files that BREAK reads, and most apps have one.
-    skipped = [p for p in repo.skipped if PurePosixPath(p).name not in GENERATED_DIRS]
-    if not skipped:
-        return []
-    names = ", ".join(map(printable_name, skipped[:3]))
-    more = f" and {len(skipped) - 3} more" if len(skipped) > 3 else ""
-    return [f"NOT CHECKED: BREAK did not read these folders: {names}{more}"]
+    return doors, [*not_covered(repo), *repo.warnings, *problems]
