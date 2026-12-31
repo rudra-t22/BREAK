@@ -542,6 +542,8 @@ class Reading:
         if isinstance(node, t.Function | ast.ClassDef):
             return gate
         if isinstance(node, Assignment):
+            if node.value is None:
+                return gate  # `ready: bool` only announces a variable, and gives it no value
             gate = self.visit(node.value, gate)
             for target in targets(node):
                 self.bind(target, node.value, gate, exact=not isinstance(node, ast.AugAssign))

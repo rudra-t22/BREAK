@@ -1,0 +1,16 @@
+{
+ "id": "crash-a088313f86",
+ "oracle": "crash",
+ "cause": "AttributeError at doors/_python_reader.py:setting",
+ "detail": "a variable that is announced without a value (`ready: bool`) stops the doors of all Python code",
+ "fails_before": false,
+ "expect": {
+  "doors": 1
+ },
+ "job": {
+  "kind": "scan",
+  "files": {
+   "main.py": "@app.get(\"/invoices/{invoice_id}\")\ndef read_invoice(invoice_id: int, db: Session = Depends(get_db)):\n    rdb: Seturnet(Invoice, invoice_id)\n"
+  }
+ }
+}

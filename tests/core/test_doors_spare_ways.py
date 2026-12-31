@@ -176,3 +176,34 @@ def drain(me=Depends(get_current_user)):
     db.query(Tank).delete()
 """.replace("FIELD", field)
     assert door(code).opens is C
+
+
+@pytest.mark.parametrize(
+    "use",
+    ["if ready:", "if not ready:", "if os.getenv(ready):", "if ready == 'x':", "if ready and me:"]
+    + ["if me.role != ready:", "if me.id in ready:", "for x in ready:", "if check(ready):"],
+)
+def test_a_variable_that_is_announced_without_a_value(use):
+    """`ready: bool` gives it no value, and must not stop the check of all Python code."""
+    code = f"""
+@app.delete("/tanks")
+def drain(me=Depends(get_current_user)):
+    ready: bool
+    {use}
+        raise HTTPException(403)
+    db.query(Tank).delete()
+"""
+    assert door(code).opens in (A, C, U)
+
+
+def test_an_announcement_does_not_change_the_variable():
+    code = """
+@app.delete("/tanks")
+def drain(me=Depends(get_current_user)):
+    captain = me.role == "captain"
+    captain: bool
+    if not captain:
+        raise HTTPException(403)
+    db.query(Tank).delete()
+"""
+    assert door(code).opens is C
