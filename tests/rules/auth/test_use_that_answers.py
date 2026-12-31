@@ -69,3 +69,14 @@ def test_ordinary_middleware_stays_quiet(code):
         'const router = require("express").Router();\nmodule.exports = router;\n'
     )
     assert t01_admin.not_checked(files) == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    ['app.use("/admin")', 'app.register("/x")', "app.use()", 'app.route("/x")', "app.route({})"]
+    + ["app.get()", 'app.get("/x")', "app.all([])", "app.use([])", 'app.on("GET", "/x")']
+    + ['app.use("/x", )', 'app.register("/x", {})', "app.use(,)", 'app.basePath("/x")'],
+)
+def test_an_unfinished_call_stops_no_check(call):
+    for tail in ("", ".get()", '.delete("/y")', ".use()", ".route()"):
+        t01_admin.not_checked(repo(f"{EXPRESS}const app = express();\n{call}{tail};\n"))

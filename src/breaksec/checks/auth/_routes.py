@@ -895,6 +895,8 @@ class Routes:
                     self._lost[path] += 1
             elif verb != "route" and (address != "" and len(parts) > 1 or base):
                 parts = parts[1:] if is_text or not base else parts
+                if not parts:  # route("/x").delete("/y"): no function at all
+                    continue
                 handler = parts[-1]
                 if source.bare[handler[0]] == "{":  # get("/x", { preHandler, handler })
                     handler = _fields(source, handler[0]).get("handler", handler)
