@@ -17,7 +17,7 @@ from breaksec.safety import write_file
 
 def fix(job: Job) -> dict:
     repos = {r["id"]: fz_oracles.load(job, r["files"], r.get("tracked")) for r in job.data["repos"]}
-    found, unparsed = fz_oracles.scan_together(job, repos)
+    found, unparsed, complete = fz_oracles.scan_together(job, repos)
     offered = []  # (name, finding, fix)
     for name, repo in repos.items():
         for finding in found[name]:
@@ -32,7 +32,7 @@ def fix(job: Job) -> dict:
         f"{number}": repos[name].with_file(p.path, p.new_text)
         for number, (name, _, p) in enumerate(offered)
     }
-    after, after_unparsed = fz_oracles.scan_together(job, fixed) if fixed else ({}, {})
+    after, after_unparsed, again = fz_oracles.scan_together(job, fixed) if fixed else ({}, {}, True)
     rejected = 0
     for number, (name, finding, proposed) in enumerate(offered):
         repo, new = repos[name], fixed[f"{number}"]
@@ -61,10 +61,19 @@ def fix(job: Job) -> dict:
         for problem in problems:
             job.fail("fix", f"{short}: {problem}", f"case {name}, {finding.path}:{finding.line}")
             job.failures[-1]["repo"] = name
+    skipped = []
+    if not (complete and again):
+        skipped = ["Semgrep did not finish"] * len(repos)
+    fixers = Counter(f.rule_id.split(".")[-1] for _, f, _ in offered)
+    info = {f"fixes offered, {name}": number for name, number in fixers.items()}
+    info["repos without any offered fix"] = len(repos) - len({name for name, _, _ in offered})
+    info["fixes that BREAK's own verify refused"] = rejected
     return {
         "offered": len(offered),
         "rejected_by_verify": rejected,
         "findings": sum(map(len, found.values())),
+        "skipped": skipped,
+        "info": info,
     }
 
 

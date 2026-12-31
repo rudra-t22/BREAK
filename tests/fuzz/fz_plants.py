@@ -61,6 +61,16 @@ def apply(name: str | None, job: Job):
     elif name == "outside":
         target = Path(tempfile.gettempdir()).anchor + "fz-planted.txt"
         change(engine, "scan", lambda repo, tell=None: Path(target).write_text("x"))
+    elif name == "scan-raises":
+
+        def broken(*args, **kwargs):
+            raise RuntimeError("planted")
+
+        change(engine, "scan", broken)
+        change(engine, "run_semgrep", broken)
+    elif name == "finds-nothing":
+        change(engine, "run_semgrep", lambda repo, tell=None, tests=None: ScanResult([], []))
+        change(engine, "_one_per_mistake", lambda findings: [])
     elif name == "missed":
         change(engine, "_one_per_mistake", lambda findings: [])
     elif name in {"fix-syntax", "fix-nothing", "fix-crlf", "fix-finding"}:

@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from fz_inputs import BASE
 from fz_judge import judge
 from fz_limits import Worker
+from fz_shrink import CannotJudge, check_case
+
+FOUND = Path(__file__).parent / "found"
 
 CLEAN = {"package.json": BASE["package.json"], ".env": BASE[".env"]}
 BROKEN = {**CLEAN, "bad.py": "def (:\n"}
@@ -58,4 +64,51 @@ def selftest(worker: Worker) -> dict[str, str]:
     _, planted = judge(worker, {"kind": "disguise", "repos": repos, "plant": "missed"})
     noticed = len(planted["found"]["planted"]) < len(clean["found"]["planted"])
     results["missed"] = "a finding is missing" if noticed else "NOT NOTICED"
+    worker.stop()
+    return {**results, **_cannot_judge(worker)}
+
+
+def _cannot_judge(worker: Worker) -> dict[str, str]:
+    """A saved case must never pass when the version under test could not be judged."""
+    saved = [json.loads(path.read_text("utf-8")) for path in sorted(FOUND.glob("*.json"))]
+    missed = next(c for c in saved if c["cause"] == "rename: t05 is no longer found")
+    silent = next(c for c in saved if c["oracle"] == "silence")
+
+    def with_job(case: dict, **changes: object) -> dict:
+        return {**case, "job": {**case["job"], **changes}}
+
+    repo = missed["job"]["repos"][0]
+    path = missed["job"]["missed"].split("|")[0]
+    safe = {
+        **repo,
+        "files": {path: "export function f(r) {\n  const body = r;\n  return body;\n}\n"},
+    }
+    broken = {
+        **repo,
+        "files": {path: "export function f(r) {\n  const body = r;\n  return ((( `\n"},
+    }
+    cases = {
+        # planted: (the saved cases to try, what the refusal to judge must say)
+        "scan always raises": (
+            [with_job(missed, plant="scan-raises"), with_job(silent, plant="scan-raises")],
+            "control scan",
+        ),
+        "never finds anything": (
+            [with_job(missed, plant="finds-nothing"), with_job(silent, plant="finds-nothing")],
+            "control scan",
+        ),
+        "original not found": ([with_job(missed, repos=[safe])], "original is not found"),
+        "file does not parse": ([with_job(missed, repos=[broken])], "did not parse"),
+    }
+    results = {}
+    for name, (planted, reason) in cases.items():
+        said = []
+        for case in planted:
+            try:
+                check_case(worker, case)
+            except CannotJudge as error:
+                if reason in str(error):
+                    said.append(str(error)[:90])
+            worker.stop()
+        results[name] = said[0] if len(said) == len(planted) else "NOT NOTICED"
     return results

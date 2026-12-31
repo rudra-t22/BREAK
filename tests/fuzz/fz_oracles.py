@@ -19,7 +19,7 @@ from pathlib import Path
 
 import fz_hook
 import fz_plants
-from fz_job import SECRET, Job, peak_memory, python_cannot_read
+from fz_job import SECRET, Job, not_run, peak_memory, python_cannot_read
 
 import breaksec.doors
 from breaksec import engine, semgrep_runner
@@ -49,7 +49,7 @@ def run(data: dict) -> dict:
         extra = import_module("fz_fix").fix(job) if kind == "fix" else JOBS[kind](job)
     except Exception as error:  # noqa: BLE001 - BREAK let it through, so it is a crash
         job.crashed(kind, error)
-        extra = None
+        extra = {"skipped": ["BREAK raised, so the other rules did not run"]}
     finally:
         undo()
         job.clean()
@@ -146,7 +146,12 @@ def _look(job: Job, repo: Repo):
 def scan_job(job: Job) -> dict:
     files = job.data["files"]
     repo = load(job, files)
-    result, _, door_warnings, signature = _look(job, repo)
+    result, doors, door_warnings, signature = _look(job, repo)
+    skipped = []
+    if not repo.files:
+        skipped.append("BREAK read no file of this input")
+    if any(map(not_run, result.warnings + door_warnings)):
+        skipped.append("a part of BREAK did not run")
     for line in result.warnings + door_warnings:
         if "crashed (" in line:
             job.fail("crash", line)
@@ -162,7 +167,13 @@ def scan_job(job: Job) -> dict:
             job.fail("silence", "doors says nothing about an unreadable .py file", path)
     import hashlib
 
-    return {"signature": hashlib.sha256(signature.encode()).hexdigest()}
+    return {
+        "signature": hashlib.sha256(signature.encode()).hexdigest(),
+        "findings": len(result.findings),
+        "doors": len(doors),
+        "skipped": skipped[:1],
+        "info": {"inputs with an unread file": int(any("skipped" in w for w in repo.warnings))},
+    }
 
 
 def _run_command(argv: list[str], folder: Path) -> tuple[int, str, str]:
@@ -216,7 +227,12 @@ def real_job(job: Job) -> dict:
         again = _run_command(argv, folder)
         if _steady(again) != _steady((code, out, err)):
             job.fail("determinism", f"two runs of {argv[0]} differ")
-    return {"code": code}
+    skipped = []
+    if code == 2 and err.startswith("breaksec:"):
+        skipped.append("BREAK refused to scan")
+    elif not_run(out + err):
+        skipped.append("a part of BREAK did not run")
+    return {"code": code, "skipped": skipped}
 
 
 def _steady(answer: tuple[int, str, str]) -> tuple:
@@ -259,7 +275,7 @@ def cli_job(job: Job) -> dict:
     shutil.rmtree(data_folder, ignore_errors=True)
     folder = job.folder(job.data["files"])
     os.chdir(folder)
-    before = None
+    before, skipped = None, []
     if damage := job.data.get("damage"):
         code, out, _ = _main(job, ["scan", "--format", "json"])
         before = json.loads(out)["findings"]
@@ -267,6 +283,9 @@ def cli_job(job: Job) -> dict:
         ids = [word[1:-1] for word in out.split() if word[:1] == "[" and word[-1:] == "]"]
         if ids:
             _main(job, ["dismiss", ids[0], "--reason", "a test"])
+        # Without saved data where we look for it, damage would change nothing.
+        if not before or not (data_folder / "dismissals.dat").is_file():
+            skipped.append("the saved data could not be set up")
         for name, how, payload in damage:
             _damage(data_folder, name, how, payload)
     codes = []
@@ -284,7 +303,8 @@ def cli_job(job: Job) -> dict:
             # One finding may be hidden: the one that we dismissed, if its record is intact.
             if hidden > 1 or (hidden == 1 and not after["dismissed"] and not warned):
                 job.fail("silence", "damaged saved data hides findings", f"{hidden} hidden")
-    return {"codes": codes}
+    info = {f"exit code {code}": codes.count(code) for code in set(codes)}
+    return {"codes": codes, "skipped": skipped, "info": info}
 
 
 def _damage(folder: Path, name: str, how: str, payload: str) -> None:
@@ -315,8 +335,9 @@ def _damage(folder: Path, name: str, how: str, payload: str) -> None:
 def disguise_job(job: Job) -> dict:
     """Scan many small apps with one run of Semgrep, and count the findings of each."""
     repos = {r["id"]: load(job, r["files"], r.get("tracked")) for r in job.data["repos"]}
-    found, unparsed = scan_together(job, repos)
+    found, unparsed, complete = scan_together(job, repos)
     return {
+        "complete": complete,
         "found": {
             name: sorted(f"{f.path}|{f.rule_id.split('.')[1]}" for f in findings)
             for name, findings in found.items()
@@ -337,7 +358,9 @@ def scan_together(job: Job, repos: dict[str, Repo]):
         for number, name in enumerate(names)
         for path, text in repos[name].files.items()
     }
-    code = engine.run_semgrep(Repo(Path(), merged), tests=frozenset())
+    # A root of its own that holds nothing: newer versions refuse to scan a folder that
+    # contains their temporary folder.
+    code = engine.run_semgrep(Repo(job.folder({}), merged), tests=frozenset())
     for line in code.warnings:
         if "NOT CHECKED" in line:
             job.fail("crash", "Semgrep did not finish", line)
@@ -352,7 +375,8 @@ def scan_together(job: Job, repos: dict[str, Repo]):
     modules = [m.__name__ for m in engine._modules(checks)]
     for name, repo in repos.items():
         found[name] = engine._one_per_mistake(found[name] + engine.run_checks(repo, modules)[0])
-    return found, unparsed
+    complete = not any("NOT CHECKED" in line for line in code.warnings)
+    return found, unparsed, complete
 
 
 def growth_job(job: Job) -> dict:
@@ -365,6 +389,8 @@ def growth_job(job: Job) -> dict:
         body = shape["unit"] * (size // len(shape["unit"]))
         files = {**shape["files"], shape["path"]: shape["prefix"] + body + shape["suffix"]}
         repo = load(job, files)
+        if shape["path"] not in repo.files:
+            return {"times": [], "skipped": ["BREAK did not read the file"]}
         started = time.process_time()
         engine.scan(repo)
         breaksec.doors.find_doors(repo)

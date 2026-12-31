@@ -16,6 +16,15 @@ PLACEHOLDER = b"FZSECRET"
 SECRET = "sk_" + "live_" + "FuZz0Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8"
 
 
+# What BREAK's warnings say when a part of it did not run. Other "NOT CHECKED" warnings, such
+# as "there is no code here", are its honest answer about an input that it did judge.
+NOT_RUN = ("did not finish", "crashed (", "stopped after", "ended too early")
+
+
+def not_run(text: str) -> bool:
+    return any(sign in text for sign in NOT_RUN)
+
+
 class Job:
     def __init__(self, data: dict) -> None:
         self.data = data

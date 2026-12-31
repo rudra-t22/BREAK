@@ -4,6 +4,10 @@
  "cause": "doors says nothing about an unreadable .py file",
  "detail": "extra.py has a syntax error: its route is missing from the list, and no warning names it",
  "fails_before": true,
+ "expect": {
+  "findings": 1,
+  "doors": 1
+ },
  "job": {
   "kind": "scan",
   "files": {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from functools import partial
 
+from fz_inputs import BASE
 from fz_judge import judge
 from fz_limits import Worker
 from fz_rewrites import rewrite
@@ -12,26 +13,78 @@ from fz_rewrites import rewrite
 TRIES, SECONDS = 400, 90  # for one input
 
 
-def still_fails(worker: Worker, job: dict, oracle: str, cause: str) -> bool:
+class CannotJudge(Exception):
+    """The version under test did not get as far as the rule, so this is no pass and no fail."""
+
+
+CONTROL = {
+    "package.json": BASE["package.json"],
+    "app.py": BASE["app.py"],
+    "lib/dom.js": "export function show(el, user) {\n  el.innerHTML = user.name;\n}\n",
+}
+
+
+def healthy(worker: Worker, plant: str | None = None) -> None:
+    """The version must find two plain mistakes and a door, or no result of it means anything."""
+    failures, answer = judge(worker, {"kind": "scan", "files": CONTROL, "plant": plant})
+    if failures or not answer.get("findings") or not answer.get("doors"):
+        raise CannotJudge(f"the version fails the control scan: {failures or answer}")
+    repos = [{"id": "control", "files": CONTROL}]
+    failures, answer = judge(worker, {"kind": "disguise", "repos": repos, "plant": plant})
+    threats = {item.split("|")[1] for item in answer.get("found", {}).get("control", [])}
+    if failures or not answer.get("complete") or not {"t01", "t11"} <= threats:
+        raise CannotJudge(f"the version fails the control scan with Semgrep: {failures or answer}")
+
+
+def check_case(worker: Worker, case: dict) -> bool:
+    """For a saved case: does it still fail? CannotJudge if that can't be told."""
+    healthy(worker, case["job"].get("plant"))
+    return fails_now(worker, case["job"], case["oracle"], case["cause"], case.get("expect", {}))
+
+
+def fails_now(worker: Worker, job: dict, oracle: str, cause: str, expect: dict) -> bool:
     if job["kind"] == "disguise":
-        return _still_missed(worker, job)
-    failures, _ = judge(worker, job)
-    return any(f["oracle"] == oracle and f["cause"] == cause for f in failures)
+        return _missed(worker, job)
+    failures, answer = judge(worker, job)
+    if any(f["oracle"] == oracle and f["cause"] == cause for f in failures):
+        return True
+    if answer["status"] != "ok" or failures or answer.get("skipped"):
+        raise CannotJudge(f"the input was not judged: {failures or answer}")
+    for name, wanted in expect.items():
+        got = answer.get(name)
+        if (got != wanted) if name == "codes" else (got or 0) < wanted:
+            raise CannotJudge(f"{name} is {got}, but the case needs {wanted}")
+    return False
 
 
-def _still_missed(worker: Worker, job: dict) -> bool:
+def _missed(worker: Worker, job: dict) -> bool:
     """The finding is there in the app as written, and gone after the rewrite."""
     repo = job["repos"][0]
-    path, threat = job["missed"].split("|")
+    path, _ = job["missed"].split("|")
     if path not in repo["files"]:
-        return False
+        raise CannotJudge(f"the case has no file {path}")
     other = {**repo, "id": "rewritten", "files": rewrite(repo["files"], job["rewrite"])}
-    failures, answer = judge(worker, {"kind": "disguise", "repos": [repo, other]})
-    if failures or path in answer["unparsed"]["rewritten"]:
+    if other["files"] == repo["files"]:
+        raise CannotJudge("the rewrite changes nothing")
+    both = {"kind": "disguise", "repos": [repo, other], "plant": job.get("plant")}
+    failures, answer = judge(worker, both)
+    if failures or answer["status"] != "ok" or not answer["complete"]:
+        raise CannotJudge(f"the scan did not work: {failures or answer}")
+    for name in (repo["id"], "rewritten"):
+        if path in answer["unparsed"][name]:
+            raise CannotJudge(f"the file did not parse: {name}")
+    written = answer["found"][repo["id"]].count(job["missed"])
+    if not written:
+        raise CannotJudge(f"the original is not found: {job['missed']}")
+    return written > answer["found"]["rewritten"].count(job["missed"])
+
+
+def still_fails(worker: Worker, job: dict, oracle: str, cause: str) -> bool:
+    """For shrinking: a smaller input that can't be judged is no use."""
+    try:
+        return fails_now(worker, job, oracle, cause, {})
+    except CannotJudge:
         return False
-    return answer["found"][repo["id"]].count(job["missed"]) > answer["found"]["rewritten"].count(
-        job["missed"]
-    )
 
 
 def shrink(worker: Worker, job: dict, record: dict) -> dict | None:

@@ -13,9 +13,7 @@ import contextlib
 import hashlib
 import json
 import platform
-import shutil
 import sys
-import tempfile
 import threading
 import time
 from collections import Counter
@@ -29,7 +27,7 @@ import fz_corpus  # noqa: E402
 import fz_inputs  # noqa: E402
 import fz_rewrites  # noqa: E402
 from fz_judge import judge  # noqa: E402
-from fz_limits import MEMORY_LIMIT, Worker  # noqa: E402
+from fz_limits import MEMORY_LIMIT, Worker, delete_folder, make_folder  # noqa: E402
 from fz_selftest import selftest  # noqa: E402
 from fz_shrink import shrink  # noqa: E402
 
@@ -103,7 +101,7 @@ class Run:
         self.stats.setdefault(target, {})["inputs_sha256"] = fingerprint
         if not self.quick and INPUTS.exists():
             same = json.loads(INPUTS.read_text("utf-8")).get(target) == fingerprint
-            self.stats[target]["inputs"] = "as recorded" if same else "DIFFERENT"
+            self.stats[target]["same_inputs"] = "as recorded" if same else "DIFFERENT"
         if self.inputs_only:
             raise OnlyInputs
 
@@ -113,7 +111,7 @@ class Run:
             return name, job, failures, answer
 
         answers = {}
-        slowest = peak = 0
+        slowest = peak = total = 0
         with ThreadPoolExecutor(threads) as pool:
             for name, job, failures, answer in pool.map(one, jobs):
                 answers[name] = answer
@@ -121,13 +119,32 @@ class Run:
                 peak = max(peak, answer.get("peak", 0))
                 for failure in failures:
                     self.note(target, name, job, failure)
+                # An input of a batch job (fix, disguise) is one repo.
+                units = len(job["repos"]) if "repos" in job else 1
+                total += units
+                skipped = answer.get("skipped", [])
+                if answer["status"] != "ok" or (
+                    skipped and "repos" in job and "found" not in answer and "offered" not in answer
+                ):
+                    skipped = ["the job did not finish"] * units
+                self.count_skips(target, skipped)
+                for what, number in answer.get("info", {}).items():
+                    info = self.stats[target].setdefault("info", {})
+                    info[what] = info.get(what, 0) + number
         self.stats[target].update(
+            inputs=total,
+            judged=total - sum(self.stats[target].get("not_judged", {}).values()),
             jobs=len(jobs),
             seconds=round(time.monotonic() - started, 1),
             slowest=round(slowest, 2),
             peak_mb=peak // 1_000_000,
         )
         return answers
+
+    def count_skips(self, target: str, reasons: list[str]) -> None:
+        for reason in reasons:
+            table = self.stats[target].setdefault("not_judged", {})
+            table[reason] = table.get(reason, 0) + 1
 
     def note(self, target: str, name: str, job: dict, failure: dict) -> None:
         record = {"target": target, "input": name, **failure}
@@ -206,7 +223,11 @@ def hashseed(run: Run) -> None:
     other = Worker(run.src, run.sandbox, hash_seed=1)
     for name, job in jobs:
         _, answer = judge(other, job)
-        if answer.get("signature") != first[name].get("signature"):
+        signatures = (answer.get("signature"), first[name].get("signature"))
+        if None in signatures:
+            run.count_skips("hashseed", ["no result to compare"])
+            run.stats["hashseed"]["judged"] -= 1
+        elif signatures[0] != signatures[1]:
             failure = {
                 "oracle": "determinism",
                 "cause": "results depend on Python's hash seed",
@@ -283,19 +304,35 @@ def disguise(run: Run, make_list: bool = False) -> None:
         print(f"{len(found)} cases with {sum(map(len, found.values()))} findings")
         return
     table: dict[str, Counter] = {name: Counter() for name in rounds}
+    # What this version finds in the case as written: only that can get lost by a rewrite.
+    written = {}
+    for name, answer in answers.items():
+        if name.startswith("original-"):
+            written.update(answer.get("found", {}))
+    skipped = []
     for name, job in jobs:
         rewrite = name.rsplit("-", 1)[0]
         answer = answers[name]
         for repo in job["repos"]:
             wanted = Counter(saved[repo["id"]])
-            missed = wanted - Counter(answer.get("found", {}).get(repo["id"], []))
             table[rewrite].update(cases=1, wanted=sum(wanted.values()))
+            if "found" not in answer or not answer["complete"] or repo["id"] not in written:
+                skipped.append("the scan of the batch did not work")
+                continue
+            here = wanted if rewrite == "original" else wanted & Counter(written[repo["id"]])
+            table[rewrite]["judged"] += sum(here.values())
+            if wanted - here:
+                table[rewrite]["not_found_as_written"] += sum((wanted - here).values())
+                skipped.append("a finding is not there even as written")
+            missed = here - Counter(answer["found"][repo["id"]])
             for item, count in missed.items():
                 path, threat = item.split("|")
-                warned = path in answer.get("unparsed", {}).get(repo["id"], [])
-                table[rewrite]["missed_with_warning" if warned else "missed"] += count
-                if warned:
+                if path in answer["unparsed"][repo["id"]]:
+                    table[rewrite]["not_judged_unparsed"] += count
+                    table[rewrite]["judged"] -= count
+                    skipped.append("a file did not parse, with a warning")
                     continue
+                table[rewrite]["missed"] += count
                 case = by_id[repo["id"]]
                 reproducer = {
                     "kind": "disguise",
@@ -311,7 +348,12 @@ def disguise(run: Run, make_list: bool = False) -> None:
                     "detail": f"{repo['id']}: {item}",
                 }
                 run.note("disguise", repo["id"], reproducer, failure)
-    run.stats["disguise"]["rewrites"] = {name: dict(row) for name, row in table.items()}
+    # Counted here, as only here we know what was found as written.
+    stats = run.stats["disguise"]
+    stats.pop("not_judged", None)
+    run.count_skips("disguise", skipped)
+    stats["judged"] = stats["inputs"] - len(skipped)
+    stats["rewrites"] = {name: dict(row) for name, row in table.items()}
 
 
 def _key(line: str) -> str:
@@ -379,8 +421,8 @@ def save_found(src: Path, sandbox: Path, out: Path) -> None:
             print(line, flush=True)
 
 
-def make_sandbox(base: str | None) -> Path:
-    sandbox = Path(tempfile.mkdtemp(prefix="bf-", dir=base)).resolve()
+def make_sandbox() -> Path:
+    sandbox = make_folder()
     hook = sandbox / "hook"
     hook.mkdir()
     (hook / "sitecustomize.py").write_text(
@@ -392,7 +434,7 @@ def make_sandbox(base: str | None) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--src", type=Path, required=True)
-    parser.add_argument("--out", type=Path, help="folder for the results")
+    parser.add_argument("--out", type=Path, required=True, help="folder for the results")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--only", help="targets, with commas: " + ",".join(TARGETS))
     parser.add_argument("--make-case-list", action="store_true", help="only for BEFORE")
@@ -401,12 +443,12 @@ def main() -> int:
         "--inputs-only", action="store_true", help="make the inputs, compare them, run nothing"
     )
     args = parser.parse_args()
-    out = (args.out or Path(tempfile.mkdtemp(prefix="breaksec-fuzz-results-"))).resolve()
+    out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    sandbox = make_sandbox(None)
+    sandbox = make_sandbox()
     if args.shrink:
         save_found(args.src.resolve(strict=True), sandbox, out)
-        shutil.rmtree(sandbox, ignore_errors=True)
+        delete_folder(sandbox)
         return 0
     run = Run(args.src.resolve(strict=True), sandbox, out, args.quick)
     started = time.monotonic()
@@ -416,9 +458,9 @@ def main() -> int:
             with contextlib.suppress(OnlyInputs):
                 target(run)
         for name, stats in run.stats.items():
-            print(name, stats.get("inputs", ""), stats["inputs_sha256"])
+            print(name, stats.get("same_inputs", ""), stats["inputs_sha256"])
         run.save()
-        shutil.rmtree(sandbox, ignore_errors=True)
+        delete_folder(sandbox)
         return 0
     try:
         if args.make_case_list:
@@ -431,23 +473,36 @@ def main() -> int:
             blind = [plant for plant, seen in checked.items() if seen == "NOT NOTICED"]
             noticed = len(checked) - len(blind)
             print(f"planted faults noticed: {noticed} of {len(checked)} {blind}")
+        empty = []  # targets where nothing was judged: no result at all
         for name in args.only.split(",") if args.only else TARGETS:
             TARGETS[name](run)
             run.save()
-            stats = {k: v for k, v in run.stats[name].items() if k not in {"times", "rewrites"}}
+            stats = run.stats[name]
             found = sum(f["target"] == name for f in run.failures)
-            print(f"{name}: {found} failures {stats}", flush=True)
+            line = f"{name}: judged {stats['judged']} of {stats['inputs']}, {found} failures"
+            if "not_judged" in stats:
+                line += f", NOT JUDGED: {stats['not_judged']}"
+            rest = {
+                k: stats[k]
+                for k in ("seconds", "slowest", "peak_mb", "same_inputs", "info")
+                if k in stats
+            }
+            print(f"{line} {rest}", flush=True)
+            if not stats["judged"]:
+                empty.append(name)
     finally:
         for worker in run.workers:
             worker.stop()
-        shutil.rmtree(sandbox, ignore_errors=True)
+        delete_folder(sandbox)
     run.stats["total_seconds"] = round(time.monotonic() - started)
     run.save()
     causes = json.loads((out / "results.json").read_text("utf-8"))["causes"]
     for cause in causes:
         print(f"{cause['inputs']:6}  {cause['oracle']:12} {cause['cause']}")
     print(f"{len(causes)} causes. Details: {out}")
-    return 1 if causes or blind else 0
+    if empty:
+        print(f"NOTHING WAS JUDGED in: {', '.join(empty)}")
+    return 1 if causes or blind or empty else 0
 
 
 if __name__ == "__main__":

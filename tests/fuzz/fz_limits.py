@@ -7,14 +7,17 @@ limits the memory of each process, and ending the box ends the whole tree.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 MEMORY_LIMIT = 1_000_000_000  # bytes, for each process
@@ -74,6 +77,29 @@ def _box(process: subprocess.Popen):
     return kernel, job
 
 
+def make_folder() -> Path:
+    """The fuzz folder: below the user's own LOCALAPPDATA on Windows, never in TMPDIR, which some
+    programs set to a folder that everyone can change. Short, as Semgrep fails with long paths."""
+    base = os.environ["LOCALAPPDATA"] if sys.platform == "win32" else None
+    return Path(tempfile.mkdtemp(prefix="bf-", dir=base)).resolve()
+
+
+def delete_folder(folder: Path) -> None:
+    """Delete a folder that make_folder made in this run, also its read-only files."""
+
+    def writable(function, path, error) -> None:
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o700)
+            function(path)
+
+    for _ in range(5):
+        shutil.rmtree(folder, onexc=writable)
+        if not folder.exists():
+            return
+        time.sleep(1)  # an ended process can hold a file for a moment
+    print(f"could not delete the fuzz folder, please look at it: {folder}", file=sys.stderr)
+
+
 class Worker:
     def __init__(self, src: Path, sandbox: Path, hash_seed: int = 0) -> None:
         self.src, self.sandbox, self.hash_seed = src, sandbox, hash_seed
@@ -86,19 +112,21 @@ class Worker:
         hook = self.sandbox / "hook"
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "SEMGREP"))}
         env |= {
-            "TEMP": str(temp),
-            "TMP": str(temp),
-            "TMPDIR": str(temp),
-            "LOCALAPPDATA": str(temp / "local"),
-            "HOME": str(temp / "home"),
-            "USERPROFILE": str(temp / "home"),
+            "TEMP": str(temp / "t"),
+            "TMP": str(temp / "t"),
+            "TMPDIR": str(temp / "t"),
+            "LOCALAPPDATA": str(temp / "l"),
+            "HOME": str(temp / "h"),
+            "USERPROFILE": str(temp / "h"),
             "PYTHONHASHSEED": str(self.hash_seed),
             "PYTHONPATH": os.pathsep.join([str(hook), str(self.src)]),
             "FZ_SANDBOX": str(self.sandbox),
             "PYTHONDONTWRITEBYTECODE": "1",  # no .pyc files in the source folder
         }
-        (temp / "local").mkdir()
-        (temp / "home").mkdir()
+        # Three folders side by side: a scanned repo (below "t") must never contain LOCALAPPDATA,
+        # where newer versions put their copies of the code and refuse to scan it.
+        for name in ("t", "l", "h"):
+            (temp / name).mkdir()
         self.errors = temp / "stderr.txt"
         with self.errors.open("wb") as errors:
             self.process = subprocess.Popen(
@@ -106,7 +134,7 @@ class Worker:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=errors,
-                cwd=temp,
+                cwd=temp / "t",
                 env=env,
                 start_new_session=sys.platform != "win32",
             )
