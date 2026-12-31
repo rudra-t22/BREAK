@@ -321,6 +321,7 @@ class Routes:
         self._alias: dict[Router, str] = {}  # const api = app: (file, "api") -> "app"
         self._plain: set[Router] = set()  # Router(): without a mount it has no address
         self._homeless: set[tuple[str, int]] = set()  # (file, start) of routes on such a router
+        self._lists: dict[tuple[str, str], list[int]] = {}  # (file, list) -> its entries
         self._seen: set[tuple[str, int]] = set()  # (file, "(") of each call that was read
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
@@ -784,7 +785,10 @@ class Routes:
             fields = address.partition(".")[2], child.partition(".")[2]
         if not {address.partition(".")[0], child.partition(".")[0]} <= set(expected):
             return False
-        entries = self._list_of(source, loop[1] or loop[4])
+        listed = path, loop[1] or loop[4]
+        if listed not in self._lists:  # search the file once, however many loops use the list
+            self._lists[listed] = self._list_of(source, listed[1])
+        entries = self._lists[listed]
         for entry in entries:
             values = _fields(source, entry)
             url = None
