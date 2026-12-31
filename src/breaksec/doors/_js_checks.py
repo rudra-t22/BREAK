@@ -25,6 +25,7 @@ from breaksec.checks.auth._t01_access import (
     _FOR_EVERYONE,
     LOGS_IN,
     SESSION_KEY,
+    answer_ignored,
     first_change,
     halts,
     not_awaited,
@@ -218,6 +219,8 @@ _PICKS_ROW = re.compile(r"\.(?:eq|match|filter|in|or|contains)\(")
 _SENT_BY_CALLER = re.compile(
     r"\breq(?:uest)?\??\.(?:body|query|params|headers|cookies|json|formData|nextUrl|data)\b"
     r"|\bsearchParams\b|\bformData\b|\bcookies\(\)"
+    # Next.js: the parts of the address, `const { userId } = await params`
+    r"|\bawait\s+(?:props\.)?params\b|(?<![\w.$])(?:props\.)?params\??\.|\A\s*params\b"
 )
 _EXPORTED = re.compile(
     r"\bexport\s+(?:default\s+)?(?:const\s+\w+\s?=\s?)?(?:async\s*)?(?:function\s*\w*\s?)?\($"
@@ -909,9 +912,11 @@ class Scope:
         return checks.by_name(name, text, seen)
 
     def _not_awaited(self, name: str, at: int) -> bool:
-        """An async check that nobody waits for."""
-        for file, start, _ in self.checks.declared(self.path, name)[:1]:
+        """A check that nobody waits for, or whose refusal nobody hears."""
+        for file, start, end in self.checks.declared(self.path, name)[:1]:
             other = parse(self.checks.repo.files[file])
+            if answer_ignored(other, start, end, self.source, at):
+                return True
             return not_awaited(other, start, self.source, at)
         return False
 

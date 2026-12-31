@@ -103,6 +103,26 @@ _HALTS = re.compile(
     r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthori[sz]ed|deny|reject|abort)"
     r"\w{0,20}\("
 )
+# What a `catch` can do to stop whoever called the function. `return` only ends the function.
+_THROWN = re.compile(
+    r"\bthrow\b|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthori[sz]ed|require"
+    r"|assert|ensure)\w{0,30}\("
+)
+_PASSES_ON = re.compile(
+    r"\bthrow\b|\bprocess\.exit\(|\bnext\(\s?\w"
+    r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)\("
+)
+_USES_ANSWER = re.compile(r"(?:[=(:?&|,!+\[<>-]|\b(?:return|yield))$")
+# A condition about these may decide whether a check runs: they describe the visit or the visitor
+_ABOUT_THE_VISIT = re.compile(
+    r"(?i)admin|role|permission|staff|owner|moderator|superuser|method\b|pathname|nexturl"
+    r"|\bpath\b|req(?:uest)?\.(?:url|path)\b|route"
+)
+# `session`, `req.user`, `user !== null`: only asks whether somebody is there
+_PRESENT = re.compile(
+    r"(?:!!)?\s?\(?\s?([A-Za-z_$][\w$]*(?:\??\.[\w$]+)*)\s?\)?(?:\s?!==?\s?(?:null|undefined))?"
+)
+_NEGATIVE = re.compile(r"\s*!(?!!)|[^\n]{0,200}?!=")
 _ELSE = re.compile(r"[\s;]*else\b\s*")
 _SPACE = re.compile(r"[\s;]*")
 _CATCH = re.compile(r"\s*(?:catch\b\s*(?:\([^()]*\))?|finally\b)\s*(?=\{)")
@@ -111,8 +131,11 @@ _BLOCK = re.compile(
     r"(?:\b(?:if|for|while|switch|catch)\s*\(.*\)|\b(?:else|try|finally|catch|do))$"
 )
 # Changes of data that are not found as database calls
+# resetEverything() and boats.removeAll() say what they do; `form.reset()` doesn't count
 _REMOVES = re.compile(
     r"(?<![\w.])(?:delete|remove|destroy|wipe|purge)\w{0,30}\(|\.(?:deleteUser|unlink)\("
+    r"|(?<![\w.])reset(?:All|Everything|Database|Db)\w{0,20}\("
+    r"|\.(?:delete|remove|destroy|wipe|purge|reset)(?:All|Everything)\w{0,20}\("
 )
 # Before the check these are normal: writing a log, or about the visitor's own session
 _OWN_WRITE = re.compile(
@@ -228,6 +251,91 @@ def not_awaited(helper: Source, start: int, source: Source, at: int) -> bool:
     return not re.search(r"\bPromise\.\w+\(\s*\[[^\[\]]*$", before)
 
 
+def answer_ignored(helper: Source, start: int, end: int, source: Source, at: int) -> bool:
+    """`await requireAdmin();`, where requireAdmin catches its own refusal and only returns.
+
+    A caller that looks at what it returns is fine. One that doesn't goes on after the refusal.
+    """
+    before = source.bare[max(at - 200, 0) : at].rstrip().removesuffix("await").rstrip()
+    if _USES_ANSWER.search(before):
+        return False
+    for opener in _tries(helper.bare):
+        close = helper.pairs.get(opener, opener) if start <= opener < end else 0
+        caught = _CATCH.match(helper.bare, close + 1) if close else None
+        if not caught or "catch" not in helper.bare[caught.start() : caught.end()]:
+            continue
+        if _PASSES_ON.search(helper.code, caught.end(), _body_end(helper, caught.end())):
+            continue  # `throw e` or redirect("/login") do stop the caller
+        refuses = _THROWN.search(helper.code, opener, close)
+        if refuses and first_change(helper, opener, close) == close:
+            return True
+    return False
+
+
+@lru_cache(maxsize=64)  # asked about many lines of the same function
+def _conditional_parts(source: Source, start: int, end: int) -> tuple[tuple[int, int], ...]:
+    """The parts of a function that run only if some condition says so."""
+    # Imported here: _js_code.py imports this file.
+    from breaksec.doors._js_code import elses, ifs
+
+    def halting(span: tuple[int, int]) -> bool:  # its first lines, so hostile files stay quick
+        return bool(_HALTS.search(source.code, span[0], min(span[1], span[0] + 1000)))
+
+    others = elses(source, start, end)
+    refusing = {condition for condition, _, other in others if halting(other)}
+    parts = [
+        body for c, body, _ in ifs(source, start, end) if c not in refusing and _says(source, c)
+    ]
+    parts += [other for c, body, other in others if not halting(body) and _says(source, c)]
+    return tuple(parts)
+
+
+def _says(source: Source, condition: tuple[int, int]) -> bool:
+    """Is this condition about something else than who or what is asking?"""
+    # Without strings and names of settings: `process.env.REQUIRE_ADMIN` says nothing
+    text = re.sub(r"process\.env\.\w+", "", source.bare[condition[0] : condition[1]][:500])
+    return not _ABOUT_THE_VISIT.search(text)
+
+
+def runs_sometimes(source: Source, at: int, start: int, end: int) -> bool:
+    """Is the line at `at` behind a condition that says nothing about who or what is asking?
+
+    `if (STRICT) await requireAdmin()`, `else`, `&&`, `? :`. A condition about the method, the
+    address or the role is fine, and so is the other half of an `if` that turns people away.
+    """
+    from breaksec.doors._js_code import choices
+
+    if any(a <= at < b for a, b in _conditional_parts(source, start, end)):
+        return True
+    return any(_says(source, condition) for condition, _ in choices(source, at, start))
+
+
+def lets_the_unknown_pass(source: Source, opener: int, start: int, end: int) -> bool:
+    """`if (session && session.user.role !== "admin")`: without a session, nobody is refused."""
+    from breaksec.doors._js_code import ifs, split_on
+
+    closer = source.pairs.get(opener, opener)
+    parts = split_on(source, opener + 1, closer, "&&")
+    # `if (user && user.isAdmin) next()` lets in; only `... && role !== "admin"` refuses
+    refuses = any(_NEGATIVE.match(source.code, a, b) for a, b in parts)
+    for a, b in parts if len(parts) > 1 and refuses else ():
+        text = source.code[a:b].strip()
+        if "process.env" not in text:
+            present = _PRESENT.fullmatch(text)
+            if not present or _ABOUT_THE_VISIT.search(present[1]):
+                continue
+            gone = rf"!\s?{re.escape(present[1])}\b"  # an earlier `if (!session) return`
+            if any(
+                body[1] <= opener
+                and re.search(gone, source.code[slice(*condition)])
+                and _HALTS.search(source.code, body[0], min(body[1], body[0] + 1000))
+                for condition, body, _ in ifs(source, start, end)
+            ):
+                continue
+        return True
+    return False
+
+
 def first_change(source: Source, start: int, end: int) -> int:
     """Where this code first changes data that is not only the visitor's own. `end` if nowhere."""
     # Imported here: these two import _routes.py, which imports this file.
@@ -287,7 +395,7 @@ _CHOOSES = re.compile(
     r"\breturn\s*+(?:\(\s*+)?(?:<[^<>{}]{0,200}>\s*+){0,3}\{?((?:[^;{}<>\n?]|\?\.){1,200})\?(?![.?])"
 )
 # A helper may only answer yes or no, and so does next-auth's `authorized` callback.
-_ANSWERS = re.compile(r"(?:\breturn\s|=>\s(?!\{))((?:(?!=>)[^;{}\n]){1,300}==[^;{}\n]{1,200})")
+_ANSWERS = re.compile(r"(?:\breturn\s|=>\s++(?!\{))((?:(?!=>)[^;{}\n]){1,300}==[^;{}\n]{1,200})")
 _AUTHORIZED = re.compile(r"\bauthorized\s?[:(][^;]{0,100}?(?:=>|return)([^;\n]{0,300})")
 _PART = re.compile(r"(?:[^&|]|&(?!&)|\|(?!\|))+")
 _CALL = re.compile(r"\b([A-Za-z_]\w{0,80})\s?(?=\()|<([A-Z]\w{0,80})")
@@ -368,8 +476,15 @@ class Access:
                 found = max(found, judge.condition(match.start(1), match.end(1)))
         for match in _IF.finditer(source.bare, start, end):
             level = judge.if_statement(match.end(), end)
-            late = match.start() > changes or swallowed(source, match.start(), start, end)
-            found = max(found, min(level, Level.UNCLEAR) if late else level)
+            if level > Level.UNCLEAR:  # asked only then: hostile files have 50,000 ifs
+                late = (
+                    match.start() > changes
+                    or swallowed(source, match.start(), start, end)
+                    or runs_sometimes(source, match.start(), start, end)
+                    or lets_the_unknown_pass(source, match.end(), start, end)
+                )
+                level = Level.UNCLEAR if late else level
+            found = max(found, level)
         return found
 
     def _counts(self, path: str, name: str, at: int, start: int, end: int, changes: int) -> bool:
@@ -377,10 +492,14 @@ class Access:
         source = parse(self.repo.files[path])
         if at > changes or swallowed(source, at, start, end):
             return False
+        if runs_sometimes(source, at, start, end):
+            return False
         helper = find_declaration(self.repo, path, name)
         if not helper or source.bare[at] == "<":
             return True
         other = parse(self.repo.files[helper[0]])
+        if answer_ignored(other, helper[1].start, helper[1].end, source, at):
+            return False
         return not not_awaited(other, helper[1].start, source, at)
 
     def sent_to(self, request: Request, path: str, at: int, name: str) -> frozenset[str]:
@@ -447,6 +566,11 @@ class _Judge:
             return Level.UNCLEAR  # res.status(403) without return: the next lines still run
         # The answer can also show what an unknown condition was about.
         if level is Level.NONE and _FORBIDDEN.search(after):
+            from breaksec.doors._js_code import own_text  # that file imports this one
+
+            stop = source.pairs.get(body) or source.statement_end(body)
+            if not _FORBIDDEN.search(own_text(source, (body, stop))):
+                return level  # an `if` inside refuses, and that one is judged itself
             names = [m.start() for m in _NAME.finditer(source.bare, opener, closer)]
             if all(map(self.request.follows, names)):
                 return level
