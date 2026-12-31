@@ -391,12 +391,16 @@ class Routes:
         return gate, kind, doubt if kind in OWN else None
 
 
+# Such as app/tests/api/helpers.py: Python projects often have their tests inside the app.
+_FOR_TESTS = re.compile(r"(?:^|/)(?:tests?/.+|conftest|test_\w+|\w+_test)\.py$")
+
+
 def _swapped(app: PythonApp) -> dict[int, Why]:
     """app.dependency_overrides[get_current_user] = demo_diver: from then on another function says
     who the visitor is. Tests do that all the time, but this is in the app."""
     found = {}
     for path, tree in app.trees.items():
-        if is_test_code(path) or path.rsplit("/", 1)[-1] == "conftest.py":
+        if is_test_code(path) or _FOR_TESTS.search(path):
             continue
         for node in t.everything(tree):
             keys, line = [], getattr(node, "lineno", 1)

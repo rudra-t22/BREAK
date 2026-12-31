@@ -133,8 +133,12 @@ def test_a_role_on_top_of_a_swapped_login():
 
 def test_a_login_that_is_only_swapped_in_tests():
     swap = "from main import app, get_current_user\n" + SWITCHES[1]
-    for path in ("tests/conftest.py", "tests/test_tanks.py", "conftest.py"):
-        assert door(OVERRIDDEN.format(switch=""), {path: swap}).opens is A
+    paths = ["tests/conftest.py", "tests/test_tanks.py", "conftest.py", "test_tanks.py"]
+    paths += ["app/tests/test_tanks.py", "backend/app/tests/api/helpers.py", "app/tanks_test.py"]
+    for path in paths:
+        assert door(OVERRIDDEN.format(switch=""), {path: swap}).opens is A, path
+    for path in ("app/contests/setup.py", "app/latest.py", "app/testing_day.py"):  # the app itself
+        assert door(OVERRIDDEN.format(switch=""), {path: swap}).opens is U, path
     for other in ("update(tanks)", "app.dependency_overrides.update(tanks)", "x = {**tanks}"):
         assert door(OVERRIDDEN.format(switch=other)).opens is A
     other = "app.dependency_overrides[get_db] = lambda: None"
