@@ -42,7 +42,9 @@ flowchart TD
 
 BREAK also lists what it could not check, such as a file it can't read. It warns about languages and
 frameworks that it knows it can't judge, and can miss one that it has never heard of. A scan with such a
-warning is called **incomplete**. That also happens when a `package.json` can't be read, or in a Git
+warning is called **incomplete**. So is a Supabase app without its SQL files in the folder, and an app with
+servers that BREAK doesn't read, such as files in Vercel's `api/`, Netlify functions, Cloudflare Workers or a plain
+`http` server. That also happens when a `package.json` can't be read, or in a Git
 worktree or submodule: BREAK does not follow the file that points to the repo, so it can't tell which files
 Git tracks.
 
@@ -165,24 +167,27 @@ So `breaksec doors` lists every way into your app:
   directly.
 - **Who can open it:** everyone, anyone with an account, or only certain people. BREAK reads the checks in the code,
   in middleware and in the database rules. If there is a check but it can't tell what the check proves, it says
-  "not sure".
+  "not sure". It can still be wrong: a check that comes from a package is judged by its name, and in Next.js a check
+  in a layout counts for the pages below it, although Next.js does not run a layout again on every visit.
 - **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
   then never uses who is asking. The second one finds a forgotten staff page, whatever its name is: if every customer
   can close every report, something is probably wrong.
 
 It is a list for you to look through. A door without a mark can be wrong too, and a marked one can be fine.
 It reads Next.js, Express, Hono, Fastify, TanStack Start, Flask, FastAPI, Django, Streamlit, Supabase and Firebase. It doesn't
-know tRPC, GraphQL, Remix, SvelteKit, Nuxt and Astro servers.
+know tRPC, GraphQL, Remix, React Router's framework mode, SvelteKit, Nuxt and Astro servers.
 
 The list can be incomplete. Where BREAK notices that, it says so with a warning, and ends with exit code 2:
 
 - files in Vercel's folder `api/`, Netlify functions, Cloudflare Workers, and servers made without a framework
 - a route whose address or code it can't find, or an export or server action that it can't read
+- a call that looks like a route on something BREAK doesn't know, and a router that nothing visible mounts
 - a limit that was reached, in a very large or unusual project
 - a folder that looks like a tool's own, such as `.output`, which it doesn't read. `dist`, `build`, `out` and
   `coverage` are not mentioned: they are usually made from files that BREAK does read
 
-No warning doesn't prove that the list is complete: BREAK can miss a way of building an app that it has never heard of.
+No warning doesn't prove that the list is complete: BREAK can miss a way of building an app that it has never heard
+of, or an unusual way of writing a route.
 
 ## How a fix is checked
 
@@ -263,6 +268,7 @@ because they look like a tool's cache or build output, such as `.cache` or `dist
   - Comparing the type of an uploaded file with any list of words counts as a check.
   - In SQL files, protection inside a condition that is never true can still count.
   - Fastify routes that are loaded by folder (`@fastify/autoload`) may be judged by the wrong address.
+  - A router that is mounted through an object, such as `app.use(new Users().router)`, has no known address.
 - **It gives false alarms.** It can't know, for example, that some data is meant to be public.
 - **It doesn't see your live systems.** It reads the database files in your project, not the settings in the
   Supabase or Firebase dashboard. Check those too.
