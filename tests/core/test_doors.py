@@ -110,6 +110,15 @@ def test_skipped_folders_are_named(found, tmp_path):
     assert note.startswith("NOT CHECKED:") and ".output, api/.output" in note
 
 
+def test_a_python_file_that_cant_be_read_is_named():
+    """Its addresses are missing from the list, so the list must not look complete."""
+    app = "from flask import Flask\napp = Flask(__name__)\n@app.get('/a')\ndef a(): return ''\n"
+    broken = "from app import app\n@app.get('/b')\ndef b(): return ''\ndef (:\n"
+    listed, warnings = doors.find_doors(Repo(None, {"app.py": app, "extra.py": broken}))
+    assert len(listed) == 1
+    assert len([w for w in warnings if "extra.py" in w]) == 1
+
+
 def test_build_results_and_hostile_folder_names(found):
     repo = Repo(None, {"a.ts": ""}, skipped=("dist", "web/build", "coverage"))
     assert not [w for w in doors.find_doors(repo)[1] if "folders" in w]

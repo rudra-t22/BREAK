@@ -27,6 +27,7 @@ def find_doors(repo: Repo) -> tuple[list[Door], list[str]]:
     """All doors, those to look at first, and warnings about what could not be read."""
     names = [m.name for m in pkgutil.iter_modules(__path__, f"{__name__}.")]
     names = [name for name in names if not name.rpartition(".")[2].startswith("_")]
+    names.append("breaksec.checks.python.unreadable")  # finds no doors, but names such files
     found, problems = run_checks(repo, names)
     # Only doors that are the same in every way count once. Two with one address on one line can
     # differ in who gets through, and then the open one must stay.
