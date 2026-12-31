@@ -165,7 +165,7 @@ class Screen:
             self.console.print()
         self.console.print(Rule(style="dim"))
         for warning in warnings:
-            self.console.print(_safe(f"! {printable_name(warning)}", "yellow"))
+            self.console.print(_safe(f"! {report.for_github(printable_name(warning))}", "yellow"))
         self.console.print(_safe(f"{len(doors)} doors. {report.DOORS_NOTE}", "dim"))
 
     def finding(self, finding: Finding) -> None:

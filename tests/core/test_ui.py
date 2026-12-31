@@ -253,6 +253,8 @@ def test_skipped_folders_are_shown_in_every_output():
         ("POST /hook/sk_live_51Hx9aQbC3dEfGhIjKlMn", "POST /hook/(secret hidden)"),
         ("GET /a/ghp_1234567890abcdefghij/b", "GET /a/(secret hidden)/b"),
         ("GET /x/postgres://me:hunter22@db.acme.io", "(secret hidden)"),
+        ("POST /hook-sk_live_51Hx9aQbC3dEfGhIjKlMn", "POST /(secret hidden)"),
+        ("POST /in/my_ghp_1234567890abcdefghij.json", "POST /in/(secret hidden)"),
         ("POST /api/orders/:id", "POST /api/orders/:id"),
     ],
 )
@@ -315,11 +317,12 @@ def test_a_door_name_that_reads_like_an_instruction_is_not_given_to_ai_tools(nam
 
 def test_a_door_name_cant_give_github_a_command():
     found = [Door("GET /x ##[error]Fake", "address", Opens.EVERYONE, Does.SHOWS, "##[group].js", 1)]
+    warnings = ["skipped, not readable as UTF-8 text: ##[error]b.js"]
     fancy = screen()
-    fancy.doors(found, [], "app")
+    fancy.doors(found, warnings, "app")
     for output in (
-        doors_as_text(found, []),
-        doors_as_json(found, []),
+        doors_as_text(found, warnings),
+        doors_as_json(found, warnings),
         COLOUR.sub("", fancy.console.file.getvalue()),
     ):
         assert "##[" not in output

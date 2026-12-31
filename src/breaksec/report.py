@@ -10,7 +10,7 @@ import re
 from dataclasses import asdict
 from datetime import UTC, datetime
 
-from breaksec.checks.secrets.t03_browser_secrets import secret_provider
+from breaksec.checks.secrets.t03_browser_secrets import may_hold_key
 from breaksec.dismissals import View, badge, comparison, count
 from breaksec.doors import Does, Door, Opens
 from breaksec.models import Finding, ScanResult
@@ -131,7 +131,7 @@ DOORS_NOTE = (
 )
 
 
-def _for_github(text: str) -> str:
+def for_github(text: str) -> str:
     """GitHub obeys "##[" anywhere in a line of a log."""
     return text.replace("##[", "## [")
 
@@ -139,9 +139,9 @@ def _for_github(text: str) -> str:
 def door_name(door: Door) -> str:
     """The door's name, without a secret key that somebody wrote into its address."""
     pieces = re.split(r"([/ ?&=])", door.name)  # the signs stay, between the parts
-    name = "".join("(secret hidden)" if secret_provider(part) else part for part in pieces)
+    name = "".join("(secret hidden)" if may_hold_key(part) else part for part in pieces)
     # A database address with its password has "/" inside, so no single part shows it.
-    return "(secret hidden)" if secret_provider(name) else _for_github(name)
+    return "(secret hidden)" if may_hold_key(name) else for_github(name)
 
 
 # The words that BREAK itself puts before the name from the repo, such as "POST " or
@@ -176,7 +176,7 @@ def name_for_ai(door: Door) -> str:
 
 
 def door_place(door: Door) -> str:
-    return f"{_for_github(printable_name(door.path))}:{door.line}"
+    return f"{for_github(printable_name(door.path))}:{door.line}"
 
 
 def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
@@ -191,7 +191,7 @@ def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
                 name = printable_name(door_name(door))
                 lines.append(f"  {name}{what}{look}  {door_place(door)}")
             lines.append("")
-    lines += [f"warning: {printable_name(warning)}" for warning in warnings]
+    lines += [f"warning: {for_github(printable_name(warning))}" for warning in warnings]
     lines.append(f"{len(doors)} door(s). {DOORS_NOTE}")
     return "\n".join(lines)
 

@@ -130,6 +130,8 @@ _KEYS = [
     (name, re.compile(rf"(?<![\w-])(?:{pattern})[\w+/=-]{{0,300}}", re.ASCII))
     for name, pattern in _KEY_FORMATS.items()
 ]
+# In an address, a key can follow another word: /hook-sk_live_...
+_GLUED_KEY = re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(_KEY_FORMATS.values())})", re.ASCII)
 # A login token has three parts: header.payload.signature. We only need the payload.
 _JWT = re.compile(r"(?<![\w-])eyJ[\w-]{8,1000}\.(eyJ[\w-]{8,4000})", re.ASCII)
 
@@ -163,6 +165,11 @@ def secret_provider(line: str) -> str | None:
     if any(_is_service_role(token[1]) for token in _JWT.finditer(line)):
         return "Supabase service_role"
     return None
+
+
+def may_hold_key(text: str) -> bool:
+    """For hiding, not for findings: it also accepts a key that is glued to another word."""
+    return bool(_GLUED_KEY.search(text) or secret_provider(text))
 
 
 def _is_service_role(payload: str) -> bool:
