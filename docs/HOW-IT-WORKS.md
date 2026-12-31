@@ -173,7 +173,7 @@ So `breaksec doors` lists every way into your app:
   developer while testing. A spare key that is written in the code is one too. BREAK names the place in the code, and
   says how many doors it opens. Those doors stand below headings of their own, such as "ONLY CERTAIN PEOPLE, or
   anyone who can use the second way in". Find out who can use it, and when: in the worst case that is everyone.
-- **"Maybe only some people with an account"** and **"not sure"** mean that there is a check that BREAK can't judge,
+- **"An account is needed, and maybe more"**, **"maybe only some people"** and **"not sure"** mean that there is a check that BREAK can't judge,
   or whose code it can't find. In Python and JavaScript code it says why, with the file and line. Doors with the same
   reason stand together, so you look at that code once.
 - **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
