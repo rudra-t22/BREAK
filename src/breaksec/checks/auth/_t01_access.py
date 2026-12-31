@@ -110,6 +110,8 @@ _THROWN = re.compile(
 )
 # These may refuse, or only read a token or count visits
 _MAY_THROW = re.compile(r"(?<![\w.])(?:verify|check|validate)\w{0,30}\(|\bjwt\.verify\(")
+# Reads what a token says without asking whether it is real
+_READS_UNCHECKED = re.compile(r"(?i)decode(?!uri)\w{0,20}\(|\batob\(|\bbase64\b")
 _PASSES_ON = re.compile(
     r"\bthrow\b|\bprocess\.exit\(|\bnext\(\s?\w"
     r"|(?<![\w.])(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)\("
@@ -274,6 +276,14 @@ def answer_ignored(
     return _catches_own_refusal(other, *helper)
 
 
+@lru_cache(maxsize=256)  # asked again for every `try` of the helper
+def _last_refusal(helper: Source, start: int, end: int) -> int:
+    """Where the last `throw` of a helper is. -1 if there is none, or if it can't be trusted."""
+    if _READS_UNCHECKED.search(helper.code, start, end):
+        return -1  # catch { p = jwt.decode(token) }: a forged token passes `if (!p) throw`
+    return max((m.start() for m in _PASSES_ON.finditer(helper.code, start, end)), default=-1)
+
+
 @lru_cache(maxsize=256)  # a helper is called in many places
 def _catches_own_refusal(helper: Source, start: int, end: int) -> bool:
     for opener in _tries(helper.bare):
@@ -288,7 +298,7 @@ def _catches_own_refusal(helper: Source, start: int, end: int) -> bool:
         if not refuses and _MAY_THROW.search(helper.code, opener, close):
             # try { p = jwt.verify(t) } catch { p = null }, and then `if (!p) throw` is fine
             goes_on = not _HALTS.search(helper.code, caught.end(), done)
-            refuses = not (goes_on and _PASSES_ON.search(helper.code, done, end))
+            refuses = not (goes_on and _last_refusal(helper, start, end) >= done)
         if refuses and first_change(helper, opener, close) == close:
             return True
     return False

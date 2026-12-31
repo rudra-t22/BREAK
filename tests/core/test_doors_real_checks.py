@@ -306,6 +306,32 @@ def test_a_guard_that_refuses_after_a_harmless_try(start, tried):
     assert opens("console.log(1);", "return p;") is not C
 
 
+@pytest.mark.parametrize(
+    "first, caught",
+    [
+        ("let p = null;", "p = jwt.decode(token);"),
+        ("let p = null;", "p = jwtDecode(token);"),
+        ("let p = JSON.parse(atob(token.split('.')[1]));", "console.log(1);"),
+    ],
+)
+def test_a_token_that_is_read_without_the_check(first, caught):
+    """A forged token fails in verify(), but its content is used all the same."""
+    helper = (
+        "export async function requireAdmin() {\n  const token = cookies().get('t')?.value;\n"
+        f"  {first}\n  try {{ p = jwt.verify(token, process.env.S); }} catch {{ {caught} }}\n"
+        "  if (!p || p.role !== 'admin') throw new Error('no');\n}\n"
+    )
+    assert route(f"await requireAdmin();\n  {WIPE}", **{"lib/guard.ts": helper}) is U
+
+
+def test_a_helper_with_many_harmless_tries_stays_quick():
+    tries = "try { verify(); } catch { x(); }\n" * 3_200
+    helper = f"export async function requireAdmin() {{\n{tries}throw new Error('no');\n}}\n"
+    began = time.process_time()
+    route(f"await requireAdmin();\n  {WIPE}", **{"lib/guard.ts": helper})
+    assert time.process_time() - began < 3
+
+
 def test_many_calls_of_a_helper_with_many_tries_stay_quick():
     helper = (
         "try { if (!s) throw new Error('no'); await db.boat.delete({}); } catch (e) { log(e); }\n"
