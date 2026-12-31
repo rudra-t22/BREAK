@@ -10,12 +10,14 @@ from itertools import islice
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
-from breaksec.doors._door import Door, Opens, Reason
-from breaksec.doors._python_app import Assignment, targets
+from breaksec.doors._door import Door, Opens, Reason, Why
+from breaksec.doors._python_app import Assignment, PythonApp, targets
 from breaksec.doors._python_checks import Checks, make_door, plain_name, share_personal
-from breaksec.doors._python_gate import OPEN, Gate, both, for_accounts, unsure
+from breaksec.doors._python_gate import OPEN, Gate, both, for_accounts, unsure, with_way_in
 from breaksec.doors._python_logins import Logins
 from breaksec.doors._python_reader import OWN, Env, Reader, Story, TooMuchCode, doubts_login
+from breaksec.doors._python_ties import NOTHING, Sources
+from breaksec.safety import is_test_code
 
 _APPS = {"Flask", "FastAPI", "Quart", "Starlette"}
 _PARTS = {"APIRouter", "Blueprint", "Api", "Namespace"}
@@ -29,6 +31,8 @@ _PAGE = re.compile(r"(^|\.)(render_template(_string)?|TemplateResponse|HTMLRespo
 _TOKEN_LIBRARY = re.compile(
     r"^(HTTP(Bearer|Basic|Digest)|OAuth2\w*Bearer|APIKey(Header|Cookie|Query)|OpenIdConnect)$"
 )
+
+_OVERRIDES = re.compile(r"(^|\.)dependency_overrides$")
 
 Key = tuple[str, str]  # (file, name of the variable)
 _ANY_DOOR = Env()
@@ -66,7 +70,9 @@ class Routes:
         self.hooks: list[tuple[str, t.Function, str]] = []  # for all doors
         self.loops: dict[int, tuple[str, str, list[ast.expr]]] = {}  # see _routers
         self.reader.parameters = self.parameters
+        self.origins: dict[int, Sources] = {}  # of what each Depends(..) gives
         self.known_ways: dict[Key, list[Way]] = {}  # many routes share one router
+        self.swapped = _swapped(self.app)
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(getattr(node, "value", None), ast.Call) and isinstance(
@@ -308,6 +314,7 @@ class Routes:
                 found = self.dependency(file, call, arg.annotation, depth, env)
                 gate, kinds[arg.arg], doubt = found
                 gates.append(gate)
+                self.reader.given_by[id(function), arg.arg] = self.origins.get(id(call), NOTHING)
                 if doubt:
                     doubts[arg.arg] = doubt
             sent = {w.last(n) for x in (default, arg.annotation) if x for n in ast.walk(x)}
@@ -366,7 +373,10 @@ class Routes:
         # Most checks don't look at the address. Then they are read once for all doors.
         used = env if self.reader.asks_address(node) else Env()
         story = self.reader.read(file, node, kinds, used, filled=filled, doubts=doubts)
-        proof = self.reader.proof(file, node, story)
+        proof, truthy = self.reader.proof(file, node, story), story.truthy
+        if way := self.swapped.get(id(found[1])):
+            proof, truthy = (g if g == OPEN else with_way_in(g, way) for g in (proof, truthy))
+        self.origins[id(call)] = story.origin
         gate = both(gate, proof)
         # get_current_user() may ask for one of several roles, and each account has one.
         if w.CURRENT_USER.search(node.name) or (made and w.only_ordinary(wanted)):
@@ -376,9 +386,34 @@ class Routes:
         visitor = gate != OPEN and not unproven and w.CURRENT_USER.search(node.name)
         kind = "visitor" if visitor else story.kind
         # The one that knows of a second way in tells what counts for all others.
-        both_ways = sorted((story.truthy, proof), key=lambda g: g.otherwise is None)
+        both_ways = sorted((truthy, proof), key=lambda g: g.otherwise is None)
         doubt = next(filter(doubts_login, both_ways), None)
         return gate, kind, doubt if kind in OWN else None
+
+
+def _swapped(app: PythonApp) -> dict[int, Why]:
+    """app.dependency_overrides[get_current_user] = demo_diver: from then on another function says
+    who the visitor is. Tests do that all the time, but this is in the app."""
+    found = {}
+    for path, tree in app.trees.items():
+        if is_test_code(path) or path.rsplit("/", 1)[-1] == "conftest.py":
+            continue
+        for node in t.everything(tree):
+            keys, line = [], getattr(node, "lineno", 1)
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Subscript) and _OVERRIDES.search(t.dotted(target)):
+                        keys.append(target.slice)
+                    elif _OVERRIDES.search(t.dotted(target)):
+                        keys += getattr(node.value, "keys", [])
+            elif isinstance(node, ast.Call) and w.last(node) == "update" and node.args:
+                if _OVERRIDES.search(t.dotted(getattr(node.func, "value", None))):
+                    keys += getattr(node.args[0], "keys", [])
+            for key in filter(None, keys):
+                if there := app.find(path, t.dotted(key)):
+                    name = getattr(there[1], "name", "")
+                    found[id(there[1])] = Why(Reason.WAY_IN, path, line, name)
+    return found
 
 
 def _library(path: str, node: ast.expr) -> tuple[Gate, str]:

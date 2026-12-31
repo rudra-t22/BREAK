@@ -21,6 +21,7 @@ from breaksec.doors._door import Does, Reason
 from breaksec.doors._python_app import Assignment, targets
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, Gate, because, both, either, unsure
 from breaksec.doors._python_reader import Env, Reader, Reading
+from breaksec.doors._python_ties import NOTHING
 
 # What the ready-made classes can do
 ACTIONS = {
@@ -210,6 +211,8 @@ class Rest:
                 self.reader.with_login(permission(name, path, node, env.method)) for name in library
             ]
         if method := self.app.method(path, node, "has_object_permission"):
+            for arg in method[1].args.args[3:]:  # the row itself, whichever that is
+                self.reader.given_by[id(method[1]), arg.arg] = NOTHING
             if one_row:
                 gates.append(self._says_yes(*method, node, env))
             elif one_row is None:

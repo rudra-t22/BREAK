@@ -326,12 +326,58 @@ def pool_day(get_response):
     return middleware
 """,
     ),
+    "a backend that also takes a switch for the password": (
+        BACKEND,
+        """
+class Entry(BaseBackend):
+    def authenticate(self, request, username=None, password=None):
+        diver = User.objects.get(username=username)
+        if settings.POOL_DAY or diver.check_password(password):
+            return diver
+        return None
+""",
+    ),
+    "the other way round": (
+        BACKEND,
+        """
+class Entry(ModelBackend):
+    def authenticate(self, request, username=None, password=None, **kwargs):
+        diver = User.objects.filter(username=username).first()
+        if diver is None or not (check_password(password, diver.password) or settings.POOL_DAY):
+            return None
+        return diver
+""",
+    ),
+    "login() for one diver": (
+        MIDDLEWARE.format("pool_day"),
+        """
+def pool_day(get_response):
+    def middleware(request):
+        if settings.POOL_DAY:
+            auth.login(request, User.objects.first(), backend="club.passes.Entry")
+        return get_response(request)
+    return middleware
+""",
+    ),
 }
 
 
 @pytest.mark.parametrize("settings, code", WAYS.values(), ids=WAYS)
 def test_django_that_makes_up_a_visitor(settings, code):
     assert site(code, settings) == [GUEST, (U, C, [WAY_IN]), GUEST, GUEST]
+
+
+def test_middleware_that_logs_in_whoever_the_caller_names():
+    code = """
+class PoolMiddleware:
+    def __init__(self, get_response): self.get_response = get_response
+    def __call__(self, request):
+        if "as" in request.GET:
+            login(request, User.objects.get(pk=request.GET["as"]))
+        return self.get_response(request)
+"""
+    found = site(code, MIDDLEWARE.format("PoolMiddleware"))
+    assert {x[0] for x in found} == {U} and all(x[2] == [Reason.LOGIN] for x in found)
 
 
 NO_WAYS = {
@@ -358,6 +404,19 @@ class PoolMiddleware:
         if settings.POOL_DAY:
             request.user = AnonymousUser()
         request.boat = None
+        return self.get_response(request)
+""",
+    ),
+    "login() after a password": (
+        MIDDLEWARE.format("PoolMiddleware"),
+        """
+class PoolMiddleware:
+    def __init__(self, get_response): self.get_response = get_response
+    def __call__(self, request):
+        sent = request.POST
+        diver = authenticate(request, username=sent.get("name"), password=sent.get("password"))
+        if diver is not None:
+            login(request, diver)
         return self.get_response(request)
 """,
     ),

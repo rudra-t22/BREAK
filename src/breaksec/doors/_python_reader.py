@@ -44,6 +44,7 @@ from breaksec.doors._python_gate import (
     unsure,
     with_way_in,
 )
+from breaksec.doors._python_ties import NOTHING, Sources, Ties
 from breaksec.doors._python_values import (
     Value,
     first_kind,
@@ -89,6 +90,8 @@ class Act:
     gate: Gate
     personal: bool = False
     log: bool = False  # it only writes down what happened
+    sources: Sources = NOTHING  # what the caller sent to say which thing: see _python_ties.py
+    looks_up: bool = False  # it only finds the member that a check asks for
 
 
 @dataclass(frozen=True)
@@ -131,6 +134,8 @@ class Story:
     parts: list[Value] | None = None  # `return user, None`: what each of them is
     fields: dict[str, list[Value]] = field(default_factory=dict)  # g.user = ..
     full: list[Answer] = field(default_factory=list)  # each answer that is somebody
+    origin: Sources = NOTHING  # what the caller sent to get this answer
+    handed: set[Sources] = field(default_factory=set)  # and what goes to code that we can't read
     logs_in: list[Answer] = field(default_factory=list)  # login_user(diver), request.user = diver
 
 
@@ -149,6 +154,9 @@ class Reader:
         self._turns_away: dict[int, bool] = {}
         self._asks_address: dict[int, bool] = {}
         self.classes = Classes(app)
+        self.has_groups = rows.has_groups(app)
+        # (id of a function, name of a parameter): the sources of what Depends(..) gives it
+        self.given_by: dict[tuple[int, str], Sources] = {}
         # What the parameters of a FastAPI function hold. Routes fills this in.
         self.parameters: Callable = lambda path, function: ({}, {}, OPEN)
         # `g.person`: the functions that set it, and later what it is
@@ -234,18 +242,21 @@ class Reader:
         depth: int = 0,
         filled: frozenset[str] = frozenset(),
         doubts: dict[str, Gate] | None = None,
+        given: tuple = (),
     ) -> Story:
         """`kinds`: what the parameters hold. `watch`: note what is proven where this is called.
         `filled`: the names of lists from outside that surely have something in them.
-        `doubts`: parameters that may hold a guest, or somebody whose token nobody checked."""
+        `doubts`: parameters that may hold a guest, or somebody whose token nobody checked.
+        `given`: the sources of the parameters, see _python_ties.py"""
         kinds, doubts = kinds or {}, doubts or {}
         unsure_of = tuple((n, g, g.why, g.account) for n, g in sorted(doubts.items(), key=_name))
         login = self.login, self.login.why
-        key = (id(function), tuple(sorted(kinds.items())), env, watch, filled, unsure_of, login)
+        held = tuple(sorted(kinds.items()))
+        key = (id(function), held, env, watch, filled, unsure_of, login, given)
         if key not in self._known:
             self._known[key] = Story()  # for functions that call each other in a circle
             try:
-                reading = Reading(self, path, kinds, env, watch, depth, filled, doubts)
+                reading = Reading(self, path, kinds, env, watch, depth, filled, doubts, given)
                 self._known[key] = reading.run(function)
             except BaseException:
                 del self._known[key]  # half a story would look like "no check"
@@ -381,7 +392,7 @@ class Reading:
     """One function, read once."""
 
     def __init__(
-        self, reader, path, kinds, env, watch="", depth=0, filled=frozenset(), doubts=None
+        self, reader, path, kinds, env, watch="", depth=0, filled=frozenset(), doubts=None, given=()
     ) -> None:
         self.reader, self.app, self.path = reader, reader.app, path
         self.env, self.watch, self.depth, self.filled = env, watch, depth, filled
@@ -393,6 +404,9 @@ class Reading:
         }
         self.changed: list[tuple[str, tuple]] = []  # each variable that changed, and how it was
         self.args: dict[str, ast.AST] = {}  # see given_to()
+        self.function: t.Function | None = None
+        self.ties = Ties(self, given)
+        self.looked: Sources = NOTHING  # what all searches so far are about
         self.built: dict[str, list[ast.Call]] = {}  # see steps_to()
         self.place = (path, "")  # the file and the function
         self.answers: list[Value] = []  # what is returned
@@ -420,6 +434,7 @@ class Reading:
         story.given = "visitor" in self.scope.values()
         self.place = (self.path, function.name)
         self.args = given_to(function)
+        self.function = function
         if end := self.block(function.body, OPEN):
             story.returns.append((None, end))
         story.passes = either(g for _, g in story.returns)
@@ -445,7 +460,7 @@ class Reading:
         opens = any(isinstance(n, ast.Yield) for n in t.walk(function))
         if self.commits and not writes and not opens:
             mine = "mine" in self.scope.values()  # user.from_dict(data); db.session.commit()
-            self.note(Act(Does.CHANGES, either(self.commits), mine))
+            self.note(Act(Does.CHANGES, either(self.commits), mine, sources=self.looked))
         return story
 
     def note(self, act: Act) -> None:
@@ -491,6 +506,7 @@ class Reading:
             self.story.returns.append((node.value, gate))
             if node.value:
                 self.answers.append(self.value(node.value, gate))
+                self.story.origin |= self.ties.sources(node.value)
                 who = node.value.elts[0] if _is_pair(node.value) else node.value
                 self.somebody(who, gate, self.story.full)  # `return user, token`
                 self.story.kind = first_kind([self.story.kind, self.answers[-1].kind])
@@ -675,6 +691,7 @@ class Reading:
                     self.note(replace(act, gate=both(gate, act.gate)))
                 proof = self.reader.proof(*found, inside)
                 gate = both(gate, for_accounts(proof) if w.only_ordinary(link) else proof)
+                self.story.handed |= inside.handed
             elif id(link) in self.unsigned:
                 self.story.forged = True  # anyone can write such a token
             elif w.CHECKS_SIGNATURE.search(t.dotted(link)):
@@ -697,6 +714,11 @@ class Reading:
             self.story.fields.setdefault(stored, []).append(held)
         if w.last(node) == "login_user" and node.args:
             self.somebody(node.args[0], gate, self.story.logs_in)
+        if self.env.login and w.last(node) == "login" and len(node.args) > 1:  # Django
+            who = self.tests.get(t.dotted(node.args[1]), node.args[1])
+            asks = isinstance(who, ast.Call) and w.last(who) == "authenticate"
+            if not asks or self.target(who):  # the one of Django asks the backends
+                self.somebody(node.args[1], gate, self.story.logs_in)
         whole = _before(node)
         if w.last(node) == "update" and isinstance(whole, ast.Name) and _given(node):
             if self.kind(whole) == "visitor" and any(
@@ -745,7 +767,8 @@ class Reading:
             env = replace(env, url="", endpoint="")  # then it is read once for all doors
         filled = frozenset(n for n, v in given if n and rows.something(self, v))
         depth = self.depth + 1
-        return self.reader.read(path, function, kinds, env, "", depth, filled, doubts)
+        sources = self.ties.given_to(given)
+        return self.reader.read(path, function, kinds, env, "", depth, filled, doubts, sources)
 
     def steps_to(self, name: str) -> list[ast.Call]:
         """The calls that made this variable: q = select(Boat), and then q = q.where(..). Nothing if
@@ -820,6 +843,8 @@ class Reading:
             return
         kind = self.kind(value)
         name = t.dotted(target)
+        if isinstance(target, ast.Name):
+            self.ties.bind(name, value)
         if re.search(r"(^|\.)request\.user$", name) or self.in_session(target):
             self.somebody(value, gate, self.story.logs_in)
         if isinstance(target, ast.Name):
@@ -848,7 +873,7 @@ class Reading:
             self._change(holder, ("mine", *self._state(holder)[1:]))  # item.author = request.user
             held = held and "mine"
         if held and (self.stores or holder == "self"):
-            self.note(Act(Does.CHANGES, gate, held != "row"))
+            self.note(Act(Does.CHANGES, gate, held != "row", sources=self.ties.sources(root)))
         self.kinds.clear()
 
     # Who is that?
@@ -973,6 +998,11 @@ class Reading:
             return None
         gate = self.origin(node)
         return gate if doubts_login(gate) else None
+
+    def in_that_group(self, node: ast.expr) -> Gate:
+        """Only certain people, if the group is that of the thing behind the door"""
+        sources = self.ties.sources(node)
+        return replace(CERTAIN, named=frozenset({sources}), loose=LOGIN) if sources else CERTAIN
 
     def with_doubt(self, gate: Gate, node: ast.expr) -> Gate:
         """A role proves no more than the login that the role comes from."""
@@ -1207,11 +1237,18 @@ class Reading:
             self.cursors[t.dotted(_before(node))] = "mine" if personal else "row"
             self.found_by[t.dotted(_before(node))] = node
         found = [d for x in links if (d := w.does(x, self.kind(_before(x)) in (*OWN, "row"), sql))]
+        sources = self.ties.of_act(links, sql)
+        if not found and sources and not w.CONVERSIONS.match(w.last(node)):
+            if not self.target(node) and not w.sends_away(node) and self.kind(node) != "member":
+                self.story.handed.add(sources)
         if not found or (set(found) == {Does.READS} and self.kind(node) == "visitor"):
             return  # to look up the visitor is part of the login
+        looks_up = set(found) == {Does.READS} and self.kind(node) == "member"
+        self.looked = self.looked if looks_up else self.looked | sources
         names = {n for a in node.args for n in t.names(a)}
         log = bool(w.LOGS.search(f"{t.dotted(node)} {sql} {' '.join(names)}"))
-        self.note(Act(max(found, key=list(Does).index), gate, personal, log))
+        does = max(found, key=list(Does).index)
+        self.note(Act(does, gate, personal, log, sources, looks_up))
 
     # What does a test prove?
 
@@ -1293,6 +1330,9 @@ class Reading:
         """What do we know about the visitor if this test is true (or false)? `forbids`: the
         others get the answer "403, not allowed"."""
         gate = self.find_proof(test, truth, forbids, depth)
+        if self.ties.on and truth and isinstance(test, ast.Name) and self.kind(test) == "row":
+            # A boat was found with this number and this crew: so the two belong together.
+            gate = replace(gate, tied=gate.tied | {self.ties.sources(test)})
         return because(gate, Reason.PERMISSION, self.path, getattr(test, "lineno", 1))
 
     def find_proof(self, test: ast.expr, truth: bool, forbids: bool, depth: int) -> Gate:
@@ -1353,12 +1393,12 @@ class Reading:
             return self.with_doubt(w.about_visitor(self.detail(node), truth, forbids), node)
         if kind == "member" and truth:
             if rows.role_name(node) and isinstance(node, ast.Attribute | ast.Subscript):
-                return self.with_doubt(CERTAIN, node)
+                return self.with_doubt(self.in_that_group(node), node)
             asked = _chain(node) if isinstance(node, ast.Call) else []
             if asked and w.last(node) == "fetchone":
                 asked += _chain(self.found_by.get(t.dotted(_before(node)), node))
             known = rows.by_visitor(self, node) or (asked and rows.in_group(self, asked))
-            return self.with_doubt(CERTAIN if known else PERSONAL, node)
+            return self.with_doubt(self.in_that_group(node) if known else PERSONAL, node)
         if kind == "mine" and forbids and any(map(w.ROLE.search, t.names(node))):
             return unsure(Reason.PERMISSION, self.path, node)  # it may ask for no role at all
         return PERSONAL if kind == "mine" and truth else OPEN
@@ -1401,7 +1441,7 @@ class Reading:
         elif self.env.login and w.CHECKS_PASSWORD.search(last):
             return LOGIN
         elif last in ("compare_digest", "verify_signature"):
-            return CERTAIN
+            return self.with_spare(CERTAIN, test, test.args)
         elif self.kind(about) in OWN and any(map(w.ROLE.search, t.names(test))):
             # any(r in user.roles for r in allowed), user.groups.filter(name="staff").exists()
             if last == "all":  # it is also true for an empty list
@@ -1416,6 +1456,15 @@ class Reading:
         return gate
 
     def compared(self, test: ast.Compare, truth: bool, forbids: bool, depth: int) -> Gate:
+        gate = self._compared(test, truth, forbids, depth)
+        if self.ties.on and truth is isinstance(test.ops[0], ast.Eq):
+            if isinstance(test.ops[0], ast.Eq | ast.NotEq):  # boat.crew_id == crew_id
+                sides = [self.ties.sources(n) for n in (test.left, test.comparators[0])]
+                if all(sides):
+                    return replace(gate, tied=gate.tied | {sides[0] | sides[1]})
+        return gate
+
+    def _compared(self, test: ast.Compare, truth: bool, forbids: bool, depth: int) -> Gate:
         left, op, right = test.left, test.ops[0], test.comparators[0]
         counted = w.last(self.tests.get(t.dotted(left), left)) in ("len", "count", "acount")
         if counted and isinstance(right, ast.Constant) and right.value == 0:
@@ -1438,7 +1487,7 @@ class Reading:
         if "visitor" in kinds:
             who, other = (left, right) if kinds[0] == "visitor" else (right, left)
             if isinstance(op, ast.In | ast.NotIn) and other is right and self.one_group(right):
-                return self.with_doubt(CERTAIN, who)
+                return self.with_doubt(self.in_that_group(right), who)
             gate = w.visitor_equals(self.detail(who) or "", other, self.kind(other))
             if gate.opens is Opens.CERTAIN and self.sent(other):
                 return unsure(Reason.PERMISSION, self.path, test)
@@ -1451,10 +1500,27 @@ class Reading:
             if field and not self.kind(other):
                 if self.sent(other):
                     return unsure(Reason.PERMISSION, self.path, test)
-                return self.with_doubt(w.visitor_equals(field, other, ""), who)
+                gate = w.visitor_equals(field, other, "")
+                certain = gate.opens is Opens.CERTAIN
+                return self.with_doubt(self.in_that_group(who) if certain else gate, who)
         sides = [self.tests.get(t.dotted(n), n) for n in (left, right)]
         tokens = all(w.is_token(w.words(n)) for n in sides)
-        return CERTAIN if tokens and any(map(w.is_secret, sides)) else OPEN  # x_api_key == API_KEY
+        if not tokens or not any(map(w.is_secret, sides)):
+            return OPEN
+        return self.with_spare(CERTAIN, test, sides)  # x_api_key == API_KEY
+
+    def with_spare(self, gate: Gate, test: ast.expr, keys: list[ast.expr]) -> Gate:
+        """Is there a key in the code that works too?"""
+        for key in keys:
+            values = [key]
+            for node in ast.walk(key):
+                if isinstance(node, ast.Name | ast.Attribute):
+                    name = t.dotted(node)
+                    there = self.app.find(self.path, name) if name not in self.scope else None
+                    values += [self.tests.get(name), there and there[1]]
+            if any(self.app.text(self.path, x) for value in values for x in w.spare(value)):
+                return with_way_in(gate, Why(Reason.WAY_IN, self.path, test.lineno, self.place[1]))
+        return gate
 
     def at_least(self, left: ast.expr, op: ast.cmpop, right: ast.expr, truth: bool) -> Gate:
         """`me.role >= Role.ADMIN`: a role with a number. `me.points > 5` proves nothing."""
