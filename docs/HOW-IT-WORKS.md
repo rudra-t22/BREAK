@@ -174,7 +174,7 @@ So `breaksec doors` lists every way into your app:
   that, the doors stand in the group that fits everyone else. So "only certain people" with a `*` means: only
   certain people, *and* anyone who can use the second way in. Check when it is open.
 - **"An account is needed, and maybe more"** and **"not sure"** mean that there is a check that BREAK can't judge, or
-  whose code it can't find. For Python apps it says why, with the file and line. Doors with the same reason stand
+  whose code it can't find. In Python and JavaScript code it says why, with the file and line. Doors with the same reason stand
   together, so you look at that code once.
 - **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
   then never uses who is asking. The second one finds a forgotten staff page, whatever its name is: if every customer
