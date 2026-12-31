@@ -1028,11 +1028,13 @@ class Routes:
         """The router that `adminRouter`, `require("./admin")` or `makeRoutes()` means, and
         where its routes are."""
         source = parse(self.repo.files[path])
-        inline = _GIVEN.search(source.bare, part[0] - 60, min(part[0] + 200, part[1]))
-        group = inline.lastindex if inline else None
-        if group and group >= 3 and inline.start() < part[0] <= inline.start(group):
-            name = self._key(path, inline[group], inline.start(group))
-            return (path, name), self._scope((path, name), part)  # register((admin) => {...})
+        # register((admin) => {...}). Another register( can stand right before this one.
+        near = _GIVEN.finditer(source.bare, max(part[0] - 60, 0), min(part[0] + 200, part[1]))
+        for inline in near:
+            group = inline.lastindex or 0
+            if group >= 3 and inline.start() < part[0] <= inline.start(group):
+                name = self._key(path, inline[group], inline.start(group))
+                return (path, name), self._scope((path, name), part)
         required = _LOADED.match(source.code, *part)
         name = _DOTTED.match(source.bare, *part)
         if required:
@@ -1107,7 +1109,8 @@ class Routes:
                 left_out = True
                 break
             followed += 1
-            loose = place in self._plain or place in self._plugins - self._made
+            # "@" is in the name of a function given to register(): see _add_block()
+            loose = place in self._plain or place in self._plugins - self._made or "@" in place[1]
             if loose and place not in self._parents:
                 self._homeless.add((path, start))  # still listed, at its own address
             way = url, tuple(guards), address_known and not mounts  # deeper: address unknown

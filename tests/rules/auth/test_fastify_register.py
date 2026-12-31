@@ -68,3 +68,14 @@ def test_a_prefix_inside_the_plugin_is_not_its_own():
         f"  child{ROUTE}\n}});\n"
     )
     assert urls(repo(code)) == ["/users"]
+
+
+@pytest.mark.parametrize("outer, inner", [("app", "app"), ("fastify", "fastify"), ("a", "b")])
+def test_a_register_directly_inside_another_gets_both_prefixes(outer, inner):
+    code = (
+        f"{FASTIFY}app.register(async ({outer}) => {{\n  {outer}.register(async ({inner}) => {{\n"
+        f"    {inner}{ROUTE}\n  }}, {{ prefix: '/people' }});\n}}, {OPTIONS});\n"
+    )
+    files = repo(code)
+    assert urls(files) == ["/api/admin/people/users"]
+    assert found(files) == ["breaksec.t01.admin-without-check"]
