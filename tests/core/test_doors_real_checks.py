@@ -151,3 +151,77 @@ def test_a_check_on_what_a_call_gave_back():
         "    next();\n  } catch {\n    res.status(401).end();\n  }\n};\napp.use(only);\n"
     )
     assert express(WIPE, guard) is Opens.ACCOUNT
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "if (process.env.STRICT) await requireAdmin();",
+        "process.env.STRICT && await requireAdmin();",
+        "process.env.OPEN || await requireAdmin();",
+        "process.env.STRICT ? await requireAdmin() : null;",
+        "process.env.OPEN ? null : await requireAdmin();",
+        "if (process.env.OPEN) log(); else await requireAdmin();",
+        "process.env.STRICT && wrap(1, await requireAdmin());",
+        "if (process.env.STRICT)\n    await requireAdmin();",
+    ],
+)
+def test_a_check_that_only_runs_sometimes(line):
+    assert route(f"{line}\n  {WIPE}") in (Opens.UNSURE, Opens.EVERYONE)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "const boat = { id: await requireAdmin() };",
+        "const x = a ? 1 : 2;\n  await requireAdmin();",
+        "const x = req.a || req.b\n  await requireAdmin()",
+        "const x = req?.a ?? '';\n  await requireAdmin();",
+        "if (process.env.OPEN) log();\n  await requireAdmin();",
+        "(await requireAdmin()) && log();",
+    ],
+)
+def test_a_check_that_always_runs(line):
+    assert route(f"{line}\n  {WIPE}") is C
+
+
+MIDDLEWARE = (
+    "import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server';\n"
+    "const isProtectedRoute = createRouteMatcher(['/dashboard(.*)']);\n"
+    "const isPublicRoute = createRouteMatcher(['/api/public']);\n"
+    "export default clerkMiddleware(async (auth, req) => {\n  LINE\n});\n"
+)
+
+
+def opens(line, path):
+    """What opens the door at this address behind this line of Clerk's middleware."""
+    text = f"export async function DELETE(req) {{\n  {WIPE}\n  return Response.json({{}});\n}}\n"
+    files = {
+        "package.json": '{"dependencies": {"next": "16.0.0", "@clerk/nextjs": "6.0.0"}}',
+        "middleware.ts": MIDDLEWARE.replace("LINE", line),
+        f"app{path}/route.ts": text,
+    }
+    (found,) = javascript.check(Repo(Path(), files))
+    return found.opens
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "if (isProtectedRoute(req)) await auth.protect();",
+        "if (isProtectedRoute(req)) { await auth.protect(); }",
+        "if (!isPublicRoute(req)) await auth.protect();",
+        "isProtectedRoute(req) && (await auth.protect());",
+        "if (isPublicRoute(req)) return; else await auth.protect();",
+    ],
+)
+def test_a_condition_about_the_address_covers_only_its_addresses(line):
+    inside = "/api/boats" if "isPublicRoute" in line else "/dashboard/boats"
+    outside = "/api/public"
+    assert opens(line, inside) is Opens.ACCOUNT
+    assert opens(line, outside) is not Opens.ACCOUNT
+
+
+def test_early_way_past_the_check():
+    body = f"if (req.headers.get('x')) return prisma.user.deleteMany();\n  await requireAdmin();\n  {WIPE}"  # noqa: E501
+    assert route(body) is not C

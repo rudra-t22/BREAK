@@ -36,7 +36,17 @@ from breaksec.checks.auth._t01_code import (
     parse,
 )
 from breaksec.checks.auth._t01_middleware import matcher_covers
-from breaksec.doors._js_code import Span, around, before, expression_end, ifs, own_text, split_on
+from breaksec.doors._js_code import (
+    Span,
+    around,
+    before,
+    choices,
+    elses,
+    expression_end,
+    ifs,
+    own_text,
+    split_on,
+)
 from breaksec.models import Repo
 
 
@@ -310,6 +320,7 @@ class Scope:
         self.source = parse(checks.repo.files[self.path])
         self.code, self.bare = self.source.code, self.source.bare
         self.ifs = ifs(self.source, self.start, self.end)
+        self.elses = elses(self.source, self.start, self.end)
         self.values: dict[str, tuple[int, str]] = {}  # name -> (its value, all names on the left)
         for match in islice(_ASSIGNED.finditer(self.code, self.start, self.end), MAX_LOOKS):
             for name in bound_names(match[1] or match[2]):
@@ -679,7 +690,24 @@ class Scope:
                     return None
                 always &= self.prove(*condition, False) is Pass.NOBODY
             always &= kind != "branch"
+        for condition, want in self._depends(at):
+            if _METHOD.fullmatch(self.code[slice(*condition)]):
+                continue
+            if self.prove(*condition, want) is Pass.NOBODY:
+                return None
+            always &= self.prove(*condition, not want) is Pass.NOBODY
         return always
+
+    def _depends(self, at: int) -> Iterator[tuple[Span, bool]]:
+        """The conditions without braces around a line: [(condition, the value it must have)]."""
+        for condition, body, _ in self.ifs:
+            if body[0] <= at < body[1] and self.bare[body[0]] != "{":
+                yield condition, True
+        for condition, body, other in self.elses:
+            stopped = _THROWS.search(own_text(self.source, body))
+            if other[0] <= at < other[1] and self.bare[other[0]] != "{" and not stopped:
+                yield condition, False
+        yield from choices(self.source, at, self.start)
 
     def calls(self) -> list[tuple[str, int, int]]:
         """(name, start, end) of every call in this code."""
