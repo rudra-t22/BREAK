@@ -224,7 +224,7 @@ NO_CAPTAIN = "  if (!{}isCaptain(){}) return new Response('', {{ status: 403 }})
 @pytest.mark.parametrize(
     "files, reason, line",
     [
-        (gate(VERIFY.replace("jwt.verify", "jwt.decode")), Reason.UNCHECKED, 3),
+        (gate(VERIFY.replace("jwt.verify", "jwt.decode")), Reason.UNCHECKED, 5),
         (gate(VERIFY.replace("catch { return res.status(401).end(); }", "catch {}")),
          Reason.UNCHECKED, 3),
         (gate("  req.user = jwt.decode(req.cookies.t);\n"
@@ -245,7 +245,6 @@ NO_CAPTAIN = "  if (!{}isCaptain(){}) return new Response('', {{ status: 403 }})
         (handler("  check('captain');\n", CHECK, IMPORT_CHECK), Reason.CHECK, 3),
         (handler("  try { await check('captain'); } catch (e) { console.log(e); }\n", CHECK,
                  IMPORT_CHECK), Reason.CHECK, 3),
-        (handler(NO_CAPTAIN.format("", ""), IS_CAPTAIN, IMPORT_CAPTAIN), Reason.CHECK, 3),
     ],
 )  # fmt: skip
 def test_a_check_that_does_not_work_is_not_a_login(files, reason, line):
@@ -259,6 +258,8 @@ def test_a_check_that_does_not_work_is_not_a_login(files, reason, line):
     [
         handler("  const { error } = await check('captain');\n", CHECK_OBJECT, IMPORT_CHECK),
         gate("  if (!req.user) { next(); return; }\n  next();\n"),
+        # without await: a promise is always true
+        handler(NO_CAPTAIN.format("", ""), IS_CAPTAIN, IMPORT_CAPTAIN),
         gate("  try { req.user = jwt.verify(req.cookies.t, KEY); return next(); }\n"
              "  catch { return next(); }\n"),
         gate("  try { req.user = jwt.verify(req.cookies.t, KEY); }\n"

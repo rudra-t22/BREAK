@@ -107,6 +107,14 @@ _CLAIMED = re.compile(  # visitors can write anything here
     r"(?i)user_metadata|unsafeMetadata|(?:cookie|header)[^;\n]{0,60}[\"'](?:x-)?(?:user[_-]?(?:id"
     r"|email)|uid|email|role|is_?admin)[\"']|jwt_?Decode|decodeJwt|jwt\.decode|localStorage"
 )
+# These read a token and don't look at its signature. In these packages, `decode` does the same.
+_DECODES = re.compile(r"(?i)jwt_?decode|decode_?jwt|decodeProtectedHeader")
+_TOKEN_PACKAGE = re.compile(r"jose|jsonwebtoken|jwt-decode|jwt-simple|jws|njwt|fast-jwt")
+_SAME_AS = re.compile(r"[^=(){}]{0,200}=\s*([\w$.]{1,80})\s*;?\s*")  # const open = decodeJwt
+_ASYNC = re.compile(  # async function f, const f = async (), const f = cache(async ()
+    r"[^({]{0,150}?(?:\b\w*(?:[cC]ache|[mM]emo)\w*\(\s*)?\basync\b"
+    r"|[^{;]{0,300}?\)\s*:\s*Promise<"
+)
 _UNCHECKED = re.compile(r"\batob\(|\bbase64\b|(?i:decode)(?!uri)\w{0,20}\(")
 _FROM_FORM = re.compile(
     r"\W*(?:await\s+)?(?:req|request|c\.req)\.(?:body|query|data|headers?|params|json)\b"
@@ -127,7 +135,8 @@ _NOT_WHO = re.compile(r"(?i)\.(?:\w*name|avatar\w*|image|role|locale|language)\b
 # --- Words in a condition ---
 _ROLE = re.compile(
     r"(?i)(?:^|[._\[\"'?!])(?:\w{0,20}_?)?(?:roles?|permissions?|scopes?)(?:$|[\"'\]?!.)\s])"
-    r"|\bclaims\.\w|(?<![a-z])(?:is|has)_?(?:super)?(?:admin|staff|moderator|superuser)"
+    r"|\bclaims\.(?!(?:sub|iss|aud|exp|iat|jti|name|picture|\w*email\w*|\w*id)\b)\w"
+    r"|(?<![a-z])(?:is|has)_?(?:super)?(?:admin|staff|moderator|superuser)"
     r"|\.(?:admin|staff|editor|moderator|operator)$"
 )
 _SPECIAL = re.compile(r"[?!]?\.(?:is|can)(?:_|(?=[A-Z]))\w{1,40}$")  # me.isVet, member.is_keeper
@@ -151,7 +160,9 @@ _PUBLIC_KEY = re.compile(r"\b(?:NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|PUBLIC|NU
 _SPARE_KEY = re.compile(r"\benv\b[\w.\[\]\"']{1,80}\s?(?:\|\||\?\?)\s?[\"'`][^\"'`\n]")
 _DEVELOPMENT = re.compile(r"NODE_ENV|VERCEL_ENV|\.env\.(?:DEV|PROD|MODE)\b")
 _FROM_CALLER = re.compile(r"(?i)header|query|body|cookie|auth|token|secret|key|signature|params")
-_PASSWORD = re.compile(r"(?i)passw|compare(?:Sync)?\(|bcrypt|argon|\bhash|\bpin\b|otp|code\b")
+_PASSWORD = re.compile(
+    r"(?i)passw|compare(?:Sync)?\(|bcrypt|argon|\bhash|\bpin\b|otp|(?<![dD]e)code\b"
+)
 _EMPTY = re.compile(r"null|undefined|false|0|\"\"|''|``|-1|\[\]|void 0")
 _FIXED = re.compile(
     r"[\"'`][^\"'`$\n]{0,80}[\"'`]|\d{1,9}|true|false|null|undefined"
@@ -265,6 +276,19 @@ _GUEST_FLAG = re.compile(r"(?i)anonymous|guest")
 _GUEST = re.compile(r"(?i)(?:^|[._])(?:demo|guest|dev|fake|mock|test|anon|dummy|local)"
                     r"|(?:Demo|Guest|Dev|Fake|Mock|Anonymous)(?:User|Session|Account)")  # fmt: skip
 _FIXED_PERSON = re.compile(r"\{[^{}]{0,300}\b(?:id|uid|sub|userId|email|role|name|user)\s*:")
+_CAST = re.compile(  # getUser() as Member | null
+    r"\sas\s+(?:unknown\s+as\s+)?[\w.]{1,80}(?:<[\w.<>,| ]{0,80}>)?(?:\s*\|\s*\w{1,80}){0,5}\s*$"
+)
+_WAITED_FOR = re.compile(  # also `await getAuth().`, and one of several in Promise.all([
+    r"\bawait[\s(]*(?:[\w$]{1,60}(?:\(\))?\.){0,4}\Z|\bPromise\.\w+\(\s*\[[^\[\]]*\Z"
+)
+_AWAITS_NAME = re.compile(r"await\s+([\w$]+)\s*$")
+# The packages' own functions that give back a promise
+_ASYNC_CHECK = re.compile(
+    r"\b(?:getServerSession|jwtVerify|jwtDecrypt|verifyIdToken|verifySessionCookie|unsealData|getToken"
+    r"|getIronSession|currentUser|auth\.getUser|api\.getSession)\s?(?=\()"
+)
+_WAITS_FOR_ALL = re.compile(r"await\s+Promise\.all\(\s*\[")
 _CHOSEN = re.compile(r"\s\?\s")
 _GETS = re.compile(r"([\w$.]+(?:\(\))?)\)?[?!]?\.get\(")
 _COOKIE_JAR = re.compile(r"(?i)cookie|header|searchParams")
@@ -359,10 +383,15 @@ class Checks:
             if is_code(path) and re.search(r"(?i)cookie|session|token|jwt", text):
                 found = islice(_REMEMBERED.finditer(text), 50)
                 names.update(next(filter(None, m.groups())) for m in found)
+        self._async: dict[Place, bool] = {}
         own = "|".join(sorted(n for n in names if not _NOT_A_VISITOR.fullmatch(n))[:200]) or r"\b\B"
         self.visitor = re.compile(
             rf"{_VISITOR}|\b(?:req(?:uest)?|res\.locals|ctx|context|c\.var)[?!]?\.(?:{own})\b"
             rf"|\bc(?:tx|ontext)?\.get\(\s?[\"'](?:{own})[\"']"
+        )
+        self.remembers = re.compile(  # req.member = ..., c.set("member", ...)
+            rf"\b(?:req(?:uest)?|res\.locals|ctx|context)\.(?:{own})\s?=(?!=)\s*"
+            rf"|\bc(?:tx|ontext)?\.set\(\s?[\"'](?:{own})[\"']\s?,\s*"
         )
 
     def scope(
@@ -409,6 +438,44 @@ class Checks:
                         opener = source.bare.find("(", match.start())
                         return [(file, match.end(), source.pairs.get(opener, match.end()))]
         return [(file, piece.start, piece.end) for file, piece in found[:3]]
+
+    def only_decodes(self, path: str, name: str, deep: int = 0) -> bool:
+        """Does this function read a token without a check, also under another name?"""
+        source = parse(self.repo.files[path])
+        root, _, last = name.replace("?", "").replace("!", "").partition(".")
+        original, package = source.imports.get(root, ("", ""))
+        if _TOKEN_PACKAGE.fullmatch(package):
+            called = last or original
+            return bool(_DECODES.fullmatch(called)) or called == "decode" or "decode" in package
+        places = self.declared(path, name)[:1]
+        if not places:
+            return bool(_DECODES.fullmatch(last or root)) or name == "jwt.decode"
+        for file, start, end in places if deep < 3 else ():
+            other = parse(self.repo.files[file])
+            if same := _SAME_AS.fullmatch(other.bare, start, end):
+                return same[1] != name and self.only_decodes(file, same[1], deep + 1)
+            scope = self.scope(places[0])
+            found = scope.only_answer()
+            call = _CALL.match(other.bare, found[0], found[1]) if found else None
+            if call and call[1]:  # const peek = (token) => jwt.decode(token)
+                return self.only_decodes(file, call[1], deep + 1)
+        return False
+
+    def is_async(self, place: Place) -> bool:
+        """Does this function give back a promise?"""
+        if place not in self._async:
+            self._async[place] = False  # in case two functions call each other
+            file, start, end = place
+            bare = parse(self.repo.files[file]).bare
+            found = bool(_ASYNC.match(bare, start, end))
+            if not found and self.deep < MAX_DEEP:  # function current() { return getUser(); }
+                self.deep += 1
+                scope = self.scope(place)
+                answer = scope.only_answer()
+                found = bool(answer) and scope.is_promise(*answer, returned=True)
+                self.deep -= 1
+            self._async[place] = found
+        return self._async[place]
 
     def by_name(self, name: str, text: str, seen: Proof | None = None) -> Proof:
         """Judge a guard by its name, and by what BREAK saw in its code (None: no code).
@@ -561,6 +628,12 @@ class Scope:
                     self.values[name] = match.end(), match[1] or match[2]
                 else:
                     self.later.setdefault(name, []).append(match.end())
+            waits = _WAITS_FOR_ALL.match(self.bare, match.end()) if match[1] else None
+            if waits and match[1][0] == "[":  # const [me, crate] = await Promise.all([a(), b()])
+                asked = split(self.source, waits.end() - 1)
+                for name, (at, _) in zip(match[1].strip("[]").split(","), asked, strict=False):
+                    if name.strip() in self.values:
+                        self.values[name.strip()] = at, name.strip()
         for name in {name.partition(".")[0] for name in fixed}:
             # function needs(role = "mate"): this is no new value inside the function
             header = self.source.pairs.get(self.bare.find("(", self.start, self.end), self.start)
@@ -569,6 +642,7 @@ class Scope:
         # Not if the name gets another value here
         self.texts = {name: text for name, text in fixed.items() if not self._is_new(name)}
         self._known: dict[tuple, Proof] = {}
+        self._waited: set[int] = set()  # `getUser()` in: const asked = getUser(); await asked
         self._open: list[Why] = []  # for _with_ways()
         self._asked: set[tuple] = set()  # what depends on the address of the door
         self._calls: list[tuple[str, int, int]] | None = None
@@ -650,6 +724,48 @@ class Scope:
         root = re.match(r"\W*(\w+)", text)
         return self.origin(root[1]) if root else ""
 
+    def is_promise(self, start: int, end: int, returned: bool = False) -> bool:
+        """`getUser()` without await, or a name for it. An `if` finds that it is always true."""
+        bare = self.bare
+        while start < end and bare[start].isspace():
+            start += 1
+        while end > start and bare[end - 1].isspace():
+            end -= 1
+        if start < end and bare[start] == "(" and self.source.pairs.get(start) == end - 1:
+            return self.is_promise(start + 1, end - 1, returned)
+        cast = _CAST.search(bare, start, end)
+        end = cast.start() if cast else end
+        before_it = bare[max(start - 200, 0) : start]
+        if _WAITED_FOR.search(before_it):
+            return False
+        if name := re.compile(r"[\w$]+").fullmatch(bare, start, end):
+            value = self.value(name[0])
+            if not value or value[0] <= start < value[1] or name[0] in self.later:
+                return False
+            if self.values[name[0]][1][0] in "{[":
+                return False
+            key = "promise", *value
+            return bool(self.once(key, lambda: Pass(self.is_promise(*value))))
+        if not returned and re.search(r"(?:\breturn|=>)[\s(]*\Z", before_it):  # the caller waits
+            if not re.match(r"[\s)]*(?:&&|\|\||\?)", bare[end : end + 20]):
+                return False
+        call, pairs = _CALL.match(bare, start, end), self.source.pairs
+        places = self.checks.declared(self.path, call[1]) if call and call[1] else []
+        if not places:
+            known = islice(_ASYNC_CHECK.finditer(bare, start, end), 5)
+            return not bare.startswith("await", start) and any(
+                pairs.get(m.end()) == end - 1 for m in known
+            )
+        if self.source.pairs.get(call.end()) != end - 1:
+            return False
+        return all(map(self.checks.is_async, places))
+
+    def _waits_for(self, start: int, end: int) -> None:
+        """`await asked`, where asked = getUser()"""
+        name = _AWAITS_NAME.match(self.bare, start, end)
+        if name and (value := self.value(name[1])):
+            self._waited.add(value[0])
+
     # --- What an expression proves ---
 
     def prove(self, start: int, end: int, want: bool) -> Proof:
@@ -682,6 +798,7 @@ class Scope:
             return self.prove(start + 1, end, not want)
         for word in ("await ", "Boolean"):
             if bare.startswith(word, start):
+                self._waits_for(start, end)
                 return self.prove(start + len(word), end, want)
         if (value := self.fixed(text)) is not None:  # "" and 0 are false, but [] is true
             is_true = value == "[]" or not _EMPTY.fullmatch(value)
@@ -692,6 +809,8 @@ class Scope:
         if method and self.visit.method and not re.search("OPTIONS|HEAD", text):
             is_true = (method[2] == self.visit.method) == (method[1] == "=")
             return Pass.ANYONE if is_true is want else Pass.NOBODY
+        if text == "true":
+            return Pass.ANYONE if want else Pass.NOBODY
         never = _EMPTY.fullmatch(text) or method and re.search("OPTIONS|HEAD", text)
         if never:  # `user.isAdmin ?? false`: false is never true. And OPTIONS is no real visit.
             return Pass.NOBODY if want else Pass.ANYONE
@@ -734,6 +853,7 @@ class Scope:
             n
             for n, part in enumerate(parts)
             if levels[n] < Pass.ACCOUNT
+            and not others(levels[n])
             and not (want and _EMPTY.fullmatch(self.code[slice(*part)].strip()))
             and (by_setting or self.is_setting(*part) or want and self.is_made_up(*part))
         ]
@@ -930,7 +1050,9 @@ class Scope:
         if not _QUERY.search(text):
             return False
         # An id that a cookie, a header or the body merely says chooses nothing
-        if value and any(not self._sent(a, b) for a, b in self.visitors_in(*value)):
+        if value and any(
+            not self._sent(*who) and self._is_checked(*who) for who in self.visitors_in(*value)
+        ):
             return True
         for found in islice(_NAME.finditer(text), 40):  # [user.id]: where does `user` come from?
             if _FROM_REQUEST.search(self.origin(found[0].partition(".")[0])):
@@ -953,7 +1075,8 @@ class Scope:
         if not _QUERY.search(text) or not _MEMBERS.search(text) or _WRITES.search(text):
             return False
         mine = [
-            (a, b) for a, b in self.visitors_in(start, end) if self.is_id(a, b)
+            (a, b) for a, b in self.visitors_in(start, end)
+            if self.is_id(a, b) and self._is_checked(a, b)
             and not _INVITED_BY.search(self.code[max(a - 60, start) : a])
         ]  # fmt: skip
         if not mine or any(self._sent(*me) for me in mine):
@@ -984,10 +1107,20 @@ class Scope:
         )
 
     def _claimed(self, text: str) -> bool:
-        return any(_CLAIMED.search(t) or _FROM_FORM.match(t) for t in (text, self._root(text)))
+        texts = text, self._root(text)
+        return any(_CLAIMED.search(t) or _FROM_FORM.match(t) or self._decodes(t) for t in texts)
+
+    def _decodes(self, text: str) -> bool:
+        """Does this text call something that reads a token without a check?"""
+        calls = {m[1] for m in islice(_CALL.finditer(text[:500]), 8) if m[1]}
+        return any(self.checks.only_decodes(self.path, name) for name in calls)
 
     def _term(self, start: int, end: int, want: bool) -> Proof:
         """A term without a comparison: `user`, `me.isVet`, `isAdmin(user)`, `list.includes(x)`."""
+        if cast := _CAST.search(self.bare, start, end):  # getUser() as Member
+            return self.prove(start, cast.start(), want)
+        if start not in self._waited and self.is_promise(start, end):
+            return Pass.ANYONE if want else Pass.NOBODY
         text, opener = self.code[start:end], self.bare.find("(", start, end)
         keyed = _BY_KEY.fullmatch(text)  # board.roles[user.id]
         if want and keyed and self.is_who(start + keyed.start(2), start + keyed.end(2)):
@@ -1004,11 +1137,14 @@ class Scope:
             is_visitor = text[:1] == "{" and next(self.visitors_in(start, end), None)
             return Pass.ACCOUNT if want and is_visitor else Pass.ANYONE
         rest, value, level = re.sub(r"[?!]|\[0\]", "", root[2]), self.value(root[1]), Pass.ANYONE
+        fields = value and (rest or self.values[root[1]][1][0] in "{[")
+        if fields and self.is_promise(*value):  # a promise has no .user
+            return because(Pass.WEAK, self.why(Reason.CHECK, value[0])) if want else Pass.ANYONE
         if not value and not rest and self._from_verify(root[1], start, want):
             return Pass.ACCOUNT
         if value:
             if want and rest in ("", ".length", ".data", ".rows", ".rowCount", ".rows.length"):
-                if _ROLE_FILTER.search(self.code, *value) and next(self.visitors_in(*value), None):
+                if _ROLE_FILTER.search(self.code, *value) and self._names_visitor(*value):
                     return Pass.CERTAIN  # the row that says that this visitor is an admin
                 counted = "[0]" in root[2] or "ength" in rest or "Count" in rest
                 counted = counted or self.values[root[1]][1][0] == "["  # const [row] = ...
@@ -1215,13 +1351,18 @@ class Scope:
     def _who(self, start: int, end: int) -> Proof:
         text, first = self.code[start:end], _AWAIT.match(self.bare, start).end()
         verified = _VERIFIES.search(text)
-        if _CLAIMED.search(text) and not verified:
+        if not verified and (_CLAIMED.search(text) or self._decodes(text)):
             return Pass.WEAK
+        self._waits_for(start, end)
+        if start not in self._waited and self.is_promise(start, end):
+            return because(Pass.WEAK, self.why(Reason.CHECK, start))
         if verified or _LOOKS_UP.search(text) or self.checks.visitor.match(self.code, first):
             own = _CALL.match(self.bare, first, end)  # our own getSession() may have a way in
             if not verified and own and own[1] and self.checks.declared(self.path, own[1]):
                 level = self._proves(own[1], start, end, True)
-                return level if others(level) else Pass.ACCOUNT
+                if others(level) or not _LOOKS_UP.search(f"{own[1]}("):
+                    return level if others(level) else Pass.ACCOUNT  # client().auth.getUser(token)
+                return min(level or Pass.WEAK, Pass.ACCOUNT)  # our own getSession()
             return Pass.ACCOUNT
         root, call = _NAME.match(self.bare, first, end), _CALL.match(self.bare, first, end)
         if root and self._is_given(root[0], start):
@@ -1242,6 +1383,8 @@ class Scope:
             for at, stop in self.visitors_in(start, end, cookies=True):
                 if not keyed and self._sent(at, stop):
                     continue  # an id from a cookie or header: the caller picks the row
+                if not keyed and not self._is_checked(at, stop):
+                    return Pass.WEAK  # an id from a token that nobody checked
                 stored = _KEY_TABLE.search(text) or _STORED_SESSION.search(text)
                 if keyed and stored or _OWN_ID.search(self.code[max(at - 60, start) : at]):
                     return Pass.ACCOUNT
@@ -1324,7 +1467,24 @@ class Scope:
 
     def is_who(self, start: int, end: int) -> bool:
         """Is this value the visitor or their id, and not just their name or picture?"""
-        return any(self.is_id(a, b) for a, b in self.visitors_in(start, end))
+        found = self.visitors_in(start, end)
+        return any(self.is_id(*who) and self._is_checked(*who) for who in found)
+
+    def _is_checked(self, start: int, end: int) -> bool:
+        """Did somebody check who this visitor is? The fields of a decoded token prove nothing."""
+        return bool(self.once(("checked", start, end), lambda: self._checked(start, end)))
+
+    def _checked(self, start: int, end: int) -> Pass:
+        value = self.value(self.code[start:end])  # self.bare is empty inside `...${user.id}`
+        level = max(self.who(start, end), self.who(*value) if value else Pass.ANYONE)
+        if level >= Pass.ACCOUNT or others(level):
+            return Pass.ACCOUNT
+        # Or is it a row that was found with the visitor's id?
+        inside = self.visitors_in(*value) if value else ()
+        return Pass.ACCOUNT if any(self._is_checked(*who) for who in inside) else Pass.ANYONE
+
+    def _names_visitor(self, start: int, end: int) -> bool:
+        return any(self._is_checked(*who) for who in self.visitors_in(start, end))
 
     def is_id(self, start: int, end: int) -> bool:
         after = self.code[end : end + 20]
@@ -1350,6 +1510,9 @@ class Scope:
             if text.startswith("{") and self.bare[value[0]] == "{":  # f({ id, userId: user.id })
                 inside = [v for v in split(self.source, value[0]) if self.is_who(*v)]
                 names.update(re.match(r"\W*(\w*)", self.code[a:b])[1] for a, b in inside)
+                rest = [v for v in split(self.source, value[0]) if v not in inside]
+                doubt = [v for v in rest if next(self.visitors_in(*v), None)]
+                names.update("!" + re.match(r"\W*(\w*)", self.code[a:b])[1] for a, b in doubt)
                 given = self._fixed_fields(value[0], "")
                 missing = "*=" in given
                 names |= given - {"*="}
@@ -1357,7 +1520,7 @@ class Scope:
                 names |= _defaults(text, known) if missing else set()
             elif self.is_who(*value):  # a parameter `user`, or `{ user, id }: Auth`
                 names.update(re.findall(r"\w+" if text[:1] == "{" else r"^\w+", text))
-            elif self._sent(*value):
+            elif self._sent(*value) or next(self.visitors_in(*value), None):
                 names.update(f"!{word}" for word in re.findall(r"^\w+", text))
             elif name := re.match(r"\w+", text):
                 if fixed := self._fixed_value(*value):
@@ -1564,12 +1727,15 @@ class Scope:
         """req.user = jwt.decode(token): anybody can write such a token"""
         if _VERIFIES.search(self.code, self.start, self.end):
             return None
-        for match in islice(_SETS_VISITOR.finditer(self.code, self.start, self.end), 50):
-            value = match.end(), expression_end(self.source, match.end(), self.end)
-            text = self.code[slice(*value)]
-            unread = _UNCHECKED.search(f"{text} {self._root(text)}")
-            if self.runs(match.start()) and (unread or self._claimed(text)):
-                return forged(self.why(Reason.UNCHECKED, match.start()))
+        for pattern in (_SETS_VISITOR, self.checks.remembers):
+            for match in islice(pattern.finditer(self.code, self.start, self.end), 50):
+                value = match.end(), expression_end(self.source, match.end(), self.end)
+                text = self.code[slice(*value)]
+                source = f"{text} {self._root(text)}"
+                unread = _UNCHECKED.search(source) or self._decodes(source)
+                unread = unread or pattern is _SETS_VISITOR and self._claimed(text)
+                if unread and self.runs(match.start()):
+                    return forged(self.why(Reason.UNCHECKED, match.start()))
         return None
 
     def _reached_by(self, at: int) -> list[tuple[Span, bool]]:
@@ -1686,6 +1852,8 @@ class Scope:
         if signed or _VERIFIES.search(f"{name}(") or _VERIFIES.match(text):
             if "timingSafeEqual" in name or not self._catch_refuses(start, mode):
                 return Pass.ANYONE
+            if self.is_promise(start, end):  # jwtVerify(token, KEY); and nobody waits for it
+                return because(Pass.WEAK, self.why(Reason.CHECK, start))
             if _NO_SIGNATURE.search(text):
                 return because(Pass.WEAK, self.why(Reason.UNCHECKED, start))
             if not signed and self._callback(start, end):  # the callback has to look at the error
@@ -1696,10 +1864,12 @@ class Scope:
         if "." in name and leads and _WRAPPER.search(name.partition(".")[0]):
             name = name.partition(".")[0]  # authAction.schema(...).action(...)
         whole = leads or re.search(r"(?:\breturn|=>)\s+(?:await\s+)?$", head[-40:])
+        # `return getUser()` in a helper: what getUser returns keeps nobody out
+        inner = "handler" if leads else mode if whole else "helper"
         found = [
             checks.wall(
                 place,
-                "handler" if whole else "helper",
+                inner,
                 self.visit,
                 given=self.given_to(start, end, place),
             )
@@ -1710,6 +1880,13 @@ class Scope:
         if found and not self.bare[start] == "<" and self._not_awaited(name, start):
             return at_most_weak(max(found), self.why(Reason.CHECK, start, name))
         seen, why = max(found, default=None), self.why(Reason.CHECK, start, name)
+        if seen is None:  # requireRole(claims, "lead"), and nobody checked these claims
+            named = [self._is_checked(*who) for who in self.visitors_in(start, end)]
+            if named and not any(named) and checks.by_name(name, text):
+                return because(Pass.WEAK, self.why(Reason.UNCHECKED, start, name))
+        unchecked = [w for w in reasons(seen or Pass.ANYONE) if w.reason is Reason.UNCHECKED]
+        if leads and unchecked and not others(seen):  # it hands on a visitor that nobody checked
+            return forged(unchecked[0])
         if seen is None and own_code(checks.repo, self.path, name):
             seen, why = Pass.ANYONE, self.why(Reason.MISSING, start, name)
         # `await isAdmin();` asks yes or no and throws the answer away. And deep inside other
@@ -1725,7 +1902,8 @@ class Scope:
             other = parse(self.checks.repo.files[file])
             if answer_ignored((start, end), other, self.source, at, self.end):
                 return True
-            return not_awaited(other, start, self.source, at)
+            stop = self.source.pairs.get(self.bare.find("(", at), at) + 1
+            return not_awaited(other, start, self.source, at) or self.is_promise(at, stop)
         return False
 
     def _callback(self, start: int, end: int) -> bool:
@@ -1788,7 +1966,7 @@ class Scope:
             refuses = _THROWS.search(text) or _NO_LOGIN.search(text) or _FORBIDDEN.search(text)
             names = re.findall(r"(?<![\w.])[a-z]\w*", text[:200])
             source = text + " ".join(self.origin(name) for name in names if name in self.values)
-            if _ROLE_FILTER.search(source) and next(self.visitors_in(start, end), None):
+            if _ROLE_FILTER.search(source) and self._names_visitor(start, end):
                 found.append(Pass.CERTAIN)
                 continue
             level = both(self.prove(start, end, True), self.who(start, end))
