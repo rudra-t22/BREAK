@@ -13,6 +13,7 @@ from breaksec.doors._door import Does, Door, Reason
 from breaksec.doors._python_app import Assignment, targets
 from breaksec.doors._python_checks import Checks, door_of, make_door, plain_name, share_personal
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, PERSONAL, Gate, both, unsure
+from breaksec.doors._python_logins import Logins
 from breaksec.doors._python_reader import Act, Env, Reader, Story, TooMuchCode
 from breaksec.doors._python_rest import ACTIONS, Rest, Rule, action_mark, permission, ready_actions
 
@@ -48,6 +49,8 @@ class Django:
         self.seen: set[str] = set()  # urls.py files that we have read
         self.count = 0
         self.rest = Rest(reader)
+        self.logins = Logins(reader)
+        reader.forget("user")
         self.around: list[Gate] = []  # what the middleware proves
         for path in (p for p in self.app.trees if "settings" in p):
             for text in filter(None, map(t.text_of, t.everything(self.app.trees[path]))):
@@ -79,6 +82,7 @@ class Django:
             except (TooMuchCode, RecursionError):
                 gate = unsure(Reason.TOO_MUCH, a.path, a.view)
                 doors.append(door_of(gate, a.url, "page", Does.SHOWS, (a.path, a.line)))
+        self.reader.login = LOGIN  # what follows is no Django
         return doors
 
     def _module(self, path: str, node: ast.expr) -> str | None:
@@ -180,15 +184,16 @@ class Django:
         if there and isinstance(there[1], ast.ClassDef):
             return self._class(a, *there)
         last = name.split(".")[-1]  # a view of a library
+        self.reader.login = self.logins.django(Env("GET"))
         does = max(_ready([last]).values(), default=None, key=list(Does).index)
         if does:
             gate = both(*self._around(a, Env("GET"), a.view))
         else:
             gate = unsure(Reason.LIBRARY, a.path, a.view, last)
         if name.endswith("site.urls"):  # Django's admin site only lets staff in
-            gate, does = CERTAIN, Does.DELETES
+            gate, does = self.reader.with_login(CERTAIN), Does.DELETES
         elif last.startswith("PasswordChange"):
-            gate, does = PERSONAL, Does.CHANGES
+            gate, does = self.reader.with_login(PERSONAL), Does.CHANGES
         elif _GIVES_TOKEN.match(last):
             return [Door(f"POST {a.url}", "address", OPEN.opens, Does.SHOWS, a.path, a.line)]
         elif _OPEN_PAGES.match(last):
@@ -201,7 +206,7 @@ class Django:
         marks = getattr(node, "decorator_list", [])
         exempt = any("login_not_required" in t.names(d) for d in marks)
         gates = [self.checks.decorator(a.path, d, env) for d in a.decorators]
-        return gates if exempt else [*gates, *self.around]
+        return gates if exempt else [*gates, *map(self.reader.with_login, self.around)]
 
     def _function(self, a: Address, path: str, function: t.Function) -> list[Door]:
         """def boats(request)"""
@@ -221,12 +226,15 @@ class Django:
         found = []
         for method in methods:
             env = Env(method)
+            listed = _listed(function, "authentication_classes")
+            self.reader.login = (
+                self.logins.rest(path, listed, function, env) if rest else self.logins.django(env)
+            )
             gates = [self.checks.decorator(path, d, env) for d in marks.values()]
             gates += self._around(a, env, function)
             if rest:
-                given = marks.get("permission_classes")
-                own = isinstance(given, ast.Call) and given.args
-                rule = Rule(path, given.args[0]) if own else self.rest.settings
+                asked = _listed(function, "permission_classes")
+                rule = Rule(path, asked) if asked else self.rest.settings
                 asks = "check_object_permissions" in t.names(function)
                 gates.append(self.rest.gate(rule, env, asks, function, path))
             story = self.reader.read(path, function, {}, env)
@@ -249,6 +257,7 @@ class Django:
         found = []
         for method in methods:
             env = Env(method, around=node)
+            self.reader.login = self.logins.django(env)
             handler = self.app.method(path, node, method.lower())
             marks = handler[1].decorator_list if handler else []
             gates = [self.checks.decorator(handler[0], d, env) for d in marks]
@@ -275,6 +284,7 @@ class Django:
             self.reader.next_door()
             env = Env(method, action=action, around=node)
             handler = self.app.method(path, node, action)
+            self.reader.login = self._login(path, node, handler, env)
             marks = handler[1].decorator_list if handler else []
             gates = [self.checks.decorator(handler[0], d, env) for d in marks]
             gates += [*self._around(a, env, node), *self._class_gates(parents, env)]
@@ -292,6 +302,15 @@ class Django:
             return share_personal(found)
         gate = unsure(Reason.LIBRARY, path, node, node.name)
         return [door_of(gate, a.url, "address", Does.SHOWS, (path, node.lineno))]
+
+    def _login(self, path: str, node: ast.ClassDef, handler: tuple | None, env: Env) -> Gate:
+        """What a login proves here: @action(authentication_classes=[..]), or that of the class"""
+        mark = action_mark(handler[1]) if handler else None
+        listed = t.keyword(mark, "authentication_classes") if mark else None
+        if listed is None and (found := self.app.member(path, node, "authentication_classes")):
+            path, listed = found
+        own = self.app.method(path, node, "get_authenticators")
+        return self.logins.rest(path, listed, node, env, bool(own))
 
     def _rest_methods(
         self, a: Address, path: str, node: ast.ClassDef, parents: list
@@ -358,7 +377,18 @@ class Django:
                     yield unsure(Reason.MISSING, file, parents[0][1], item)
                     continue
                 place = file, parents[0][1]
-                yield LOGIN if item == "LoginRequiredMixin" else permission(item, *place)
+                gate = LOGIN if item == "LoginRequiredMixin" else permission(item, *place)
+                yield self.reader.with_login(gate)
+
+
+def _listed(function: t.Function, name: str) -> ast.expr | None:
+    """[IsMember] in @permission_classes([IsMember]). It only works if it stands below @api_view."""
+    below = False
+    for d in function.decorator_list:
+        if below and w.last(d) == name and isinstance(d, ast.Call) and d.args:
+            return d.args[0]
+        below = below or w.last(d) == "api_view"
+    return None
 
 
 def _ready(names: list[str]) -> dict[str, Does]:

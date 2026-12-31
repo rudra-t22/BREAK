@@ -14,6 +14,7 @@ from breaksec.doors._door import Door, Opens, Reason
 from breaksec.doors._python_app import Assignment, targets
 from breaksec.doors._python_checks import Checks, make_door, plain_name, share_personal
 from breaksec.doors._python_gate import OPEN, Gate, both, for_accounts, unsure
+from breaksec.doors._python_logins import Logins
 from breaksec.doors._python_reader import OWN, Env, Reader, Story, TooMuchCode, doubts_login
 
 _APPS = {"Flask", "FastAPI", "Quart", "Starlette"}
@@ -189,6 +190,11 @@ class Routes:
 
     def doors(self) -> list[Door]:
         found = []
+        hooks = [*self.hooks, *(h for part in self.parts.values() for h in part.hooks)]
+        try:
+            self.reader.login = Logins(self.reader).flask(hooks)
+        except (TooMuchCode, RecursionError):
+            self.reader.login = unsure(Reason.TOO_MUCH, *next(iter(self.app.trees.items())))
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(node, t.Function):
@@ -369,7 +375,9 @@ class Routes:
         unproven = story.forged and story.passes.opens is Opens.EVERYONE
         visitor = gate != OPEN and not unproven and w.CURRENT_USER.search(node.name)
         kind = "visitor" if visitor else story.kind
-        doubt = next((g for g in (story.truthy, proof) if doubts_login(g)), None)
+        # The one that knows of a second way in tells what counts for all others.
+        both_ways = sorted((story.truthy, proof), key=lambda g: g.otherwise is None)
+        doubt = next(filter(doubts_login, both_ways), None)
         return gate, kind, doubt if kind in OWN else None
 
 

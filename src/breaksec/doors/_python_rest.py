@@ -192,7 +192,8 @@ class Rest:
         if missing:
             return unsure(Reason.MISSING, path, node, last)
         if not found:
-            return permission(last, path, node, env.method)
+            gate = permission(last, path, node, env.method)
+            return gate if last == "HasAPIKey" else self.reader.with_login(gate)
         if not isinstance(found[1], ast.ClassDef):
             return unsure(Reason.CHECK, path, node, last)
         return self._own_class(*found, env, one_row)
@@ -205,7 +206,9 @@ class Rest:
         else:
             library = [n for _, n in self.app.parents(path, node) if isinstance(n, str)]
             library = [n for n in library if n not in ("BasePermission", "object")]
-            gates += [permission(name, path, node, env.method) for name in library]
+            gates += [
+                self.reader.with_login(permission(name, path, node, env.method)) for name in library
+            ]
         if method := self.app.method(path, node, "has_object_permission"):
             if one_row:
                 gates.append(self._says_yes(*method, node, env))

@@ -22,9 +22,15 @@ VISITOR = re.compile(
 )
 # These objects are there without a login too, so `if request.user` proves nothing.
 ALWAYS_THERE = re.compile(r"(^|\.)request\.user$|current_user$|^(streamlit|st)\.\w*user$")
+# What a library knows about the visitor, after code of the app has told it
+LIBRARY_USER = re.compile(r"(^|\.)request\.user$|(^|\.)current_user$")
+LOGGED_IN_KEY = re.compile(
+    r"(?i)^_?(user|member|account|customer|uid)(_?(id|name|email))?$|logged_?in"
+)
 CHECKS_TOKEN = re.compile(  # these stop with an error if the token is wrong
     r"(^|\.)(jwt\.decode|decode_token|verify_id_token|verify_session_cookie|verify_oauth2_token"
-    r"|verify_jwt_in_request|auth\.get_user|require_login)$"
+    r"|verify_jwt_in_request|auth\.get_user|require_login|signing\.loads|unsign"
+    r"|get_validated_token)$"
 )
 CHECKS_SIGNATURE = re.compile(
     r"(^|\.)(construct_event|verify_webhook_signature|Webhook\.verify|RequestValidator\.validate)$"
@@ -133,6 +139,15 @@ _CHANGES = re.compile(
     r"|bulk_\w{1,30}|add_all|acreate|aupdate|get_or_create|update_or_create|create_user|set_password)$"
 )
 _CHANGES_DATA = re.compile(r"^(insert|upsert|update|set|add|create|merge|remove)$")
+
+
+# diver.check_password(typed), bcrypt.checkpw(typed, diver.password)
+CHECKS_PASSWORD = re.compile(r"(?i)^a?(check|verify)_?(password|pw)(_hash)?$|^compare_digest$")
+
+
+def library_request(name: str) -> bool:
+    """The request or the session, if it isn't a parameter: flask.request"""
+    return bool(re.search(r"(^|\.)(request|session|g|websocket)$", name))
 
 
 def last(node: ast.AST | None) -> str:
