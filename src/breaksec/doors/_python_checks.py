@@ -32,7 +32,8 @@ _CERTAIN = re.compile(
     r"^(staff_member|superuser|admin|permissions?|roles?|groups?)_(required|accepted)$"
 )
 _NOTHING = re.compile(
-    r"(?i)^require_(get|post|safe|http_methods)$|^api_view$|not_required|exempt|csrf|cache|limit"
+    r"(?i)^require_(get|post|safe|http_methods)$|^api_view$|^(permission|authentication)_classes$"
+    r"|not_required|exempt|csrf|cache|limit"
     r"|throttle|cors|cross_origin|transaction|atomic|wraps"
 )
 
@@ -75,9 +76,10 @@ class Checks:
             options = {k.arg: k.value for k in getattr(node, "keywords", [])}
             if "optional" in options:  # @jwt_required(optional=True)
                 return OPEN
-            return CERTAIN if "role" in options and not w.only_ordinary(node) else LOGIN
+            role = "role" in options and not w.only_ordinary(node)
+            return self.reader.with_login(CERTAIN if role else LOGIN)
         if _CERTAIN.match(last) and not w.only_ordinary(node):
-            return CERTAIN
+            return self.reader.with_login(CERTAIN)
         return unsure(Reason.CHECK, path, node, last)
 
     def own_decorator(
