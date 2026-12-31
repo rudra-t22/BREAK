@@ -21,7 +21,13 @@ from enum import IntEnum
 from itertools import islice
 
 from breaksec.checks.auth._routes import definitions, split
-from breaksec.checks.auth._t01_access import _FOR_EVERYONE
+from breaksec.checks.auth._t01_access import (
+    _FOR_EVERYONE,
+    first_change,
+    halts,
+    not_awaited,
+    swallowed,
+)
 from breaksec.checks.auth._t01_code import (
     INLINE_ACTION,
     bound_names,
@@ -162,6 +168,8 @@ _CALL = re.compile(
     r"(?<![\w$.])((?:[A-Za-z_$][\w$]{0,60}[?!]?\.){0,3}[A-Za-z_$][\w$]{0,60})\s?"
     r"(?:<[^<>()]{0,60}>)?(?=\()|<([A-Z]\w{0,80})"
 )
+# getAuth().verifyIdToken(token): a check on what another call gave back
+_THEN_CHECKS = re.compile(r"\)\s?\.\s?(verifyIdToken|verifySessionCookie)\s?(?=\()")
 _KEYWORD = re.compile(r"async|if|for|while|switch|catch|return|function|await|typeof|new|super")
 _ROLE_GUARD = re.compile(
     r"(?:require|ensure|assert|check|verify|enforce|authorize|guard|protect|restrict|only|with|is"
@@ -681,6 +689,8 @@ class Scope:
                      if not self.bare.endswith("function ", 0, m.start())]  # fmt: skip
             found += [(f"auth.{m[1]}", m.start(1), m.end())
                       for m in _CHAINED.finditer(self.bare, self.start, self.end)]  # fmt: skip
+            found += [(m[1], m.start(1), m.end())
+                      for m in _THEN_CHECKS.finditer(self.bare, self.start, self.end)]  # fmt: skip
             pairs = self.source.pairs
             self._calls = [
                 (name, start, pairs.get(opener, opener) + 1)
@@ -693,11 +703,19 @@ class Scope:
         actions = INLINE_ACTION.finditer(self.code, self.start + 1, self.end)  # doors of their own
         skip += tuple((m.start(), self.source.pairs.get(m.start(2), m.end())) for m in actions)
         level, ways = Pass.ANYONE, []
+        changes = first_change(self.source, self.start, self.end)
+
+        def in_time(found: Pass, at: int, throws: bool = True) -> Pass:
+            """A check after the first change of data, or one whose error is caught, is weak."""
+            caught = found and throws and swallowed(self.source, at, self.start, self.end)
+            return min(found, Pass.WEAK) if at > changes or caught else found
+
         for condition, body, at in self.ifs:
             runs, after = self.runs(at, skip), own_text(self.source, body)
             if runs is None or self.prove(*condition, True) is Pass.NOBODY:
                 continue
-            found = self._refusal(condition, after, mode)
+            found = self._refusal(condition, body, after, mode)
+            found = in_time(found, at, not re.search(r"\breturn\b", after))
             if runs and self._goes_on(after, mode) and (mode == "guard" or found is Pass.ANYONE):
                 ways.append((condition, after))
             else:
@@ -708,7 +726,7 @@ class Scope:
         for name, start, end in self.calls():
             if any(a <= start < b for (a, b), _, _ in self.ifs):
                 continue
-            found = self._stops(name, start, end, mode)
+            found = in_time(self._stops(name, start, end, mode), start)
             if found > level and (runs := self.runs(start, skip)) is not None:
                 is_guard = self.checks.by_name(name, "") is not Pass.ANYONE
                 level = found if runs else max(level, Pass(is_guard))
@@ -738,7 +756,7 @@ class Scope:
         refuses = _THROWS.search(after) or _FORBIDDEN.search(after) or _NO_LOGIN.search(after)
         return "return" in after and not refuses
 
-    def _refusal(self, condition: Span, after: str, mode: str) -> Pass:
+    def _refusal(self, condition: Span, body: Span, after: str, mode: str) -> Pass:
         """What is known about people who come past `if (condition) { after }`."""
         asks_login, forbids = _NO_LOGIN.search(after), _FORBIDDEN.search(after)
         if not _KEEPS_OUT[mode].search(after) and not self._calls_thrower(after):
@@ -748,6 +766,9 @@ class Scope:
         level = self.prove(*condition, False)
         if level is Pass.NOBODY:
             return Pass.ANYONE  # everybody is sent on, such as from / to /home
+        stops = self._calls_thrower(after) or halts(self.source, after, body[0], self.end)
+        if not stops:  # res.status(403) without return: the next lines still run
+            return min(level, Pass.WEAK) if level else Pass.ANYONE
         if level >= Pass.ACCOUNT:
             return level
         text = self.code[slice(*condition)]
@@ -782,6 +803,8 @@ class Scope:
             if not (place[0] == self.path and place[1] <= self.start < place[2])
             and not parse(checks.repo.files[place[0]]).is_client
         ]
+        if found and not self.bare[start] == "<" and self._not_awaited(name, start):
+            return min(max(found), Pass.WEAK)
         seen = max(found, default=None)
         # `await isAdmin();` asks yes or no and throws the answer away. And deep inside other
         # helpers, a name such as verifySessionCookie says little.
@@ -789,6 +812,13 @@ class Scope:
         if only_asks or seen is Pass.ANYONE and checks.deep > 1:
             return seen or Pass.ANYONE
         return checks.by_name(name, text, seen)
+
+    def _not_awaited(self, name: str, at: int) -> bool:
+        """An async check that nobody waits for."""
+        for file, start, _ in self.checks.declared(self.path, name)[:1]:
+            other = parse(self.checks.repo.files[file])
+            return not_awaited(other, start, self.source, at)
+        return False
 
     def _catch_refuses(self, at: int, mode: str) -> bool:
         """try { jwt.verify(token) } catch { return res.status(401) }: does it keep people out?"""
