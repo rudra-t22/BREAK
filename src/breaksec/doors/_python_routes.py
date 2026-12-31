@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
-from breaksec.doors._door import Door
+from breaksec.doors._door import Door, Opens
 from breaksec.doors._python_app import Assignment, targets
 from breaksec.doors._python_checks import Checks, make_door, share_personal
 from breaksec.doors._python_gate import CERTAIN, LOGIN, OPEN, UNSURE, Gate, both
@@ -26,6 +28,7 @@ _TOKEN_LIBRARY = re.compile(
 )
 
 Key = tuple[str, str]  # (file, name of the variable)
+_MAX_WAYS = 20  # ways in to one router that are followed, and routers inside each other
 
 
 @dataclass
@@ -37,7 +40,18 @@ class Part:
     name: str = ""  # of a Flask blueprint
     checks: list[tuple[str, ast.Call]] = field(default_factory=list)  # Depends(..)
     hooks: list[tuple[str, t.Function, str]] = field(default_factory=list)  # and the call to watch
-    parent: Key | None = None
+    mounts: list[Mount] = field(default_factory=list)  # each time it is included somewhere
+
+
+@dataclass
+class Mount:
+    parent: Key
+    prefix: str
+    replaces: bool  # the prefix stands instead of the router's own one, not before it
+    checks: list[tuple[str, ast.Call]]
+
+
+Way = tuple[str, list[Key], list[tuple[str, ast.Call]]]  # prefix, routers, their Depends(..)
 
 
 class Routes:
@@ -45,6 +59,7 @@ class Routes:
         self.reader, self.checks, self.app = reader, checks, reader.app
         self.parts: dict[Key, Part] = {}
         self.hooks: list[tuple[str, t.Function, str]] = []  # for all doors
+        self.known_ways: dict[Key, list[Way]] = {}  # many routes share one router
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(getattr(node, "value", None), ast.Call) and isinstance(
@@ -113,15 +128,25 @@ class Routes:
         mount = w.last(call) == "mount" and len(call.args) > 1
         child = self.key(path, call.args[1] if mount else call.args[0])
         parent = self.key(path, getattr(call.func, "value", call.func))
-        if not child or not parent or child == parent or self.parts[child].parent:
-            return  # a router that is included twice is shown at its first address
+        if not child or not parent or child == parent:
+            return
         prefix = self._text(path, call.args[0]) if mount else self._prefix(path, call)
-        part = self.parts[child]
         # Flask: the prefix at registration replaces the blueprint's own. FastAPI joins them.
         replaces = prefix is not None and "blueprint" in w.last(call)
-        part.prefix = prefix if replaces else (prefix or "") + part.prefix
-        part.checks += _depends(path, t.keyword(call, "dependencies"))
-        part.parent = parent
+        checks = _depends(path, t.keyword(call, "dependencies"))
+        self.parts[child].mounts.append(Mount(parent, prefix or "", replaces, checks))
+
+    def _ways(self, key: Key, below: tuple[Key, ...] = ()) -> Iterator[Way]:
+        """Every way from a router up to the app. A router may be included more than once."""
+        part = self.parts[key]
+        below = (*below, key)
+        mounts = [m for m in part.mounts if m.parent not in below] if len(below) < _MAX_WAYS else []
+        if not mounts:
+            yield part.prefix, [key], part.checks
+        for m in mounts:
+            own = "" if m.replaces else part.prefix
+            for prefix, parts, checks in self._ways(m.parent, below):
+                yield prefix + m.prefix + own, [key, *parts], [*part.checks, *m.checks, *checks]
 
     # The doors
 
@@ -148,13 +173,29 @@ class Routes:
         text = self.app.text(path, route.args[0] if route.args else t.keyword(route, "path"))
         if not key and not (text or "").startswith("/"):
             return []  # @mock.patch("os.remove")
-        prefix, parts, checks = "", [], _depends(path, t.keyword(route, "dependencies"))
-        around = key
-        while around and around not in parts:
-            parts.append(around)
-            part = self.parts[around]
-            prefix, around = part.prefix + prefix, part.parent
-            checks += part.checks
+        if key and key not in self.known_ways:
+            self.known_ways[key] = list(islice(self._ways(key), _MAX_WAYS + 1))
+        ways = self.known_ways[key] if key else [("", [], [])]
+        if len(ways) > _MAX_WAYS:
+            self.reader.notes.append("NOT CHECKED: a router is included in too many ways")
+        found = []
+        for way in ways[:_MAX_WAYS]:
+            found += self._way(path, function, route, decorators, key, text, way)
+        return found
+
+    def _way(
+        self,
+        path: str,
+        function: t.Function,
+        route: ast.Call,
+        decorators: list[ast.expr],
+        key: Key | None,
+        text: str | None,
+        way: Way,
+    ) -> list[Door]:
+        """The doors of one route, reached in one way."""
+        prefix, parts, shared = way
+        checks = [*_depends(path, t.keyword(route, "dependencies")), *shared]
         hooks = [*self.hooks, *(h for k in parts for h in self.parts[k].hooks)]
         # If we don't know in which app this is, a hook of any app may protect it.
         lost = not parts or not self.parts[parts[-1]].is_app
@@ -226,6 +267,8 @@ class Routes:
             wanted = found[1]  # admin_only = require_role("admin"), bearer = HTTPBearer()
             found = self.app.find(found[0], t.dotted(wanted))
         if not found or not isinstance(found[1], t.Function | ast.ClassDef):
+            if self.app.missing(path, t.dotted(wanted)):
+                return UNSURE if w.CHECK_NAME.search(w.last(wanted)) else OPEN, ""
             return _library(wanted)
         file, node = found
         made = isinstance(wanted, ast.Call)  # Depends(require_role("admin")): that makes the check
@@ -246,7 +289,9 @@ class Routes:
             # get_current_user() may ask for one of several roles, and each account has one.
             if w.CURRENT_USER.search(node.name) or (made and w.only_ordinary(wanted)):
                 gate = LOGIN
-        visitor = gate != OPEN and w.CURRENT_USER.search(node.name)
+        # A function that only reads an unchecked token doesn't find the visitor.
+        unproven = story.forged and story.passes.opens is Opens.EVERYONE
+        visitor = gate != OPEN and not unproven and w.CURRENT_USER.search(node.name)
         return gate, "visitor" if visitor else story.kind
 
 

@@ -100,9 +100,25 @@ def _compared(function: t.Function) -> set[str]:
     return found
 
 
-def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
-    """Apps, blueprints and routers that check every request; and their address prefix."""
-    guarded, prefixes = set(), {}
+# One inclusion of a router: (file, what it is included in, prefix, replaces the own one, Depends)
+_Mount = tuple[str, str, str, bool, bool]
+
+
+def _checking_depends(app: App, call: ast.Call) -> bool:
+    """dependencies=[..] that are not all built on a token that anyone can write"""
+    given = t.keyword(call, "dependencies")
+    if not given:
+        return False
+    names = [n for n in ast.walk(given) if isinstance(n, ast.Call) and n.args]
+    names = [t.dotted(n.args[0]).split(".")[-1] for n in names]
+    forged = [any(app.forged(f) for _, f in app.functions.get(n, [])[:3]) for n in names]
+    return not forged or not all(forged)
+
+
+def _guarded(app: App, trees: list) -> tuple[set[str], dict[str, str], dict[str, list[_Mount]]]:
+    """Apps, blueprints and routers that check every request; their own address prefix; and each
+    place where one is included."""
+    guarded, prefixes, mounts = set(), {}, {}
     for path, _, tree in trees:
         stem = path.rsplit("/", 1)[-1][:-3]
         defined = {f.name: f for f in t.functions(tree)}
@@ -112,14 +128,14 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
                     name = t.dotted(d)
                     is_hook = name.endswith(("before_request", "before_app_request", "middleware"))
                     looks = is_hook and any(_AUTH.search(n) for n in t.names(node) | {node.name})
-                    if looks and _can_refuse(node):
+                    if looks and _can_refuse(node) and not app.forged(node):
                         guarded.add(name.split(".")[0])
             elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
                 owner = t.dotted(node.targets[0])
                 prefix = t.keyword(node.value, "prefix") or t.keyword(node.value, "url_prefix")
                 if prefix:
                     prefixes[owner] = t.text_of(prefix)
-                if t.keyword(node.value, "dependencies"):
+                if _checking_depends(app, node.value):
                     guarded.add(owner)
             elif isinstance(node, ast.Call):
                 name = t.dotted(node.func)
@@ -129,16 +145,19 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
                     keys = {target, target.split(".")[0]}
                     if target.endswith(".router"):
                         keys = {target.split(".")[-2] + ".py"}
-                    if t.keyword(node, "dependencies"):
-                        guarded |= keys
                     prefix = t.keyword(node, "prefix") or t.keyword(node, "url_prefix")
-                    if prefix:
-                        prefixes.update(dict.fromkeys(keys, t.text_of(prefix)))
+                    text = t.text_of(prefix) if prefix else ""
+                    replaces = bool(prefix) and name.endswith("register_blueprint")
+                    deps = _checking_depends(app, node)
+                    mount = (path, name.rpartition(".")[0], text, replaces, deps)
+                    for key in keys:
+                        key = f"{stem}:router" if key == "router" else key
+                        mounts.setdefault(key, []).append(mount)
                 elif name.endswith("before_request") and node.args:
                     hook = defined.get(t.dotted(node.args[0]))
                     named = _AUTH.search(t.dotted(node.args[0]))
                     looks = named or (hook and any(_AUTH.search(n) for n in t.names(hook)))
-                    if looks and (not hook or _can_refuse(hook)):
+                    if looks and (not hook or _can_refuse(hook) and not app.forged(hook)):
                         guarded.add(name.split(".")[0])
                 elif name.endswith("add_middleware") and node.args:
                     if _AUTH.search(t.dotted(node.args[0])):
@@ -148,7 +167,41 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
             guarded.add(f"{stem}:router")
         if "router" in prefixes:
             prefixes[f"{stem}:router"] = prefixes.pop("router")
-    return guarded, prefixes
+    # A router is protected by its inclusions only if no file includes it both with and without a
+    # check: the open way is a way in.
+    parents = set(guarded)
+    for key, found in mounts.items():
+        checked = {file for file, parent, *_, deps in found if deps or parent in parents}
+        unchecked = {file for file, parent, *_, deps in found if not (deps or parent in parents)}
+        if any(deps for *_, deps in found) and not checked & unchecked:
+            guarded.add(key)
+    return guarded, prefixes, mounts
+
+
+def _urls(stem: str, route: t.Route, prefixes: dict, mounts: dict) -> list[str]:
+    """The address of a route, once for each place where its router is included."""
+    owner = f"{stem}:router" if route.owner == "router" else route.owner
+    own = prefixes.get(owner, "")
+    found = mounts.get(owner, [])[:20] + mounts.get(f"{stem}.py", [])[:20]
+    ways = [prefix + ("" if replaces else own) for _, _, prefix, replaces, _ in found]
+    return [way + route.url for way in ways or [own]]
+
+
+def _only_a_forged_token(app: App, function: t.Function, route_calls: list) -> bool:
+    """Is all that looks like a check here built on a token that anyone can write?"""
+    marks = [d for d in function.decorator_list if d not in route_calls]
+    names = [t.dotted(d).split(".")[-1] for d in marks]
+    other = [  # another decorator, which we have no reason to doubt
+        name
+        for name in names
+        if name not in _NO_CHECK
+        and not any(app.forged(f) for _, f in app.functions.get(name, [])[:3])
+    ]
+    if other or any(app.check_kind(n) for _, n in app.dependencies(function, route_calls)):
+        return False
+    return len(names) > len([n for n in names if n in _NO_CHECK]) or app.forged(
+        function, route_calls
+    )
 
 
 def _checks_caller(function: t.Function, route_calls: list[ast.Call]) -> bool:
@@ -184,6 +237,12 @@ def _admin_finding(path: str, line: int, message: str, label: Label = Label.DETE
 _NO_ADMIN_CHECK = (
     "This admin page or route does not check who is asking, so anyone who types its address "
     "can use it."
+)
+
+
+_UNCHECKED_SIGN_IN = (
+    "This admin page or route reads the sign-in token without checking its signature, so anyone "
+    "can write their own token and use it."
 )
 
 
@@ -373,13 +432,13 @@ def _looks_at_caller(app: App, function: t.Function, call: ast.Call | None) -> b
 def _object_owner(
     app: App,
     path: str, function: t.Function, params: set[str], logged_in: bool, owned: set[str],
-    caller: t.Function | None = None,
+    caller: t.Function | None = None, forged: bool = False,
 ) -> Finding | None:  # fmt: skip
     found = _lookup(function, params)
     if not found:
         return None
     call, model, is_sql = found
-    if _looks_at_caller(app, function, None if is_sql else call):
+    if not forged and _looks_at_caller(app, function, None if is_sql else call):
         return None
     if caller and _looks_at_caller(app, caller, None):
         return None
@@ -766,8 +825,8 @@ def _served(trees: list) -> set[str]:
 
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
-    guarded, prefixes = _guarded(trees)
     app = read_app(tuple(trees))
+    guarded, prefixes, mounts = _guarded(app, trees)
     staff = _STAFF | app.role_words()
     findings = _django_views(trees, staff)
     owned = _owned(repo, trees)
@@ -801,12 +860,7 @@ def check(repo: Repo) -> list[Finding]:
                 if found:
                     findings.append(found)
                 continue
-            urls = [
-                prefixes.get(f"{stem}.py", "")
-                + prefixes.get(f"{stem}:router" if r.owner == "router" else r.owner, "")
-                + r.url
-                for r in routes
-            ]
+            urls = [url for r in routes for url in _urls(stem, r, prefixes, mounts)]
             owners = {r.owner for r in routes} | {f"{stem}.py"}
             if "router" in owners:
                 owners = owners - {"router"} | {f"{stem}:router"}
@@ -816,13 +870,15 @@ def check(repo: Repo) -> list[Finding]:
             proven = any(
                 app.check_kind(name) for _, name in app.dependencies(function, route_calls)
             )
-            protected = shared or proven or _checks_caller(function, route_calls)
+            forged = not shared and _only_a_forged_token(app, function, route_calls)
+            protected = shared or proven or not forged and _checks_caller(function, route_calls)
             only_login = not shared and _only_login(app, function, route_calls)
             if any("admin" in u.lower() for u in urls):
                 if re.search(r"(?i)log_?in|log_?out|sign_?in", urls[0]):
                     continue
                 if not protected:
-                    findings.append(_admin_finding(path, function.lineno, _NO_ADMIN_CHECK))
+                    message = _UNCHECKED_SIGN_IN if forged else _NO_ADMIN_CHECK
+                    findings.append(_admin_finding(path, function.lineno, message))
                 elif only_login:
                     findings.append(_admin_finding(path, function.lineno, _LOGIN_ONLY))
                 continue
@@ -835,9 +891,10 @@ def check(repo: Repo) -> list[Finding]:
             found = None
             in_url = {p for r in routes for p in _PARAM.findall(r.url)}
             if in_url & params and not app.checks_role(function, route_calls):
-                found = _object_owner(app, path, function, in_url, protected, owned)
+                found = _object_owner(app, path, function, in_url, protected, owned, forged=forged)
                 found = found or _opened_elsewhere(app, function, in_url, protected, owned)
-            if not found and not shared and _no_sign_of_a_check(app, function, route_calls):
+            no_check = forged or _no_sign_of_a_check(app, function, route_calls)
+            if not found and not shared and no_check:
                 found = _everyones_data(path, function)
             if not found and weak:
                 found = _everyones_dealings(path, function, owned)

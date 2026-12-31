@@ -18,6 +18,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
+from breaksec.checks.python import _token
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Does, Opens
@@ -30,6 +31,7 @@ _MAX_STEPS = 3_000_000  # for the whole app, so that a hostile repo stays quick
 _DOOR_STEPS = 60_000  # for one door, so that one strange function doesn't hide the others
 _MAX_ACTS = 300  # different things that one function does, with the functions it calls
 _MAX_CHAIN = 100  # a(1).b(2).c(3)... has this many parts at most
+_REFUSALS = {"Exception", "BaseException", "HTTPException", "PermissionDenied", "Forbidden"}
 _ADDRESS = re.compile(
     r"(^|\.)(request\.(path|path_info|full_path|url|endpoint|blueprint)|url_name)"
     r"(\.(path|lower|strip|rstrip))*$"
@@ -70,6 +72,7 @@ class Story:
     passes: Gate = OPEN  # proven if the function comes to an end, whatever it returns
     truthy: Gate = OPEN  # proven if it returns something else than None or False
     kind: str = ""  # what the result is
+    forged: bool = False  # it reads a token without checking the signature
 
 
 def _first(kinds: Iterable[str]) -> str:
@@ -244,6 +247,9 @@ class Reading:
                 gate = self.visit(item.context_expr, gate)
                 if item.optional_vars:
                     self.bind(item.optional_vars, item.context_expr, gate)
+            if any(_swallows(item.context_expr) for item in node.items):
+                self.block(node.body, gate)  # the refusal is caught, so it proves nothing
+                return gate
             return self.block(node.body, gate)
         if isinstance(node, ast.For | ast.AsyncFor | ast.While):
             gate = self.visit(node.test if isinstance(node, ast.While) else node.iter, gate)
@@ -333,6 +339,7 @@ class Reading:
                 self.story.reached.append(gate)
             if found := self.target(link):
                 inside = self.inside(link, found)
+                self.story.forged = self.story.forged or inside.forged
                 for act in inside.acts:
                     self.reader.step()  # copying is work too
                     self.note(replace(act, gate=both(gate, act.gate)))
@@ -340,11 +347,21 @@ class Reading:
             elif w.CHECKS_SIGNATURE.search(t.dotted(link)):
                 gate = both(gate, CERTAIN)
             elif w.CHECKS_TOKEN.search(t.dotted(link)):
+                off = self.signature_off(link)
+                if off is not False:  # then this call proves nothing
+                    self.story.forged = True
+                    gate = both(gate, UNSURE) if off is None else gate
+                    continue
                 # A signed link to reset a password isn't a login.
                 sent = not link.args or "token" in map(self.kind, _given(link))
                 gate = both(gate, LOGIN if sent else UNSURE)
         self.act(node, links, gate)
         return gate
+
+    def signature_off(self, call: ast.Call) -> bool | None:
+        if not t.dotted(call).endswith("jwt.decode"):
+            return False
+        return _token.signature_off(call, self.app.trees[self.path])
 
     def target(self, call: ast.Call) -> tuple[str, t.Function] | None:
         """The function of this repo that is called."""
@@ -465,12 +482,15 @@ class Reading:
         if last == "getattr" and len(node.args) > 1:  # getattr(g, "user", None)
             return self.known(ast.Attribute(node.args[0], t.text_of(node.args[1]), ast.Load()))
         if found := self.target(node):
-            kind = self.inside(node, found).kind
-            return kind or ("visitor" if w.CURRENT_USER.search(last) else "")
+            inside = self.inside(node, found)
+            named = w.CURRENT_USER.search(last) and not inside.forged
+            return inside.kind or ("visitor" if named else "")
         full = self.full(node.func)
         given = [self.kind(k) for k in _given(node)]
         if w.CHECKS_SIGNATURE.search(full):
             return ""
+        if w.CHECKS_TOKEN.search(full) and self.signature_off(node) is not False:
+            return ""  # the caller wrote what is in it
         if w.CHECKS_TOKEN.search(full) or w.VISITOR.search(full):
             return "visitor" if not node.args or "token" in given else ""
         if w.CONVERSIONS.match(last):  # str(user.id), token.strip()
@@ -707,6 +727,13 @@ class Reading:
         sides = [self.tests.get(t.dotted(n), n) for n in (left, right)]
         tokens = all(w.TOKEN_WORD.search(w.words(n)) for n in sides)
         return CERTAIN if tokens and any(map(w.is_secret, sides)) else OPEN  # x_api_key == API_KEY
+
+
+def _swallows(node: ast.expr) -> bool:
+    """with suppress(Exception): an abort() inside doesn't stop anything"""
+    if not isinstance(node, ast.Call) or w.last(node) != "suppress":
+        return False
+    return any(w.last(a) in _REFUSALS for a in node.args)
 
 
 def _before(call: ast.Call | None) -> ast.expr | None:
