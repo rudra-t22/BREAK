@@ -188,10 +188,13 @@ class Reading:
         self.commits: list[Gate] = []
         self.kinds: dict[int, str] = {}
         self.stores = False  # a changed object only matters if it is stored
+        self.unsigned: set[int] = set()  # calls that read a token and don't check it
 
     def run(self, function: t.Function) -> Story:
         self.stores = bool(t.names(function) & {"commit", "save", "flush", "add", "merge"})
         self.written_in = self.app.class_of.get(id(function))
+        tree = self.app.trees[self.path]
+        self.unsigned = {id(c) for c in _token.unchecked_reads(function, tree)}
         self.around = self.around or self.written_in
         story = self.story
         if end := self.block(function.body, OPEN):
@@ -344,6 +347,8 @@ class Reading:
                     self.reader.step()  # copying is work too
                     self.note(replace(act, gate=both(gate, act.gate)))
                 gate = both(gate, self.reader.proof(*found, inside))
+            elif id(link) in self.unsigned:
+                self.story.forged = True  # anyone can write such a token
             elif w.CHECKS_SIGNATURE.search(t.dotted(link)):
                 gate = both(gate, CERTAIN)
             elif w.CHECKS_TOKEN.search(t.dotted(link)):
@@ -473,6 +478,8 @@ class Reading:
         return "token" if sent and w.TOKEN_WORD.search(word) else ""
 
     def call_kind(self, node: ast.Call) -> str:
+        if id(node) in self.unsigned:
+            return ""  # the caller wrote what is in it
         last, before = w.last(node), _before(node)
         if last in ("get", "pop") and before and node.args:
             if found := self.from_request(before, t.text_of(node.args[0])):

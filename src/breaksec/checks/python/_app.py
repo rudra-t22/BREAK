@@ -26,9 +26,10 @@ _ROLE_FIELD = re.compile(r"(?i)(^|_)(role|roles|user_type|position)$")
 # People with these roles are ordinary visitors, so an address with this word is no staff area.
 _ORDINARY = {"user", "member", "customer", "student", "patient", "client", "guest", "active"}
 _ORDINARY |= {"owner", "author", "public", "published", "verified", "logged", "in", "authenticated"}
-_CHECKED = re.compile(  # these read a token; all but an unchecked jwt.decode also check it
+_TOKENS = re.compile(  # the calls that check a token; other checks don't say that it is signed
     r"(^|\.)(jwt\.decode|verify_id_token|verify_session_cookie|verify_oauth2_token"
-    r"|verify_jwt_in_request)$"
+    r"|verify_jwt_in_request|compare_digest|verify|(?<!un)\w*(verify|check|validate)\w*"
+    r"(token|jwt|signature|key)\w*)$"
 )
 _DEPTH = 3  # how many checks that depend on other checks are followed
 
@@ -120,16 +121,32 @@ class App:
     def _reads_unchecked(self, function: t.Function, route_calls, depth: int) -> bool:
         tree = self._file_of[id(function)]
         calls = [n for n in _pieces(function) if isinstance(n, ast.Call)]
-        decodes = [c for c in calls if _CHECKED.search(t.dotted(c))]
-        if decodes:  # it may read the header first and then check the signature
-            return all(_token.unchecked(c, tree) for c in decodes)
+        if any(_token.checks(c, tree) and _TOKENS.search(t.dotted(c)) for c in calls):
+            return False  # it may read the header first and then check the signature
+        inside = [function, *(n for n in function.body if isinstance(n, t.Function))]
+        if any(_token.unchecked_reads(f, tree) for f in inside):
+            return not self._some_helper_checks(function, calls)
         if depth >= _DEPTH:
             return False
-        called = [t.dotted(c.func).split(".")[-1] for c in calls]
-        called = [name for name in called if len(self.functions.get(name, [])) == 1]
+        called = self._called(calls)
         called += [name for _, name in self.dependencies(function, route_calls)]
         inner = [f for name in called for _, f in self.functions.get(name, [])[:1]]
         return any(self.forged(f, (), depth + 1) for f in inner)
+
+    def _called(self, calls: list[ast.Call]) -> list[str]:
+        """The names of the functions that this repo has once."""
+        names = [t.dotted(c.func).split(".")[-1] for c in calls]
+        return [name for name in names if len(self.functions.get(name, [])) == 1]
+
+    def _some_helper_checks(self, function: t.Function, calls: list[ast.Call]) -> bool:
+        for name in self._called(calls):
+            path_function = self.functions[name][0][1]
+            tree = self._file_of[id(path_function)]
+            inner = [n for n in _pieces(path_function) if isinstance(n, ast.Call)]
+            checked = any(_token.checks(c, tree) and _TOKENS.search(t.dotted(c)) for c in inner)
+            if path_function is not function and checked:
+                return True
+        return False
 
     def _find_kind(self, name: str, depth: int) -> str:
         if any(self.forged(f) for _, f in self.functions.get(name, [])[:3]):

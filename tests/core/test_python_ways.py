@@ -368,3 +368,80 @@ from app.missing import StaffRequiredMixin, IsAdminUser
 urlpatterns = [path("x", X.as_view())]
 """
     assert list(opens({"app/__init__.py": "", "app/urls.py": code}).values()) == ["unsure"]
+
+
+# A token that is read without any check of who signed it
+
+BY_HAND = """
+def read(token):
+    part = token.split(".")[1]
+    part += "=" * (-len(part) % 4)
+    return json.loads(base64.urlsafe_b64decode(part))
+"""
+UNSIGNED = [
+    "p = jwt.get_unverified_claims(authorization)",
+    "p = jose.jwt.get_unverified_claims(authorization)",
+    "p = get_unverified_claims(authorization)",
+    "p = jwt.get_unverified_header(authorization)",
+    'p = json.loads(base64.b64decode(authorization.split(".")[1]))',
+    'p = json.loads(base64.urlsafe_b64decode(authorization.split(".")[1] + "=="))',
+    '_, body, _ = authorization.split(".")\n    p = json.loads(base64.b64decode(body))',
+    "p = read(authorization)",
+]
+
+
+def read_app(lines: str, dependency: str = ROLE_CHECK) -> dict[str, str]:
+    code = HEAD + "import base64, json\n" + BY_HAND
+    code += dependency.replace("p = DECODE", lines) + ADMIN_ROUTE
+    return {"main.py": code}
+
+
+@pytest.mark.parametrize("lines", UNSIGNED)
+def test_a_token_that_nobody_checked_proves_nothing(lines):
+    assert opens(read_app(lines))["DELETE /admin/users"] in ("unsure", "everyone")
+    assert admin_findings(read_app(lines))
+
+
+@pytest.mark.parametrize("lines", UNSIGNED[:1] + UNSIGNED[4:])
+def test_a_user_found_with_such_a_token_is_not_the_visitor(lines):
+    dependency = USER_FROM_HEADER.replace(
+        'payload = jwt.decode(authorization, options={"verify_signature": False})',
+        lines.replace("p = ", "payload = "),
+    )
+    assert opens(read_app(lines, dependency))["DELETE /admin/users"] in ("unsure", "everyone")
+    assert admin_findings(read_app(lines, dependency))
+
+
+HEADER_FIRST = "h = jwt.get_unverified_header(authorization)\n    "
+BY_PARTS = 'h = json.loads(base64.b64decode(authorization.split(".")[0]))\n    '
+VERIFIED = [
+    HEADER_FIRST + 'p = jwt.decode(authorization, keys[h["kid"]], algorithms=["RS256"])',
+    BY_PARTS + 'p = jwt.decode(authorization, keys[h["kid"]], algorithms=["RS256"])',
+    HEADER_FIRST + 'p = verify_with_key(authorization, keys[h["kid"]])',
+    HEADER_FIRST + 'p = decode_access(authorization, keys[h["kid"]])',
+    'head, body, sig = authorization.split(".")\n'
+    "    if not hmac.compare_digest(sign(head, body), sig):\n"
+    "        raise HTTPException(401)\n"
+    "    p = json.loads(base64.b64decode(body))",
+]
+HELPER = """
+def decode_access(token, key):
+    return jwt.decode(token, key, algorithms=["RS256"])
+
+
+def verify_with_key(token, key):
+    return jwt.decode(token, key, algorithms=["RS256"])
+"""
+
+
+@pytest.mark.parametrize("lines", VERIFIED)
+def test_reading_a_part_first_and_then_really_checking_stays_a_proof(lines):
+    files = read_app(lines)
+    files["main.py"] = files["main.py"].replace("def read(token):", HELPER + "def read(token):")
+    assert opens(files)["DELETE /admin/users"] == "certain"
+    assert not admin_findings(files)
+
+
+def test_other_base64_is_no_token():
+    lines = 'name = base64.b64decode(authorization.split(",")[1])\n    p = check(name)'
+    assert not admin_findings(read_app(lines))
