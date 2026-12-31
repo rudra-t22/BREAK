@@ -77,11 +77,14 @@ def _box(process: subprocess.Popen):
     return kernel, job
 
 
+# Read here, once: tests/conftest.py points the variable at a folder with a longer path later.
+_BASE = os.environ["LOCALAPPDATA"] if sys.platform == "win32" else None
+
+
 def make_folder() -> Path:
     """The fuzz folder: below the user's own LOCALAPPDATA on Windows, never in TMPDIR, which some
     programs set to a folder that everyone can change. Short, as Semgrep fails with long paths."""
-    base = os.environ["LOCALAPPDATA"] if sys.platform == "win32" else None
-    return Path(tempfile.mkdtemp(prefix="bf-", dir=base)).resolve()
+    return Path(tempfile.mkdtemp(prefix="bf-", dir=_BASE)).resolve()
 
 
 def delete_folder(folder: Path) -> None:
