@@ -167,7 +167,7 @@ So `breaksec doors` lists every way into your app:
   directly.
 - **Who can open it:** everyone, anyone with an account, or only certain people. BREAK reads the checks in the code,
   in middleware and in the database rules. If there is a check but it can't tell what the check proves, it says
-  "not sure". It can still be wrong: a check that comes from a package is judged by its name, and in Next.js a check
+  "not sure". It says the same about a check from your own project whose code it can't find. It can still be wrong: a check that comes from a package is judged by its name, and in Next.js a check
   in a layout counts for the pages below it, although Next.js does not run a layout again on every visit.
 - **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
   then never uses who is asking. The second one finds a forgotten staff page, whatever its name is: if every customer
