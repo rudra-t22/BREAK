@@ -225,3 +225,22 @@ def test_a_condition_about_the_address_covers_only_its_addresses(line):
 def test_early_way_past_the_check():
     body = f"if (req.headers.get('x')) return prisma.user.deleteMany();\n  await requireAdmin();\n  {WIPE}"  # noqa: E501
     assert route(body) is not C
+
+
+@pytest.mark.parametrize("origin", ["@/lib/missing", "./missing", "@acme/auth"])
+def test_a_guard_of_this_project_that_is_not_found(origin):
+    head = f"import {{ requireAdmin }} from '{origin}';\n"
+    body = f"export async function DELETE(req) {{\n  await requireAdmin();\n  {WIPE}\n}}\n"
+    files = {**NEXT, "app/api/boats/route.ts": head + body}
+    files["packages/auth/package.json"] = '{"name": "@acme/auth"}'
+    (found,) = javascript.check(Repo(Path(), files))
+    assert found.opens is Opens.UNSURE
+
+
+def test_a_middleware_of_this_project_that_is_not_found():
+    assert express(WIPE, "import { requireAdmin } from './missing';\napp.use(requireAdmin);\n") is U
+
+
+def test_a_well_known_package_is_known_by_name():
+    head = "import { requireAuth } from '@clerk/express';\napp.use(requireAuth());\n"
+    assert express(WIPE, head) is Opens.ACCOUNT

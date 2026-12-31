@@ -28,6 +28,7 @@ from breaksec.checks.auth._t01_access import (
     first_change,
     halts,
     not_awaited,
+    own_code,
     swallowed,
 )
 from breaksec.checks.auth._t01_code import (
@@ -323,6 +324,8 @@ class Checks:
                 optional = re.search(r"credentialsRequired\s*:\s*false", found[2])
                 return Pass.ANYONE if optional else self.by_name(found[1], found[0])
         seen = max((self.wall(place, "guard", url) for place in places), default=None)
+        if seen is None and own_code(self.repo, path, name[0]):
+            seen = Pass.ANYONE  # its code can't be found, so its name alone says "not sure"
         return self.by_name(name[0], source.code[start:end], seen)
 
 
@@ -602,6 +605,9 @@ class Scope:
             whole = self.code[self.start : self.end]  # which secret is it compared with?
             ours = "timingSafeEqual" not in text or re.search(r"createHmac|\benv\b|SECRET", whole)
             return Pass.CERTAIN if ours else Pass.WEAK
+        if own_code(self.checks.repo, self.path, name):  # ours, but its code can't be found
+            named = looks_like_check or self.checks.by_name(name, text)
+            return max(self.who(start, end), Pass.WEAK if named else Pass.ANYONE)
         opener = self.bare.find("(", start, end)
         if last == "equals":  # order.owner.equals(req.user._id)
             level = max(self.who(start, opener), self.who(opener + 1, end - 1))
@@ -893,6 +899,8 @@ class Scope:
         if found and not self.bare[start] == "<" and self._not_awaited(name, start):
             return min(max(found), Pass.WEAK)
         seen = max(found, default=None)
+        if seen is None and own_code(checks.repo, self.path, name):
+            seen = Pass.ANYONE
         # `await isAdmin();` asks yes or no and throws the answer away. And deep inside other
         # helpers, a name such as verifySessionCookie says little.
         only_asks = re.search(r"(?:^|\.)(?:is|has|can|get)[A-Z_]\w*$", name)

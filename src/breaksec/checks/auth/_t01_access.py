@@ -7,13 +7,14 @@ name. One from a package can only be judged by its name.
 
 from __future__ import annotations
 
+import json
 import re
 from enum import IntEnum
 from functools import lru_cache
 from itertools import islice
 
 from breaksec.checks.auth._app_kind import SERVER_CODE
-from breaksec.checks.auth._t01_code import Source, find_declaration, parse
+from breaksec.checks.auth._t01_code import Source, find_declaration, once_per_repo, parse
 from breaksec.checks.auth._t01_request import Request
 from breaksec.models import Repo
 
@@ -296,6 +297,27 @@ _MIDDLEWARE = re.compile(r"\bmiddleware\s?[:(]\s?\[([^\[\]]{0,500})\]")
 _KEYWORDS = {"await", "typeof", "undefined", "null", "true", "false"}
 
 
+@once_per_repo
+def _packages(repo: Repo) -> tuple[str, ...]:
+    """The names of the project's own packages (workspaces of a monorepo)."""
+    names = []
+    for path, text in repo.files.items():
+        if path.endswith("package.json"):
+            try:
+                names.append(json.loads(text)["name"])
+            except (ValueError, KeyError, TypeError, RecursionError):
+                pass  # no name to learn here
+    return tuple(name for name in names if isinstance(name, str) and name)[:500]
+
+
+def own_code(repo: Repo, path: str, name: str) -> bool:
+    """Is this name imported from the project itself? Then its code, not its name, counts."""
+    origin = parse(repo.files[path]).imports.get(name.partition(".")[0], ("", ""))[1]
+    if origin.startswith((".", "@/", "~/", "#", "src/")):
+        return True
+    return any(origin == own or origin.startswith(f"{own}/") for own in _packages(repo))
+
+
 class Access:
     """Answers `level` for one repo, and remembers the answers."""
 
@@ -388,6 +410,10 @@ class Access:
                 return level  # its own name
             if not parse(self.repo.files[file]).is_client:
                 level = self.level(file, piece.start, piece.end, depth + 1, given)
+        if level is Level.NONE and not helper and own_code(self.repo, path, name):
+            # a guard of this project whose code BREAK can't find: "please check"
+            guards = _WHO_NAME.match(name) or _GUARD_NAME.match(name)
+            return Level.UNCLEAR if guards else level
         if level is Level.NONE and _WHO_NAME.match(name):
             return Level.SIGNED_IN
         return Level.ADMIN if level is Level.NONE and _GUARD_NAME.match(name) else level

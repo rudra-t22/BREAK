@@ -73,3 +73,14 @@ def test_deleting_and_then_checking():
         "  if (!boat) return new Response('', { status: 404 });\n  await requireAdmin();"
     )
     assert found(body)
+
+
+def test_a_guard_of_this_project_that_is_not_found():
+    text = (
+        "import { requireAdmin } from '@/lib/missing';\n"
+        f"export async function DELETE(req) {{\n  await requireAdmin();\n  {WIPE}\n}}\n"
+    )
+    files = {"package.json": '{"dependencies": {"next": "16.0.0"}}', "app/api/admin/route.ts": text}
+    assert [f.rule_id for f in t01_admin.check(Repo(Path(), files))] == [
+        "breaksec.t01.admin-check-unclear"
+    ]
