@@ -196,7 +196,7 @@ class Django:
             if rest:
                 given = marks.get("permission_classes")
                 listed = given.args[0] if isinstance(given, ast.Call) else None
-                gates.append(self._permissions(listed))
+                gates.append(self._permissions(path, listed))
             story = self.reader.read(path, function, {}, env)
             gate = both(*gates)
             found.append(make_door(env, a.url, not rest, gate, story, (path, function.lineno)))
@@ -225,7 +225,8 @@ class Django:
             if rest:
                 there = self.app.member(path, node, "permission_classes")
                 changed = self.app.method(path, node, "get_permissions")
-                gates.append(self._permissions(there[1] if there and not changed else None))
+                given = there if there and not changed else (path, None)
+                gates.append(self._permissions(*given))
             # self.request.user.orders.all(), or form.instance.owner = self.request.user
             steps = ("get_object", "get_queryset", "form_valid", "perform_create")
             helpers = [f for s in steps if (f := self.app.method(path, node, s))]
@@ -259,13 +260,18 @@ class Django:
                 proof = self.reader.read(*test, {}, env).truthy if test else OPEN
                 yield UNSURE if proof == OPEN else proof
             elif item.endswith("Mixin") and w.CHECK_NAME.search(item):
+                if self.app.missing(file, item):
+                    yield UNSURE  # a check of this app that we can't read
+                    continue
                 yield LOGIN if item == "LoginRequiredMixin" else _permission(item)
 
-    def _permissions(self, given: ast.expr | None) -> Gate:
+    def _permissions(self, path: str, given: ast.expr | None) -> Gate:
         """[IsAuthenticated, IsOwner] of Django REST framework: all of them have to say yes. Without
         such a list, the settings decide."""
         listed = getattr(given, "elts", None)
-        return both(*(_permission(w.last(p)) for p in listed)) if listed else UNSURE
+        if not listed or any(self.app.missing(path, t.dotted(p)) for p in listed):
+            return UNSURE
+        return both(*(_permission(w.last(p)) for p in listed))
 
 
 def _ready(names: list[str]) -> dict[str, Does]:

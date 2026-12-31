@@ -349,3 +349,22 @@ def x(user=Depends(get_current_user), db=Depends(get_db)):
     db.query(User).delete(); db.commit()
 """
     assert opens({"app/__init__.py": "", "app/main.py": code})["DELETE /x"] != "certain"
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        "class X(StaffRequiredMixin, View):\n    def post(self, request):\n",
+        "class X(APIView):\n    permission_classes = [IsAdminUser]\n    def post(self, request):\n",
+    ],
+)
+def test_a_local_mixin_or_permission_whose_code_is_not_there_is_not_sure(view):
+    code = f"""
+from django.urls import path
+from django.views import View
+from rest_framework.views import APIView
+from app.missing import StaffRequiredMixin, IsAdminUser
+{view}        Boat.objects.all().delete()
+urlpatterns = [path("x", X.as_view())]
+"""
+    assert list(opens({"app/__init__.py": "", "app/urls.py": code}).values()) == ["unsure"]
