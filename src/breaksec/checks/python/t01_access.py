@@ -100,9 +100,14 @@ def _compared(function: t.Function) -> set[str]:
     return found
 
 
-def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
-    """Apps, blueprints and routers that check every request; and their address prefix."""
-    guarded, prefixes = set(), {}
+# One inclusion of a router: (file, what it is included in, prefix, replaces the own one, Depends)
+_Mount = tuple[str, str, str, bool, bool]
+
+
+def _guarded(trees: list) -> tuple[set[str], dict[str, str], dict[str, list[_Mount]]]:
+    """Apps, blueprints and routers that check every request; their own address prefix; and each
+    place where one is included."""
+    guarded, prefixes, mounts = set(), {}, {}
     for path, _, tree in trees:
         stem = path.rsplit("/", 1)[-1][:-3]
         defined = {f.name: f for f in t.functions(tree)}
@@ -129,11 +134,14 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
                     keys = {target, target.split(".")[0]}
                     if target.endswith(".router"):
                         keys = {target.split(".")[-2] + ".py"}
-                    if t.keyword(node, "dependencies"):
-                        guarded |= keys
                     prefix = t.keyword(node, "prefix") or t.keyword(node, "url_prefix")
-                    if prefix:
-                        prefixes.update(dict.fromkeys(keys, t.text_of(prefix)))
+                    text = t.text_of(prefix) if prefix else ""
+                    replaces = bool(prefix) and name.endswith("register_blueprint")
+                    deps = bool(t.keyword(node, "dependencies"))
+                    mount = (path, name.rpartition(".")[0], text, replaces, deps)
+                    for key in keys:
+                        key = f"{stem}:router" if key == "router" else key
+                        mounts.setdefault(key, []).append(mount)
                 elif name.endswith("before_request") and node.args:
                     hook = defined.get(t.dotted(node.args[0]))
                     named = _AUTH.search(t.dotted(node.args[0]))
@@ -148,7 +156,24 @@ def _guarded(trees: list) -> tuple[set[str], dict[str, str]]:
             guarded.add(f"{stem}:router")
         if "router" in prefixes:
             prefixes[f"{stem}:router"] = prefixes.pop("router")
-    return guarded, prefixes
+    # A router is protected by its inclusions only if no file includes it both with and without a
+    # check: the open way is a way in.
+    parents = set(guarded)
+    for key, found in mounts.items():
+        checked = {file for file, parent, *_, deps in found if deps or parent in parents}
+        unchecked = {file for file, parent, *_, deps in found if not (deps or parent in parents)}
+        if any(deps for *_, deps in found) and not checked & unchecked:
+            guarded.add(key)
+    return guarded, prefixes, mounts
+
+
+def _urls(stem: str, route: t.Route, prefixes: dict, mounts: dict) -> list[str]:
+    """The address of a route, once for each place where its router is included."""
+    owner = f"{stem}:router" if route.owner == "router" else route.owner
+    own = prefixes.get(owner, "")
+    found = mounts.get(owner, []) + mounts.get(f"{stem}.py", [])
+    ways = [prefix + ("" if replaces else own) for _, _, prefix, replaces, _ in found[:20]]
+    return [way + route.url for way in ways or [own]]
 
 
 def _checks_caller(function: t.Function, route_calls: list[ast.Call]) -> bool:
@@ -766,7 +791,7 @@ def _served(trees: list) -> set[str]:
 
 def check(repo: Repo) -> list[Finding]:
     trees = list(t.trees(repo))
-    guarded, prefixes = _guarded(trees)
+    guarded, prefixes, mounts = _guarded(trees)
     app = read_app(tuple(trees))
     staff = _STAFF | app.role_words()
     findings = _django_views(trees, staff)
@@ -801,12 +826,7 @@ def check(repo: Repo) -> list[Finding]:
                 if found:
                     findings.append(found)
                 continue
-            urls = [
-                prefixes.get(f"{stem}.py", "")
-                + prefixes.get(f"{stem}:router" if r.owner == "router" else r.owner, "")
-                + r.url
-                for r in routes
-            ]
+            urls = [url for r in routes for url in _urls(stem, r, prefixes, mounts)]
             owners = {r.owner for r in routes} | {f"{stem}.py"}
             if "router" in owners:
                 owners = owners - {"router"} | {f"{stem}:router"}
