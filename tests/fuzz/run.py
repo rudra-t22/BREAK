@@ -278,7 +278,8 @@ def disguise(run: Run, make_list: bool = False) -> None:
                 both = sorted((expected & Counter(keys)).elements())
                 if both:
                     found[case_id] = both
-        CASE_LIST.write_text(json.dumps(found, indent=0, sort_keys=True) + "\n", "utf-8", newline="\n")
+        text = json.dumps(found, indent=0, sort_keys=True) + "\n"
+        CASE_LIST.write_text(text, "utf-8", newline="\n")
         print(f"{len(found)} cases with {sum(map(len, found.values()))} findings")
         return
     table: dict[str, Counter] = {name: Counter() for name in rounds}
@@ -411,7 +412,7 @@ def main() -> int:
     started = time.monotonic()
     if args.inputs_only:
         run.inputs_only = True
-        for name, target in TARGETS.items():
+        for target in TARGETS.values():
             with contextlib.suppress(OnlyInputs):
                 target(run)
         for name, stats in run.stats.items():
