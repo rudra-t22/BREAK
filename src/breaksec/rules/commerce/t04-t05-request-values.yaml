@@ -126,19 +126,36 @@ rules:
       # the same name (`as { price: number }`). So this part compares the names as text.
       - label: PRICE
         patterns:
-          - pattern-inside:
-              patterns:
-                - pattern-either:
-                    - pattern: |
-                        const {..., $PRICE: $NAME, ...} = $SOURCE;
-                        ...
-                    - pattern: |
-                        const {..., $PRICE = $NAME, ...} = $SOURCE;
-                        ...
-                - metavariable-regex:
-                    metavariable: $SOURCE
-                    regex: (?is)^(.*\b_?(req|request|nextRequest)\.(json\(\).*|body|data)|body|payload|data)$
-                - metavariable-regex: *price-name
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: &unpacked-price
+                      pattern-either:
+                        - pattern: |
+                            const {..., $PRICE: $NAME, ...} = $SOURCE;
+                            ...
+                        - pattern: |
+                            const {..., $PRICE = $NAME, ...} = $SOURCE;
+                            ...
+                  - metavariable-regex:
+                      metavariable: $SOURCE
+                      regex: (?is)^(.*\b_?(req|request|nextRequest)\.(json\(\).*|body|data)|body|payload|data)$
+              # Or a name that this code itself gave to what the request sent.
+              - patterns:
+                  - &kept-request
+                    patterns: # the regex stands next to its pattern: see "Speed" above
+                      - pattern-inside:
+                          pattern-either:
+                            - pattern: |
+                                const $SOURCE = await $REQ.json();
+                                ...
+                            - pattern: |
+                                const $SOURCE = $REQ.body;
+                                ...
+                      - metavariable-regex: *request
+                      # The names that the other way knows need no second look.
+                      - metavariable-regex: { metavariable: $SOURCE, regex: '^(?!(body|payload|data)$)' }
+                  - pattern-inside: *unpacked-price
+          - metavariable-regex: *price-name
           - pattern: $USE
           - metavariable-comparison:
               comparison: str($USE) == str($NAME) or str($USE) == str($PRICE)
@@ -379,15 +396,20 @@ rules:
       # text. Checks are then invisible too, so any limit on a quantity in this block counts.
       - patterns:
           - pattern-either:
-              - pattern-inside: |
-                  const {..., $NAME, ...} = $SOURCE as $TYPE;
-                  ...
-              - pattern-inside: |
-                  const {..., $NAME = $DEFAULT, ...} = $SOURCE;
-                  ...
-          - metavariable-regex:
-              metavariable: $SOURCE
-              regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|\w*(req|request)\.(body|data)|body|payload|data)$
+              - patterns:
+                  - pattern-either: &unpacked-count
+                      - pattern-inside: |
+                          const {..., $NAME, ...} = $SOURCE as $TYPE;
+                          ...
+                      - pattern-inside: |
+                          const {..., $NAME = $DEFAULT, ...} = $SOURCE;
+                          ...
+                  - metavariable-regex: &request-data
+                      metavariable: $SOURCE
+                      regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|\w*(req|request)\.(body|data)|body|payload|data)$
+              - patterns: # as in t04
+                  - *kept-request
+                  - pattern-either: *unpacked-count
           - metavariable-regex: { metavariable: $NAME, regex: &any-count '(?i)(?!\w*(items|lines|products|entries|rows)$)\w*(quantity|qty|tickets|guests|nights|attendees|count|size|how_?many|amount|[^su]s)$' }
           - pattern-not-inside: # it has its own limit
               pattern-either:
@@ -419,12 +441,16 @@ rules:
           - metavariable-comparison: { comparison: str($USE) == str($NAME) }
       # A typed list is lost in the same way: const { lines } = body as { lines: Line[] }
       - patterns:
-          - pattern-inside: |
-              const {..., $NAME, ...} = $SOURCE as $TYPE;
-              ...
-          - metavariable-regex:
-              metavariable: $SOURCE
-              regex: (?i)^(\(?await \w*(req|request)\.json\(\)\)?|\w*(req|request)\.(body|data)|body|payload|data)$
+          - pattern-either:
+              - patterns:
+                  - &typed-list
+                    pattern-inside: |
+                      const {..., $NAME, ...} = $SOURCE as $TYPE;
+                      ...
+                  - metavariable-regex: *request-data
+              - patterns:
+                  - *kept-request
+                  - *typed-list
           - metavariable-regex: { metavariable: $NAME, regex: '^(items|lines|cart|cartItems|lineItems|products)$' }
           - pattern-not-inside: # after a check of the whole list; see "sanitizers" below
               patterns:
