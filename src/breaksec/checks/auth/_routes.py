@@ -63,6 +63,12 @@ _FIRST_PARAMETER = re.compile(
     r"(?:\bfunction\b\s?\w{0,60}\s?|(?:[=(]|\bdefault)\s?(?:async\s?)?)\(\s?(\w{1,60})\b"
     r"[^()]{0,100}\)\s?(?::[^=>{\n]{0,100})?(?:=>|\{)"
 )
+# routes.forEach(({ path, route }) => ..., and for (const r of routes)
+_LOOP = re.compile(
+    r"\b(\w{1,60})\.forEach\(\s?(?:async\s)?\(?\s?(\{[\w\s,]{1,80}\}|\w{1,60})"
+    r"|\bfor\s?\(\s?(?:const|let|var)\s(\{[\w\s,]{1,80}\}|\w{1,60})\sof\s(\w{1,60})\s?\)"
+)
+_AWAITED = re.compile(r"\bawait\s{1,9}import\s?\(")
 # registerRoutes(app: Express), and without types: (app) => or function (router)
 _GIVEN = re.compile(
     r"\b(\w{1,60})\s?:\s?(?:\w{1,20}\.)?(?:Express|Application|I?Router|FastifyInstance|Hono)\b"
@@ -313,6 +319,7 @@ class Routes:
         self._lost: Counter[str] = Counter()  # file -> calls that we can't follow at all
         self._over: Counter[str] = Counter()  # file -> routes above MAX_ROUTES, left out
         self._alias: dict[Router, str] = {}  # const api = app: (file, "api") -> "app"
+        self._plain: set[Router] = set()  # Router(): without a mount it has no address
         self._seen: set[tuple[str, int]] = set()  # (file, "(") of each call that was read
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
@@ -455,6 +462,8 @@ class Routes:
             for match in pattern.finditer(source.bare):
                 name = next(filter(None, match.groups()), "default")
                 names.setdefault(name, []).append(match.start())
+                if pattern is _CREATED and match[0].endswith("Router("):
+                    self._plain.add((path, name))
         if names:
             self._routers[path] = names
 
@@ -731,8 +740,12 @@ class Routes:
             url, parts = prefix[1] if prefix else "", parts[:1]
         if verb == "use" and url.strip("/*") and self._answers(source, parts[-1]):
             self._lost[path] += 1
+        if verb == "use" and len(parts) == 2 and self._add_looped(router, start, parts):
+            return
         guards = []
         for part in parts:
+            if verb == "use" and _AWAITED.search(source.bare, *part):
+                self._lost[path] += 1
             child, scope = self._router(path, part)
             if child:
                 self._mount(child, router, _Use(start, url, list(guards)), scope)
@@ -743,6 +756,53 @@ class Routes:
         uses = self._uses.setdefault(router, [])
         if guards and len(uses) < MAX_CALLS:
             uses.append(_Use(start, _join(url), guards))
+
+    def _add_looped(self, router: Router, start: int, parts: list[Span]) -> bool:
+        """`list.forEach((r) => router.use(r.path, r.route))`: mount each entry of the list.
+        True if this is such a loop. A list that we can't read counts as not followed."""
+        path = router[0]
+        source = parse(self.repo.files[path])
+        names = [_DOTTED.match(source.bare, *part) for part in parts]
+        if not all(names):
+            return False
+        address, child = (name[1] for name in names)
+        loops = list(_LOOP.finditer(source.bare, max(start - 300, 0), start))
+        if not loops:
+            return False
+        loop = loops[-1]  # the nearest one
+        variable = loop[2] or loop[3]
+        if variable.startswith("{"):
+            expected = re.findall(r"\w+", variable)
+            fields = address, child
+        else:
+            expected = [variable]
+            if not (address.startswith(f"{variable}.") and child.startswith(f"{variable}.")):
+                return False
+            fields = address.partition(".")[2], child.partition(".")[2]
+        if not {address.partition(".")[0], child.partition(".")[0]} <= set(expected):
+            return False
+        entries = self._list_of(source, loop[1] or loop[4])
+        for entry in entries:
+            values = _fields(source, entry)
+            url = None
+            if fields[0] in values and fields[1] in values:
+                url = self._address(path, values[fields[0]])
+                found, scope = self._router(path, values[fields[1]])
+            if url is None or not found:
+                self._lost[path] += 1
+            else:
+                self._mount(found, router, _Use(start, url, []), scope)
+        if not entries:
+            self._lost[path] += 1
+        return True
+
+    def _list_of(self, source: Source, name: str) -> list[int]:
+        """Where each object starts in `const name = [{...}, {...}]`."""
+        made = re.search(rf"\b(?:const|let|var)\s{name}\s?(?::[^=;]{{0,100}})?=\s?\[", source.bare)
+        if not made:
+            return []
+        entries = split(source, made.end() - 1)
+        return [at for at, _ in entries[:MAX_MOUNTS] if source.bare[at] == "{"]
 
     def _is_missing(self, path: str, part: Span) -> bool:
         """Is this a router of this app that we can't find? Then its routes have a wrong address."""
@@ -861,7 +921,9 @@ class Routes:
                 left_out = True
                 break
             followed += 1
-            way = url, tuple(guards), address_known and not mounts  # deeper: address unknown
+            homeless = place in self._plain and place not in self._parents
+            known = address_known and not mounts and not homeless  # else: address unknown
+            way = url, tuple(guards), known
             if way in found:  # the same function mounted the router twice
                 continue
             found.add(way)

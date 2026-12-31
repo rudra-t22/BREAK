@@ -38,8 +38,6 @@ def read(files, address=URL):
     [
         f"{EXPRESS}class Server {{\n  private app = express();\n"
         f'  routes() {{\n    this.app.delete("{URL}", {RUN});\n  }}\n}}\n',
-        f"{EXPRESS}export class Admin {{\n  public router: Router = Router();\n"
-        f'  constructor() {{\n    this.router.delete("{URL}", {RUN});\n  }}\n}}\n',
         f'{EXPRESS}class Server {{\n  readonly app = express()\n\n  go() {{ this.app.delete("{URL}", {RUN}); }}\n}}\n',  # noqa: E501
         f'{EXPRESS}let app;\napp = express();\napp.delete("{URL}", {RUN});\n',
         f'const express = require("express"), app = express();\napp.delete("{URL}", {RUN});\n',
@@ -47,7 +45,6 @@ def read(files, address=URL):
         f'{EXPRESS}const app = module.exports = express();\napp.delete("{URL}", {RUN});\n',
         f'{EXPRESS}const app = express();\nconst api = app;\napi.delete("{URL}", {RUN});\n',
         f'{HONO}export default new Hono().get("/health", (c) => c.text("ok")).delete("{URL}", {RUN});\n',  # noqa: E501
-        f'{EXPRESS}module.exports = express.Router().delete("{URL}", {RUN});\n',
         f'{HONO}function createApp() {{\n  return new Hono();\n}}\nconst app = createApp();\napp.delete("{URL}", {RUN});\n',  # noqa: E501
         f'{HONO}const createApp = () => new Hono();\nconst app = createApp();\napp.delete("{URL}", {RUN});\n',  # noqa: E501
         f'{HONO}const app = new Hono<{{\n  Bindings: Env;\n}}>();\napp.delete("{URL}", {RUN});\n',
@@ -60,6 +57,25 @@ def test_the_route_is_read(code):
         assert [f.line for f in t01_admin.check(files)] == [2]
     else:
         read(files)
+
+
+def test_a_router_in_a_class_field_is_read_but_its_address_is_not_known():
+    code = (
+        f"{EXPRESS}export class Admin {{\n  public router: Router = Router();\n"
+        f'  constructor() {{\n    this.router.delete("{URL}", {RUN});\n  }}\n}}\n'
+    )
+    files = repo(code)
+    assert urls(files) == [URL]
+    assert [f.rule_id for f in t01_admin.check(files)] == ["breaksec.t01.admin-without-check"]
+    assert t01_admin.not_checked(files) != []  # nothing read mounts this router
+
+
+def test_a_chain_on_a_router_that_is_the_export_of_its_file():
+    routes = f'{EXPRESS}module.exports = express.Router().delete("/users", {RUN});\n'
+    app = f'{EXPRESS}const app = express();\napp.use("/api/admin", require("./routes"));\n'
+    files = repo(app)
+    files.files["src/routes.ts"] = routes
+    read(files)
 
 
 def test_a_factory_in_another_file():
