@@ -101,7 +101,12 @@ _ROUTE_LIKE = re.compile(
 )
 _RECEIVER = re.compile(r"([A-Za-z_$][\w$]{0,60})\s{0,9}\??\s{0,9}\Z")
 # These have get() and delete() too, and take a function as a value or a callback.
-_NOT_A_SERVER = re.compile(r"(?i)cache|store|map|client|axios|fetch|mock|^page$|^agent$")
+# $ and jQuery: get() and post() there ask the server, they don't answer.
+_NOT_A_SERVER = re.compile(
+    r"(?i)cache|store|map|client|axios|fetch|mock|^page$|^agent$|^\$$|^jquery$"
+)
+# Folders whose files a browser loads, unless they import a server
+_BROWSER_FOLDERS = frozenset({"public", "static", "client"})
 _SERVER_IMPORT = re.compile(r"[\"'](?:express|hono|fastify)[\"'/]")
 _IS_FUNCTION = re.compile(
     r"(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b"
@@ -590,6 +595,8 @@ class Routes:
     def _route_receivers(self, path: str) -> set[str]:
         """The names on which something is called that looks like a route."""
         source, found = parse(self.repo.files[path]), set()
+        if self._is_for_browser(path):
+            return found
         for match in islice(_ROUTE_LIKE.finditer(source.bare), MAX_ROUTES):
             receiver = _RECEIVER.search(source.bare, max(match.start() - 80, 0), match.start())
             name = receiver[1] if receiver else ""
@@ -661,9 +668,7 @@ class Routes:
     def _unread_routes(self, path: str) -> int:
         """How many calls in this file look like routes, but were not read as routes."""
         source = parse(self.repo.files[path])
-        if source.is_client:
-            return 0
-        if app_of(self.repo, path)[1] is Kind.BROWSER and not _SERVER_IMPORT.search(source.code):
+        if self._is_for_browser(path):
             return 0
         count = 0
         for match in _ROUTE_LIKE.finditer(source.bare):
@@ -677,6 +682,15 @@ class Routes:
             if count == MAX_CALLS:
                 break
         return count
+
+    def _is_for_browser(self, path: str) -> bool:
+        """Code that a browser loads: what looks like a route there asks a server."""
+        source = parse(self.repo.files[path])
+        if source.is_client:
+            return True
+        folders = path.lower().split("/")[:-1]
+        browser = app_of(self.repo, path)[1] is Kind.BROWSER or _BROWSER_FOLDERS & set(folders)
+        return bool(browser) and not _SERVER_IMPORT.search(source.code)
 
     def _looks_like_route(self, path: str, verb: str, opener: int) -> bool:
         """An address and a function, in the forms that Express, Hono and Fastify use."""
