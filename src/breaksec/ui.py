@@ -145,19 +145,19 @@ class Screen:
             return
         self._header(f"the doors of {printable_name(name)}")
         colours = {Opens.EVERYONE: "red", Opens.ACCOUNT: "yellow", Opens.CERTAIN: "green"}
-        for who, heading in report.WHO.items():
-            group = [door for door in doors if door.opens is who]
-            if not group:
-                continue
+        ways = report.way_in_lines(doors)
+        for line in ways:
+            self.console.print(_safe(line, "bold red" if line.startswith("WARNING") else ""))
+        if ways:
+            self.console.print()
+        for who, heading, group in report.door_sections(doors):
             style = f"bold {colours.get(who, 'magenta')}"
             self.console.print(_safe(f"{heading} ({len(group)})", style))
-            unsure = who is Opens.UNSURE
-            for indent, row in report.unsure_doors(group) if unsure else ((2, d) for d in group):
+            for indent, row in report.section_rows(who, group):
                 if isinstance(row, Door):
                     self._door(row, indent)
                 else:
-                    style = "bold" if indent == 2 else ""
-                    self.console.print(Padding(_safe(row, style), (0, 0, 0, indent)))
+                    self.console.print(Padding(_safe(row), (0, 0, 0, indent)))
             self.console.print()
         self.console.print(Rule(style="dim"))
         for warning in warnings:
@@ -166,7 +166,7 @@ class Screen:
 
     def _door(self, door: Door, indent: int) -> None:
         what = "" if door.does is Does.SHOWS else f"{door.does} data"
-        name = _safe(printable_name(report.door_name(door)))
+        name = _safe(report.door_mark(door) + printable_name(report.door_name(door)))
         self.console.print(Text.assemble(" " * indent, name, "  ", (what, "dim")))
         if door.look:
             place = _safe(report.door_place(door), "cyan")

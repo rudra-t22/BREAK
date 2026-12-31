@@ -209,7 +209,7 @@ def test_different_ways_for_different_people():
     door = one(main=HARBOUR + route)
     assert (door.opens, door.at_least, door.otherwise) == (U, E, A)
     assert [w.reason for w in door.why] == [Reason.WAY_IN, Reason.ROLES]
-    assert "All others need an account, and maybe more" in doors_as_text([door], [])
+    assert "AN ACCOUNT IS NEEDED, and maybe more" in doors_as_text([door], [])
 
 
 def test_a_check_that_depends_on_the_address():
@@ -292,22 +292,53 @@ def screens(found) -> list[str]:
     return [" ".join(x.split()) for x in (doors_as_text(found, []), coloured)]
 
 
-def test_each_reason_is_shown_once_with_its_doors_below():
-    guest = Why(Reason.WAY_IN, "app/login.py", 12, "get_current_user")
-    role = Why(Reason.PERMISSION, "app/login.py", 40)
+GUEST_WAY = Why(Reason.WAY_IN, "app/login.py", 12, "get_current_user")
+
+
+def test_the_second_way_in_is_one_warning_and_the_doors_show_the_real_answer():
     found = [
-        unsure("GET /a", guest, at_least=E, otherwise=A),
-        unsure("GET /b", role, at_least=A),
-        unsure("GET /c", guest, at_least=E, otherwise=A),
-        unsure("GET /old"),  # from a reader that gives no reasons yet
+        unsure("GET /a", GUEST_WAY, at_least=E, otherwise=A),
+        unsure("GET /b", GUEST_WAY, at_least=E, otherwise=C),
+        Door("GET /c", "address", C, Does.READS, "app/a.py", 9),
     ]
     for text in screens(found):
-        assert text.count("app/login.py:12") == text.count("app/login.py:40") == 1
-        assert text.count("get_current_user()") == 1
-        places = [text.index(x) for x in ("app/login.py:12", "GET /a", "GET /c")]
+        assert text.count("get_current_user()") == text.count("app/login.py:12") == 1
+        assert "second way in, to 2 door(s)" in text
+        order = ["WARNING", "app/login.py:12", "ANYONE WITH AN ACCOUNT", "* GET /a"]
+        order += ["ONLY CERTAIN PEOPLE", "* GET /b", "GET /c"]
+        places = [text.index(x) for x in order]
         assert places == sorted(places)
-        assert text.index("app/login.py:40") < text.index("GET /b")
-        assert "NOT SURE" in text and "(4)" in text and "GET /old" in text
+        # Nobody may think that a marked door is closed for others.
+        assert text.count("* = and anyone who can use the second way in") == 2
+        assert "* GET /c" not in text and "NOT SURE" not in text
+    assert {d["opens"] for d in json.loads(doors_as_json(found[:2], []))["doors"]} == {"unsure"}
+
+
+def test_each_reason_is_shown_once_with_its_doors_below():
+    role = Why(Reason.PERMISSION, "app/login.py", 40)
+    lost = Why(Reason.MISSING, "app/a.py", 50, "gatekeeper")
+    found = [
+        unsure("GET /a", GUEST_WAY, role, at_least=E, otherwise=A),
+        unsure("GET /b", role, at_least=A),
+        unsure("GET /c", lost, at_least=E),
+        unsure("GET /d", GUEST_WAY, at_least=E, otherwise=E),
+        unsure("GET /old"),  # from a reader that gives no reasons
+    ]
+    for text in screens(found):
+        assert text.count("app/login.py:40") == text.count("app/a.py:50") == 1
+        order = ["AN ACCOUNT IS NEEDED, and maybe more", "(2)", "app/login.py:40"]
+        order += ["* GET /a", "GET /b", "NOT SURE", "(3)", "* GET /d", "GET /old"]
+        order += ["code of gatekeeper()", "GET /c"]
+        places = [text.index(x) for x in order]
+        assert places == sorted(places)
+
+
+def test_what_to_look_at_also_with_a_second_way_in():
+    marked = unsure("GET /a", GUEST_WAY, at_least=E, otherwise=A)
+    assert "never looks at who is asking" in marked.look
+    assert unsure("GET /a", GUEST_WAY, at_least=E, otherwise=C).look == ""
+    role = Why(Reason.PERMISSION, "app/login.py", 40)
+    assert unsure("GET /a", GUEST_WAY, role, at_least=E, otherwise=A).look == ""
 
 
 @pytest.mark.parametrize("path", ["a\n\x1b[2J##[error]b.py", "a.py"])

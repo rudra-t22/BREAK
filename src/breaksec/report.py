@@ -7,10 +7,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Any
 
 from breaksec.checks.secrets.t03_browser_secrets import may_hold_key
 from breaksec.dismissals import View, badge, comparison, count
@@ -125,7 +124,7 @@ WHO = {
     Opens.EVERYONE: "EVERYONE can open these, without a login",
     Opens.ACCOUNT: "ANYONE WITH AN ACCOUNT can open these",
     Opens.CERTAIN: "ONLY CERTAIN PEOPLE can open these",
-    Opens.UNSURE: "NOT SURE: there is a check, but BREAK can't tell who gets through",
+    Opens.UNSURE: "NOT SURE: there is a check, but BREAK can't tell what it proves",
 }
 # Why BREAK isn't sure. {name} is a function in the repo, or "this check".
 REASONS = {
@@ -147,16 +146,8 @@ REASONS = {
     Reason.LIBRARY: "BREAK can't read the code behind this door, or it comes from a package",
     Reason.CHECK: "BREAK can't tell what {name} proves",
 }
-# What BREAK does know. The second list is for doors with a second way in.
-AT_LEAST = {
-    Opens.EVERYONE: "BREAK can't promise that you need an account",
-    Opens.ACCOUNT: "You need an account, and maybe more",
-}
-ALL_OTHERS = {
-    Opens.EVERYONE: "BREAK can't promise that all others need an account",
-    Opens.ACCOUNT: "All others need an account",
-    Opens.CERTAIN: "All others need a special role or key",
-}
+NEEDS_MORE = "AN ACCOUNT IS NEEDED, and maybe more. BREAK can't tell what"
+MARKED = "* = and anyone who can use the second way in. See the warning at the top"
 DOORS_NOTE = (
     "Is each door open to the right people? Only you know that. BREAK can miss a door or misread "
     "a check."
@@ -215,61 +206,91 @@ def door_place(door: Door | Why) -> str:
     return f"{for_github(printable_name(door.path))}:{door.line}"
 
 
+def function_name(why: Why) -> str:
+    return f"{printable_name(without_secrets(why.name))[:80]}()" if why.name else "this check"
+
+
+def place_text(why: Why) -> str:
+    more = f" and {why.more} more place(s) in it" if why.more else ""
+    return f"{function_name(why)} ({door_place(why)}{more})"
+
+
 def reason_text(why: Why) -> str:
     """BREAK's own sentence, with the name of the function and the place"""
-    name = f"{printable_name(without_secrets(why.name))[:80]}()" if why.name else "this check"
-    more = f" (and {why.more} more in the same function)" if why.more else ""
-    return f"{REASONS[why.reason].format(name=name)}: {door_place(why)}{more}"
+    return f"{REASONS[why.reason].format(name=function_name(why))}: {door_place(why)}"
 
 
-def what_is_known(door: Door) -> str:
-    """For a door that BREAK isn't sure about, or "" if its reader gives no reasons"""
-    if door.otherwise is None:
-        return AT_LEAST.get(door.at_least, "")
-    more = ", and maybe more" if door.otherwise is Opens.ACCOUNT and door.why[1:] else ""
-    return ALL_OTHERS[door.otherwise] + more
-
-
-def groups_by(key: Callable[[Door], Any], doors: list[Door]) -> list[list[Door]]:
-    """First the doors where not even an account is sure, and then the largest groups"""
-    groups: dict[Any, list[Door]] = {}
+def second_ways(doors: list[Door]) -> dict[Why, list[Door]]:
+    """Each second way into the app, and the doors that it opens"""
+    found: dict[Why, list[Door]] = {}
     for door in doors:
-        groups.setdefault(key(door), []).append(door)
-    return sorted(groups.values(), key=lambda g: (g[0].at_least is Opens.ACCOUNT, -len(g)))
+        for why in door.why:
+            if why.reason is Reason.WAY_IN:
+                found.setdefault(why, []).append(door)
+    return found
 
 
-def unsure_doors(doors: list[Door]) -> Iterator[tuple[int, str | Door]]:
-    """(how far to the right, a line of text or a door). Each main reason comes once, below it
-    what BREAK does know, and below that the doors. A door without a reason stands by itself."""
-    known = [door for door in doors if door.why]
-    yield from ((2, door) for door in doors if not door.why)
-    for same_reason in groups_by(lambda d: d.why[0], known):
-        yield 0, ""
-        yield 2, reason_text(same_reason[0].why[0])
-        for group in groups_by(lambda d: (d.why, d.at_least, d.otherwise), same_reason):
-            text = what_is_known(group[0])
-            yield 4, f"{text} ({len(group)})" if text else f"{len(group)} door(s)"
-            yield from ((4, f"- {reason_text(why)}") for why in group[0].why[1:])
-            yield from ((6, door) for door in group)
+def way_in_lines(doors: list[Door]) -> list[str]:
+    """The warning at the top. The doors themselves stand below, marked with *."""
+    lines = []
+    for why, opened in second_ways(doors).items():
+        lines += [
+            f"WARNING: there is a second way in, to {len(opened)} door(s)",
+            f"  {place_text(why)} can let somebody in where BREAK sees no login.",
+            "  Maybe it is for guests or for testing. Check who can use it, and when.",
+        ]
+    return lines
+
+
+def door_sections(doors: list[Door]) -> Iterator[tuple[Opens, str, list[Door]]]:
+    """(who, the heading, the doors): everyone, any account, certain people, and what isn't sure"""
+    needs = (Opens.ACCOUNT, Opens.CERTAIN)
+    more = [d for d in doors if d.usually is Opens.UNSURE and (d.otherwise or d.at_least) in needs]
+    for who, heading in WHO.items():
+        if who is Opens.UNSURE and more:
+            yield who, NEEDS_MORE, more
+        group = [door for door in doors if door.usually is who and door not in more]
+        if group:
+            yield who, heading, group
+
+
+def section_rows(who: Opens, doors: list[Door]) -> Iterator[tuple[int, str | Door]]:
+    """(how far to the right, a line of text or a door). In a section that isn't sure, the doors
+    with the same reasons stand together, so that each reason is read once."""
+    if any(door.otherwise for door in doors):
+        yield 2, MARKED
+    if who is not Opens.UNSURE:
+        yield from ((2, door) for door in doors)
+        return
+    groups: dict[tuple[Why, ...], list[Door]] = {}
+    for door in doors:
+        groups.setdefault(door.other_reasons, []).append(door)
+    # Doors without a reason first, or they would seem to belong to the reason above them.
+    for reasons, group in sorted(groups.items(), key=lambda g: (bool(g[0]), -len(g[1]))):
+        yield from ((2, f"{reason_text(why)}") for why in reasons)
+        yield from ((4 if reasons else 2, door) for door in group)
+
+
+def door_mark(door: Door) -> str:
+    return "* " if door.otherwise else ""
 
 
 def door_line(door: Door) -> str:
     look = f"  <- look at this: {door.look}" if door.look else ""
     what = "" if door.look or door.does is Does.SHOWS else f"  {door.does} data"
-    return f"{printable_name(door_name(door))}{what}{look}  {door_place(door)}"
+    name = f"{door_mark(door)}{printable_name(door_name(door))}"
+    return f"{name}{what}{look}  {door_place(door)}"
 
 
 def doors_as_text(doors: list[Door], warnings: list[str]) -> str:
-    lines = []
-    for who, heading in WHO.items():
-        group = [door for door in doors if door.opens is who]
-        if group:
-            lines += [f"{heading} ({len(group)})"]
-            rows = unsure_doors(group) if who is Opens.UNSURE else ((2, door) for door in group)
-            for indent, row in rows:
-                text = door_line(row) if isinstance(row, Door) else row
-                lines.append(f"{' ' * indent}{text}")
-            lines.append("")
+    lines = way_in_lines(doors)
+    if lines:
+        lines.append("")
+    for who, heading, group in door_sections(doors):
+        lines.append(f"{heading} ({len(group)})")
+        for indent, row in section_rows(who, group):
+            lines.append(" " * indent + (door_line(row) if isinstance(row, Door) else row))
+        lines.append("")
     lines += [f"warning: {for_github(printable_name(warning))}" for warning in warnings]
     lines.append(f"{len(doors)} door(s). {DOORS_NOTE}")
     return "\n".join(lines)

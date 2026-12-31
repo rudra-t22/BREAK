@@ -76,6 +76,17 @@ class Door:
     otherwise: Opens | None = None  # with Reason.WAY_IN: what all others need at least
 
     @property
+    def other_reasons(self) -> tuple[Why, ...]:
+        """Why BREAK is not sure, apart from a second way in"""
+        return tuple(why for why in self.why if why.reason is not Reason.WAY_IN)
+
+    @property
+    def usually(self) -> Opens:
+        """Who can go through, if nobody uses the second way in. UNSURE if that is not known."""
+        sure = self.otherwise in (Opens.ACCOUNT, Opens.CERTAIN) and not self.other_reasons
+        return self.otherwise if sure else self.opens
+
+    @property
     def look(self) -> str:
         """Why the owner should look at this door, or "" if it is ordinary."""
         writes = self.does in (Does.CHANGES, Does.DELETES)
@@ -87,7 +98,7 @@ class Door:
             return "reads what looks like private data" if _PRIVATE.search(self.name) else ""
         if self.opens is Opens.EVERYONE and writes:
             return f"{self.does} data without a login"
-        if self.opens is Opens.ACCOUNT and not self.personal and self.does is not Does.SHOWS:
+        if self.usually is Opens.ACCOUNT and not self.personal and self.does is not Does.SHOWS:
             # This finds a staff page with any name: why would every customer need it?
             return f"{self.does} data and never looks at who is asking"
         return ""
