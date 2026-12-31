@@ -142,19 +142,31 @@ rules:
           - pattern: $USE
           - metavariable-comparison:
               comparison: str($USE) == str($NAME) or str($USE) == str($PRICE)
-      # line_items: items.map(toLineItem), where toLineItem is in the same file.
+      # line_items: items.map(toLineItem), where toLineItem is in the same file. A function
+      # declaration is hoisted, so it may stand above or below the code that uses it.
       - label: CLIENT
         patterns:
-          - pattern-inside: |
-              function $HELPER($ITEM) { ... }
-              ...
-              export async function $METHOD($REQUEST) {
-                ...
-                const {..., $LIST, ...} = await $REQUEST.json();
-                ...
-                const $RESULT = <... $LIST.map($HELPER) ...>;
-                ...
-              }
+          - pattern-either:
+              - pattern-inside: |
+                  function $HELPER($ITEM) { ... }
+                  ...
+                  export async function $METHOD($REQUEST) {
+                    ...
+                    const {..., $LIST, ...} = await $REQUEST.json();
+                    ...
+                    const $RESULT = <... $LIST.map($HELPER) ...>;
+                    ...
+                  }
+              - pattern-inside: |
+                  export async function $METHOD($REQUEST) {
+                    ...
+                    const {..., $LIST, ...} = await $REQUEST.json();
+                    ...
+                    const $RESULT = <... $LIST.map($HELPER) ...>;
+                    ...
+                  }
+                  ...
+                  function $HELPER($ITEM) { ... }
           - pattern-inside: function $HELPER($ITEM) { ... }
           - focus-metavariable: $ITEM
     pattern-propagators: &passes-the-value-on
