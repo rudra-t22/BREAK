@@ -38,13 +38,21 @@ _OF_ONE_PERSON = re.compile(
 _WHOSE = re.compile(r"(?:user|owner|customer|client|patient|member|sender|recipient|profile)_?id")
 
 
+def _read_problems(name: str, table: Table) -> list[tuple[Policy, str]]:
+    """Each policy that lets too many people read this table, and what is wrong with it."""
+    policies = table.policies.values()
+    if any("restrictive" in policy.clauses.get("as", []) for policy in policies):
+        return []
+    found = ((policy, _read_problem(name, table, policy)) for policy in policies)
+    return [(policy, problem) for policy, problem in found if problem]
+
+
 def _read_problem(name: str, table: Table, policy: Policy) -> str:
-    """What is wrong with who may read this table. Empty if it looks fine."""
+    """What is wrong with this policy. Empty if it looks fine."""
     clauses = policy.clauses
     roles = {w.removeprefix('"') for w in clauses.get("to", ["public"])}
-    restricted = any("restrictive" in p.clauses.get("as", []) for p in table.policies.values())
     passes = _passes(clauses.get("using", []))
-    if (clauses.get("for") or ["all"])[0] != "select" or restricted or not passes:
+    if (clauses.get("for") or ["all"])[0] != "select" or not passes:
         return ""
     personal = any(map(_PRIVATE_COLUMN.fullmatch, table.columns)) and not _BUSINESS.search(name)
     owned = _OF_ONE_PERSON.search(name) and any(map(_WHOSE.fullmatch, table.columns))
@@ -61,9 +69,7 @@ def _read_problem(name: str, table: Table, policy: Policy) -> str:
 
 def private_and_open(name: str, table: Table) -> bool:
     """Is this table reported here? Then threat 2 says nothing about reading its rows."""
-    return table.has_rls and any(
-        _read_problem(name, table, policy) for policy in table.policies.values()
-    )
+    return table.has_rls and bool(_read_problems(name, table))
 
 
 def check(repo: Repo) -> list[Finding]:
@@ -77,17 +83,16 @@ def check(repo: Repo) -> list[Finding]:
                 reported = open_tables(repo)
             if name in reported:  # threat 1 already says so, at the admin page
                 continue
-            for policy in table.policies.values():
-                if message := _read_problem(name, table, policy):
-                    place = policy.place
-                    findings[place] = Finding(
-                        "breaksec.t14.private-data-readable",
-                        place.path,
-                        place.line,
-                        message,
-                        _TIGHTEN.format("using") + _FILES_ONLY,
-                        Label.MANUAL_CHECK,
-                        "CWE-862: Missing Authorization",
-                        "A01:2025 Broken Access Control",
-                    )
+            for policy, message in _read_problems(name, table):
+                place = policy.place
+                findings[place] = Finding(
+                    "breaksec.t14.private-data-readable",
+                    place.path,
+                    place.line,
+                    message,
+                    _TIGHTEN.format("using") + _FILES_ONLY,
+                    Label.MANUAL_CHECK,
+                    "CWE-862: Missing Authorization",
+                    "A01:2025 Broken Access Control",
+                )
     return list(findings.values())
