@@ -250,11 +250,11 @@ def test_skipped_folders_are_shown_in_every_output():
 @pytest.mark.parametrize(
     ("address", "shown"),
     [
-        ("POST /hook/sk_live_51Hx9aQbC3dEfGhIjKlMn", "POST /hook/(secret hidden)"),
-        ("GET /a/ghp_1234567890abcdefghij/b", "GET /a/(secret hidden)/b"),
+        ("POST /hook/sk_live_FAKEfakeFAKEfake", "POST /hook/(secret hidden)"),
+        ("GET /a/ghp_FAKEfake0123456789/b", "GET /a/(secret hidden)/b"),
         ("GET /x/postgres://me:hunter22@db.acme.io", "(secret hidden)"),
-        ("POST /hook-sk_live_51Hx9aQbC3dEfGhIjKlMn", "POST /(secret hidden)"),
-        ("POST /in/my_ghp_1234567890abcdefghij.json", "POST /in/(secret hidden)"),
+        ("POST /hook-sk_live_FAKEfakeFAKEfake", "POST /(secret hidden)"),
+        ("POST /in/my_ghp_FAKEfake0123456789.json", "POST /in/(secret hidden)"),
         ("POST /api/orders/:id", "POST /api/orders/:id"),
     ],
 )
@@ -267,7 +267,7 @@ def test_a_secret_in_the_name_of_a_door_is_not_shown(address, shown):
     assert json.loads(outputs[1])["doors"][0]["name"] == shown
     for output in outputs:
         assert shown in output
-        for secret in ("sk_live_51", "ghp_1234", "hunter22"):
+        for secret in ("sk_live_FAKE", "ghp_FAKE", "hunter22"):
             assert secret not in output
 
 

@@ -46,7 +46,7 @@ def test_output_that_is_closed_early_is_a_failure_and_not_a_crash(tmp_path):
 def test_no_fix_would_replace_a_file_that_break_could_not_read(tmp_path, monkeypatch, capsys):
     # What `echo .env > .gitignore` makes in Windows PowerShell: UTF-16.
     (tmp_path / ".gitignore").write_bytes("node_modules\n".encode("utf-16"))
-    (tmp_path / ".env").write_text("STRIPE_SECRET_KEY=sk_live_51Hx9aQbC3dEfGhIjKlMn\n")
+    (tmp_path / ".env").write_text("STRIPE_SECRET_KEY=sk_live_FAKEfakeFAKEfake\n")
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("a fix was offered"))
     assert cli.main(["fix", str(tmp_path), "--plain"]) == 1
     out = capsys.readouterr().out
