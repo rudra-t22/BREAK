@@ -144,3 +144,9 @@ def test_a_middleware_that_lets_the_admin_in():
     )
     files = {"package.json": '{"dependencies": {"express": "5.0.0"}}', "server.js": code}
     assert t01_admin.check(Repo(Path(), files)) == []
+
+
+@pytest.mark.parametrize("condition", ["s && !s.user.isAdmin", "s?.user && !isAdmin(s)"])
+def test_a_visitor_without_a_login_comes_past(condition):
+    check = f"const s = await auth();\n  if ({condition}) {NO}"
+    assert answers(app(f"{check}\n  {WIPE}"))[0] == ["admin-check-unclear"]
