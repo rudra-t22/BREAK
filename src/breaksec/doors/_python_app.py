@@ -13,6 +13,7 @@ from breaksec.models import Repo
 Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 Assignment = ast.Assign | ast.AnnAssign | ast.AugAssign
 _MAX_STEPS = 6  # how often a name can be imported from one file into the next
+_KEPT = re.compile(r"(^|\.)app\.state\.\w{1,60}$")
 # Methods that every library has: `x.update()` must not lead to an update() of this app.
 _ANY_LIBRARY = re.compile(
     r"^(.{1,4}|filter|first|commit|execute|create|update|delete|append|extend|remove|clear|items|values"
@@ -33,6 +34,8 @@ class PythonApp:
         self.imports: dict[str, dict[str, str]] = {}  # file -> name -> "module.name"
         self.modules: dict[str, list[str]] = {}  # "app.deps" and "deps" -> files
         self.methods: dict[str, list[tuple[str, t.Function]]] = {}
+        self.annotations: dict[tuple[str, str], ast.expr] = {}  # passes: Passes = make()
+        self.kept: dict[str, tuple[str, ast.expr]] = {}  # app.state.passes = Passes()
         self.texts: dict[str, set[str]] = {}  # API_PREFIX = "/api" in any file or class
         self.class_of: dict[int, ast.ClassDef] = {}
         self.relative: set[tuple[str, str]] = set()  # (file, name) of `from .x import name`
@@ -55,6 +58,8 @@ class PythonApp:
                 continue
             if isinstance(node, Assignment) and node.value:
                 values.update((t.dotted(x), node.value) for x in targets(node))
+                if isinstance(node, ast.AnnAssign):
+                    self.annotations[path, t.dotted(node.target)] = node.annotation
             for name in ("body", "orelse", "handlers", "finalbody"):
                 todo += getattr(node, name, [])
         imports = self.imports[path] = {}
@@ -73,6 +78,8 @@ class PythonApp:
                 for method in (n for n in node.body if isinstance(n, t.Function)):
                     self.class_of[id(method)] = node
                     self.methods.setdefault(method.name, []).append((path, method))
+            elif isinstance(node, ast.Assign) and _KEPT.search(t.dotted(node.targets[0])):
+                self.kept[t.dotted(node.targets[0]).split(".")[-1]] = (path, node.value)
             elif isinstance(node, Assignment) and (text := t.text_of(node.value)):
                 for target in targets(node):
                     self.texts.setdefault(t.dotted(target).split(".")[-1], set()).add(text)

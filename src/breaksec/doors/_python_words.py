@@ -58,7 +58,9 @@ ONE_PERSON = {"id", "pk", "uid", "sub", "email", "username"}  # each account has
 PERSON_FIELD = re.compile(r"^(email|username|name|login|sub|user|(\w{1,20}_)?u?id)$")
 CONVERSIONS = re.compile(
     r"^(str|int|float|UUID|dict|list|cast|(Pydantic)?ObjectId|loads|strip|removeprefix|split"
-    r"|partition|replace|lower|encode|model_dump)$"
+    r"|partition|replace|lower|encode|model_dump|set|frozenset|tuple|sorted"
+    # Text that is only written in another way still is a token that nobody checked.
+    r"|decode|(urlsafe_)?b64decode|unquote|(hex)?digest|sha\d{1,3}|md5|blake2b)$"
 )
 
 # A list of people that belongs to one thing: team.members, branch.managers
@@ -75,9 +77,10 @@ ORDINARY_ROLES = set(
     "user member customer student patient client guest active approved verified authenticated"
     " buyer free pro premium paid".split()
 )
+NO_ROLE = ORDINARY_ROLES | {"", "none", "false", "anonymous", "nobody", "viewer", "reader"}
 _ORDINARY = re.compile(
     r"(?i)active|authenticated|verified|confirmed|logged|login|approved|premium|subscri|signed"
-    r"|onboard|enabled|complete|(^|_)(pro|paid|plan|id|uid|pid|sub|name|username|email|phone|address"
+    r"|onboard|enabled|complete|exists|(^|_)(pro|paid|plan|id|uid|pid|sub|name|username|email|phone|address"
     r"|avatar|status|language|balance|credits?|points|user|account|person|customer|member|student"
     r"|auth)$|_(at|on|count)$|^get_|^to_dict$|^(data|key|value)$"
 )

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from dataclasses import replace
 
 from breaksec.checks.python import _tree as t
+from breaksec.doors import _python_rows as rows
 from breaksec.doors import _python_words as w
 from breaksec.doors._door import Does, Door, Opens, Reason
 from breaksec.doors._python_gate import (
@@ -38,12 +40,18 @@ _NOTHING = re.compile(
 class Checks:
     def __init__(self, reader: Reader) -> None:
         self.reader, self.app = reader, reader.app
+        self.keeps_name: dict[int, set[str]] = {}  # see filled()
 
     def decorator(
-        self, path: str, node: ast.expr, env: Env, depth: int = 0, page: dict | None = None
+        self,
+        path: str,
+        node: ast.expr,
+        env: Env,
+        depth: int = 0,
+        page: tuple[dict, dict] = ({}, {}),
     ) -> Gate:
         """What does @login_required prove? The code of the app's own decorators is read.
-        `page`: what the parameters of the page hold, if that is known."""
+        `page`: what the parameters of the page hold, and what is doubtful about them."""
         last = w.last(node)
         args = node.args if isinstance(node, ast.Call) else []
         if last == "method_decorator" and args:  # Django: for a class
@@ -53,7 +61,9 @@ class Checks:
             return self.test(path, args[0], env)
         found = self.app.find(path, t.dotted(node)) if depth < 4 else None
         if found and isinstance(found[1], t.Function):
-            gate = self.own_decorator(*found, env, depth, page or {})
+            made = node if isinstance(node, ast.Call) else None
+            full = self.filled(path, found[1], made) if made else frozenset()
+            gate = self.own_decorator(*found, env, depth, page, full)
             return LOGIN if gate.opens is CERTAIN.opens and w.only_ordinary(node) else gate
         if found and isinstance(found[1], ast.Call | ast.Name | ast.Attribute):
             return self.decorator(*found, env, depth + 1)  # staff_only = user_passes_test(..)
@@ -71,16 +81,27 @@ class Checks:
         return unsure(Reason.CHECK, path, node, last)
 
     def own_decorator(
-        self, path: str, function: t.Function, env: Env, depth: int, page: dict
+        self,
+        path: str,
+        function: t.Function,
+        env: Env,
+        depth: int,
+        page: tuple[dict, dict],
+        full: frozenset[str],
     ) -> Gate:
         """It gets the page as its first argument. What is proven where it calls the page?"""
-        reached = []
+        reached, wrappers = [], set()  # a wrapper takes the page's own arguments, and no page
         for outer in [n for n in ast.walk(function) if isinstance(n, t.Function)][:20]:
+            if id(outer) in wrappers:
+                continue
             for view in t.view_arguments(outer)[:1]:
                 for n in outer.body:
                     if isinstance(n, t.Function):
-                        kinds = _handed_on(n, page)
-                        reached += self.reader.read(path, n, kinds, env, watch=view).reached
+                        kinds, doubts = (_handed_on(n, given) for given in page)
+                        story = self.reader.read(path, n, kinds, env, view, 0, full, doubts)
+                        reached += story.reached
+                        if story.reached:
+                            wrappers.add(id(n))
                     elif isinstance(n, ast.Return) and isinstance(n.value, ast.Call):
                         if view in t.names(n.value):  # return login_required(view)
                             reached.append(self.decorator(path, n.value.func, env, depth + 1))
@@ -91,6 +112,39 @@ class Checks:
         if doubt:
             return unsure(Reason.CHECK, path, function, function.name)
         return because(gate, Reason.ROLES, path, function.lineno, function.name)
+
+    def filled(
+        self, path: str, factory: t.Function, call: ast.Call, before: str = ""
+    ) -> frozenset[str]:
+        """The names of the lists that surely have something in them, if this check is made with
+        require("close") or require(["close"]). A list that can change later doesn't count."""
+        given = factory.args
+        named = [a.arg for a in (*given.posonlyargs, *given.args) if a.arg != "self"]
+        first, extra = call.args[: len(named)], call.args[len(named) :]
+        if any(isinstance(a, ast.Starred) for a in first):
+            return frozenset()  # we can't count what a *list gives
+        pairs = [*zip(named, first, strict=False), *((k.arg, k.value) for k in call.keywords)]
+        full = {name for name, value in pairs if name and rows.filled(self.app, path, value)}
+        if given.vararg and any(not isinstance(a, ast.Starred) for a in extra):
+            full.add(given.vararg.arg)
+        if id(factory) not in self.keeps_name:  # each once: many routes use the same one
+            nodes = list(ast.walk(factory))
+            set_again = {n.id for n in nodes if isinstance(n, ast.Name) and _is_set(n)}
+            names = Counter(n.arg for n in nodes if isinstance(n, ast.arg))
+            again = {name for name, count in names.items() if count > 1}
+            self.keeps_name[id(factory)] = set(names) - set_again - again
+        full &= self.keeps_name[id(factory)]
+        if not before:
+            return frozenset(full)
+        # A class keeps it: def __init__(self, needed): self.needed = needed
+        return frozenset(
+            t.dotted(n.targets[0])
+            for n in t.walk(factory)
+            if isinstance(n, ast.Assign)
+            and t.dotted(n.targets[0]).startswith(before)
+            and isinstance(rows.unwrapped(n.value), ast.Name)
+            and rows.unwrapped(n.value).id in full
+        )
 
     def test(self, path: str, node: ast.expr, env: Env) -> Gate:
         """user_passes_test(lambda user: user.is_staff), or with the name of a function"""
@@ -116,7 +170,11 @@ class Checks:
         return because(gate, Reason.ROLES, path, function.lineno, function.name)
 
 
-def _handed_on(wrapper: t.Function, page: dict[str, str]) -> dict[str, str]:
+def _is_set(node: ast.Name) -> bool:
+    return not isinstance(node.ctx, ast.Load)
+
+
+def _handed_on(wrapper: t.Function, page: dict) -> dict:
     """def wrapper(*args, **kwargs) gets what the page gets: kwargs["user"] is the page's `user`."""
     names = {a.arg for a in (*wrapper.args.args, *wrapper.args.kwonlyargs)}
     rest = wrapper.args.kwarg
