@@ -19,7 +19,13 @@ from itertools import chain, islice
 from typing import NamedTuple
 
 from breaksec.app_code import test_files
-from breaksec.checks.auth._app_kind import is_admin_path, is_staff_area, packages_in
+from breaksec.checks.auth._app_kind import (
+    Kind,
+    app_of,
+    is_admin_path,
+    is_staff_area,
+    packages_in,
+)
 from breaksec.checks.auth._t01_access import Access, Level
 from breaksec.checks.auth._t01_code import (
     Piece,
@@ -28,6 +34,7 @@ from breaksec.checks.auth._t01_code import (
     exported_by,
     find_declaration,
     imported_file,
+    is_code,
     parse,
 )
 from breaksec.models import Repo
@@ -58,6 +65,21 @@ _CALL = re.compile(
     rf"(?<![\w.$])(?:this\.)?(\w{{1,60}})\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\("
 )
 _CHAINED = re.compile(rf"\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\(")
+# The net, for what BREAK doesn't read: a call that looks like it registers a route, whatever it
+# is called on. `x.delete("/x", handler)`, x.on(...), x.openapi(...), x.route(...).
+_ROUTE_LIKE = re.compile(
+    r"\.\s{0,99}(get|post|put|patch|delete|all|use|on|openapi|route)\s{0,99}"
+    r"(?:<[^\n]{0,300}?>(?<!=>)\s{0,9})?(\()"
+)
+_RECEIVER = re.compile(r"([A-Za-z_$][\w$]{0,60})\s{0,9}\??\s{0,9}\Z")
+# These have get() and delete() too, and take a function as a value or a callback.
+_NOT_A_SERVER = re.compile(r"(?i)cache|store|map|client|axios|fetch|mock|^page$|^agent$")
+_SERVER_IMPORT = re.compile(r"[\"'](?:express|hono|fastify)[\"'/]")
+_IS_FUNCTION = re.compile(
+    r"(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b"
+    r"|[^=\n]{0,200}=\s*(?:async\s*)?(?:function\b|(?:\([^()]{0,200}\)|\w+)\s*(?::[^=\n{]{0,100})?=>)"
+    r"|\s*(?:(?:public|private|protected|static|async)\s+)*\w+\s*\([^()]{0,200}\)\s*(?::[^{;=]{0,100})?\{"
+)
 _GIVES_APP = re.compile(r"(?<![\w.$])(\w{1,60})\(([\w\s,]{1,200})\)")  # registerRoutes(app)
 _PREFIX = re.compile(r"\bprefix\s?:\s?[\"'`]([^\"'`\n]{0,200})")
 _REQUIRED = re.compile(r"require\(\s?[\"']([^\"'\n]{1,200})[\"']\s?\)")
@@ -272,6 +294,7 @@ class Routes:
         self._bases: dict[Router, str] = {}  # new Hono().basePath("/api")
         self._lost: Counter[str] = Counter()  # file -> calls that we can't follow at all
         self._over: Counter[str] = Counter()  # file -> routes above MAX_ROUTES, left out
+        self._seen: set[tuple[str, int]] = set()  # (file, "(") of each call that was read
         found: list[tuple[Router, int, str, str | None, list[Place], Span]] = []
         for path in self.repo.files:
             if path.endswith((".ts", ".js", ".mjs", ".cjs", ".mts", ".tsx", ".jsx")):
@@ -291,6 +314,8 @@ class Routes:
         for path in self.repo.files:
             if path.endswith((".ts", ".tsx", ".js", ".jsx")):
                 self._add(self._file_routes(path))
+            if is_code(path):
+                self._lost[path] += self._unread_routes(path)
         self._handlers: dict[str, dict[Span, list[Route]]] = {}  # file -> place -> its routes
         self._starts: dict[str, list[int]] = {}
         for route in self.all:
@@ -455,6 +480,85 @@ class Routes:
                 if name in names:  # more calls in one chain than we follow
                     self._lost[path] += 1
 
+    def _unread_routes(self, path: str) -> int:
+        """How many calls in this file look like routes, but were not read as routes."""
+        source = parse(self.repo.files[path])
+        if source.is_client:
+            return 0
+        if app_of(self.repo, path)[1] is Kind.BROWSER and not _SERVER_IMPORT.search(source.code):
+            return 0
+        count = 0
+        for match in _ROUTE_LIKE.finditer(source.bare):
+            if (path, match.start(2)) in self._seen:
+                continue
+            receiver = _RECEIVER.search(source.bare, max(match.start() - 80, 0), match.start())
+            name = receiver[1] if receiver else ""  # "" after ")": new Hono().delete(...)
+            if name and (_NOT_A_SERVER.search(name) or self._is_package(path, name)):
+                continue  # axios.get("/x"), and msw's http.get("/x", answer) in a mock
+            count += self._looks_like_route(path, match[1], match.start(2))
+            if count == MAX_CALLS:
+                break
+        return count
+
+    def _looks_like_route(self, path: str, verb: str, opener: int) -> bool:
+        """An address and a function, in the forms that Express, Hono and Fastify use."""
+        source = parse(self.repo.files[path])
+        parts = split(source, opener)
+        if not parts:
+            return False
+        if verb == "openapi":
+            return any(self._is_function(path, part) for part in parts[1:])
+        if verb == "route" and source.bare[parts[0][0]] == "{":  # route({ url, handler })
+            return "handler" in _fields(source, parts[0][0])
+        if verb == "on":  # on("DELETE", "/x", handler), but socket.on("message", handler)
+            if len(parts) < 2 or not _METHOD.search(source.code[slice(*parts[0])]):
+                return False
+            parts = parts[1:]
+        address = self._address(path, parts[0])
+        if not address or not address.startswith(("/", "*")):
+            return False
+        if verb == "route" and len(parts) == 1:  # route("/x").delete(handler)
+            chained = _CHAINED.match(source.bare, source.pairs.get(opener, opener) + 1)
+            parts = split(source, chained.end() - 1) if chained else []
+            return any(self._is_function(path, part) for part in parts)
+        if verb == "use":
+            return bool(address.strip("/*")) and self._answers(source, parts[-1])
+        return any(self._is_function(path, part) for part in parts[1:])
+
+    def _answers(self, source: Source, part: Span) -> bool:
+        """Is this a handler written into use(): a function that never passes the request on?"""
+        text = source.bare[slice(*part)]
+        inline = "=>" in text or re.match(r"(?:async\s)?function\b", text)
+        # A handler for unknown addresses opens nothing.
+        return bool(inline) and "next" not in text and "404" not in source.code[slice(*part)]
+
+    def _is_function(self, path: str, part: Span, depth: int = 0) -> bool:
+        source = parse(self.repo.files[path])
+        text = source.bare[slice(*part)]
+        if text.startswith("{"):
+            return "handler" in _fields(source, part[0])
+        if text.startswith("["):
+            inside = split(source, part[0]) if depth < 2 else []
+            return any(self._is_function(path, p, depth + 1) for p in inside)
+        if "=>" in text or re.match(r"(?:async\s)?function\b", text):
+            return True
+        name = _DOTTED.match(source.bare, *part)
+        if not name:
+            return False
+        if source.bare[name.end() : name.end() + 1] == "(":  # asyncHandler(wipe)
+            inside = split(source, name.end()) if depth < 2 else []
+            return any(self._is_function(path, p, depth + 1) for p in inside)
+        name = name[1].removeprefix("this.")
+        places = definitions(self.repo, path, name)
+        if places:
+            return any(
+                _IS_FUNCTION.match(parse(self.repo.files[file]).bare, piece.start, piece.end)
+                for file, piece in places
+            )
+        origin = source.imports.get(name.partition(".")[0])
+        local = origin and origin[1].startswith((".", "@/", "~/"))
+        return bool(local) and not imported_file(self.repo, path, origin[1])
+
     def _address(self, path: str, part: Span) -> str | None:
         """The address in "/x", ["/a", "/b"], `${API}/x`, API + "/x" or /^.x/.
 
@@ -497,6 +601,7 @@ class Routes:
         computed = _COMPUTED.finditer(source.bare)
         self._lost[path] += sum(match[1] in self._routers[path] for match in computed)
         for router, start, verb, opener, base in self._calls(path):
+            self._seen.add((path, opener))
             parts = split(source, opener)
             if not parts:
                 continue
@@ -541,6 +646,8 @@ class Routes:
         if verb == "register":  # Fastify: register(adminRoutes, { prefix: "/admin" })
             prefix = _PREFIX.search(source.code, *parts[-1])
             url, parts = prefix[1] if prefix else "", parts[:1]
+        if verb == "use" and url.strip("/*") and self._answers(source, parts[-1]):
+            self._lost[path] += 1
         guards = []
         for part in parts:
             child, scope = self._router(path, part)
