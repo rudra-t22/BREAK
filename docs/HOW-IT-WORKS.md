@@ -189,6 +189,8 @@ know tRPC, GraphQL, Remix, React Router's framework mode, SvelteKit, Nuxt and As
 
 **Known gaps:** BREAK does not always warn about a spare key in the code: a spare secret for signing logins, a default key in
 a settings class, or a key that is empty if a setting is missing. Look for those yourself.
+In JavaScript, a door for a role in a team can look too safe: BREAK says "only certain people", even if the visitor
+chooses the team and then changes something that belongs to another one.
 
 The list can be incomplete. Where BREAK notices that, it says so with a warning, and ends with exit code 2:
 
