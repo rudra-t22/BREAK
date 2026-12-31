@@ -89,6 +89,9 @@ _ORDINARY = re.compile(
     r"|onboard|enabled|complete|exists|(^|_)(pro|paid|plan|id|uid|pid|sub|name|username|email|phone|address"
     r"|avatar|status|language|balance|credits?|points|user|account|person|customer|member|student"
     r"|auth)$|_(at|on|count)$|^get_|^to_dict$|^(data|key|value)$"
+    # Everybody can say this about themselves, or it is true for a new account.
+    r"|(^|_)(trial|adult|human|terms|rules|privacy|policy|consent|accepted|agreed|new|online|old"
+    r"|over|age|of_age|enough|public|visible|reachable|real|unique|valid|alive)(_|$)"
 )
 _FIXED = re.compile(r"^[A-Z][A-Z0-9_]+$|settings|config|secrets|environ|getenv")  # ADMIN_EMAILS
 
@@ -206,11 +209,31 @@ def is_something(value: ast.expr | None) -> bool:
     return not (value is None or isinstance(value, ast.Constant) and not value.value)
 
 
+_SETTING = re.compile(r"settings|config|environ|getenv|secrets")
+
+
 def is_secret(node: ast.expr) -> bool:
     """settings.API_KEY, os.environ["CRON_SECRET"], API_KEY, st.secrets["password"]"""
     found = words(node)
-    place = r"settings|config|environ|getenv|secrets|(^|\s)[A-Z][A-Z0-9_]+(\s|$)"
-    return bool(re.search(place, found)) and is_token(found)
+    place = _SETTING.search(found) or re.search(r"(^|\s)[A-Z][A-Z0-9_]+(\s|$)", found)
+    return bool(place) and is_token(found)
+
+
+def spare(node: ast.AST | None) -> list[ast.expr]:
+    """The spare value in os.getenv("API_KEY", "dev") and in `config.key or "dev"`: it counts if
+    nobody has set the key, and everybody who can read the code knows it."""
+    if isinstance(node, ast.Attribute):
+        return spare(node.value)  # os.getenv("API_KEY", "dev").encode()
+    if isinstance(node, ast.BoolOp | ast.IfExp):
+        parts = node.values if isinstance(node, ast.BoolOp) else [node.body, node.orelse]
+        fixed = [x for x in parts if not _SETTING.search(words(x))]
+        return fixed if len(fixed) < len(parts) else []
+    if not isinstance(node, ast.Call):
+        return []
+    if last(node) in ("getenv", "get", "config") and _SETTING.search(words(node.func)):
+        given = node.args[1] if len(node.args) > 1 else t.keyword(node, "default")
+        return [given] if given else []
+    return spare(node.func)
 
 
 def is_token(words: str) -> bool:

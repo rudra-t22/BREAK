@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 
 from breaksec.doors._door import DOUBTS_LOGIN, Opens, Reason, Why
@@ -37,6 +37,11 @@ class Gate:
     setting: Setting | None = field(default=None, compare=False)
     # With `otherwise`: a login that is asked for later still stops those who come this way.
     stops_later: bool = field(default=False, compare=False)
+    # A member of a group: what the caller sent to name it, and what is proven if the thing behind
+    # the door has nothing to do with that group. See _python_ties.py.
+    named: frozenset[frozenset[str]] = field(default=frozenset(), compare=False)
+    loose: Gate | None = field(default=None, compare=False)
+    tied: frozenset[frozenset[str]] = field(default=frozenset(), compare=False)  # these are equal
 
 
 OPEN = Gate()
@@ -99,9 +104,28 @@ def for_accounts(gate: Gate) -> Gate:
     return LOGIN if gate.opens is Opens.CERTAIN else gate
 
 
+def loosen(gate: Gate) -> Gate:
+    """The group in the check is another one than that of the thing behind the door."""
+    gate = gate.loose if gate.named and gate.loose else gate
+    return replace(gate, otherwise=loosen(gate.otherwise)) if gate.otherwise else gate
+
+
+def _with_names(result: Gate, gates: tuple[Gate, ...], how: Callable) -> Gate:
+    named = frozenset().union(*(g.named for g in gates))
+    if not named:
+        return result
+    return replace(result, named=named, loose=how(tuple(g.loose or g for g in gates)))
+
+
 def both(*gates: Gate) -> Gate:
     """Two checks after each other: the stricter one counts. A login and a check that we don't
     understand give UNSURE, because the second one may ask for more."""
+    result = _with_names(_both(gates), gates, _both)
+    tied = frozenset().union(*(g.tied for g in gates))
+    return replace(result, tied=tied) if tied else result
+
+
+def _both(gates: tuple[Gate, ...]) -> Gate:
     if any(needs_account(g) and not g.otherwise for g in gates):
         gates = tuple(g.otherwise if g.stops_later else g for g in gates)
     opens = max((g.opens for g in gates), key=_AFTER_EACH_OTHER.index, default=Opens.EVERYONE)
@@ -124,9 +148,15 @@ def both(*gates: Gate) -> Gate:
 
 def either(gates: Iterable[Gate]) -> Gate:
     """Two ways to the same place: the easier one counts."""
-    gates = list(gates)
+    gates = tuple(gates)
     if not gates:
         return OPEN
+    result = _with_names(_either(gates), gates, _either)
+    tied = frozenset.intersection(*(g.tied for g in gates))
+    return replace(result, tied=tied) if tied else result
+
+
+def _either(gates: tuple[Gate, ...]) -> Gate:
     opens = min((g.opens for g in gates), key=_WAYS.index)
     shared = None
     if opens is Opens.EVERYONE:

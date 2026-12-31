@@ -20,9 +20,11 @@ from breaksec.doors._python_gate import (
     both,
     either,
     least,
+    loosen,
     unsure,
 )
 from breaksec.doors._python_reader import Env, Reader, Reading, Story
+from breaksec.doors._python_ties import is_loose
 
 _LOGIN = re.compile(
     r"^(fresh_|async_)?login_required$|^(jwt|auth|token|session)_required$|^requires_auth$"
@@ -36,6 +38,7 @@ _NOTHING = re.compile(
     r"|not_required|exempt|csrf|cache|limit"
     r"|throttle|cors|cross_origin|transaction|atomic|wraps"
 )
+_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 
 
 class Checks:
@@ -204,6 +207,12 @@ def make_door(
     worst = max((a.does for a in acts), key=list(Does).index, default=Does.SHOWS)
     main = [a for a in acts if a.does is worst]
     inside = either(a.gate for a in main) if worst in (Does.CHANGES, Does.DELETES) else seen
+    writes = worst in (Does.CHANGES, Does.DELETES)
+    things = [a for a in main if not a.looks_up]
+    # What is proven where each thing is changed, or for a page: where the answer is given
+    proven = [(a.gate, [a]) for a in things] if writes and things else [(inside, things)]
+    if any(is_loose(both(gate, g), acts, story, writes) for g, acts in proven):
+        gate, inside, main = loosen(gate), loosen(inside), things
     personal = gate.personal or inside.personal or any(a.personal or a.gate.personal for a in main)
     gate = both(gate, because(inside, Reason.ROLES, *place))
     if gate.opens is OPEN.opens and w.URL_CODE.search(url):
@@ -231,8 +240,10 @@ def answers(story: Story) -> Gate:
 
 
 def plain_name(name: str) -> str:
-    """A name from the repo, for a warning"""
-    return re.sub(r"[^\w.]", "", name)[:60] or "another package"
+    """A name from the repo, for a warning. AI tools read that too, so it can't be a sentence."""
+    name = re.sub(r"[^\w.]", "", name)[:60]
+    sentence = any(len(_WORD.findall(part)) > 6 for part in name.split("."))
+    return "another package" if sentence or not name else name
 
 
 def share_personal(doors: list[Door]) -> list[Door]:

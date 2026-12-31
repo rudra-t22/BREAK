@@ -170,15 +170,18 @@ So `breaksec doors` lists every way into your app:
   name, and in Next.js a check in a layout counts for the pages below it, although Next.js does not run a layout
   again on every visit.
 - **A second way in** gets a warning at the top. Some logins also let people in without an account: guests, or the
-  developer while testing. BREAK names the place in the code, and marks each door that it opens with `*`. Below
-  that, the doors stand in the group that fits everyone else. So "only certain people" with a `*` means: only
-  certain people, *and* anyone who can use the second way in. Check when it is open.
+  developer while testing. A spare key that is written in the code is one too. BREAK names the place in the code, and
+  says how many doors it opens. Those doors stand below headings of their own, such as "ONLY CERTAIN PEOPLE, or
+  anyone who can use the second way in". Find out who can use it, and when: in the worst case that is everyone.
 - **"An account is needed, and maybe more"** and **"not sure"** mean that there is a check that BREAK can't judge, or
   whose code it can't find. In Python and JavaScript code it says why, with the file and line. Doors with the same reason stand
   together, so you look at that code once.
 - **"Look at this"** marks two kinds: a door that changes data without a login, and a door that only asks for a login and
   then never uses who is asking. The second one finds a forgotten staff page, whatever its name is: if every customer
   can close every report, something is probably wrong.
+- **Members of a team:** a door is only for "certain people" if BREAK sees that the thing behind it belongs to the
+  same team as the one in the check. If the visitor may name any team, being a member of one proves nothing about
+  the boats of another. Then the door counts as "anyone with an account", with "look at this" if the rest fits.
 
 It is a list for you to look through. A door without a mark can be wrong too, and a marked one can be fine.
 It reads Next.js, Express, Hono, Fastify, TanStack Start, Flask, FastAPI, Django, Streamlit, Supabase and Firebase. It doesn't

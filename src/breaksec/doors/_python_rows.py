@@ -42,6 +42,10 @@ _ROLE = re.compile(
 )
 _PLACE = re.compile(r"(\w{1,60})\s*=\s*(\?|%s|\$\d{1,3}|:\w{1,60}|%\(\w{1,60}\)s)")
 _PERSON = re.compile(r"(?i)(^|_)(user|member|person|account|owner|uid|sub|email)")
+# Who invited somebody, or made the row, isn't the one that the row is about.
+_MADE_BY = re.compile(r"(?i)(?<!owned)_by(_id)?$")
+# Somebody who asked to join, or who had to go
+_NOT_IN = re.compile(r"(?i)pending|invited|request|reject|declin|bann|block|removed|^left$")
 _GROUP_ID = re.compile(r"(?i)\w_?(id|slug|uuid)$|team|group|crew|project|org|board|room|club")
 _ALL_SAME = {"set", "frozenset", "list", "tuple", "sorted"}
 _MAX_PARTS = 400  # of one search
@@ -51,9 +55,25 @@ Pair = tuple[str, ast.expr]
 
 def own_row(reading: Reading, links: list[ast.Call]) -> bool:
     """Is this one row, found with who the visitor is?"""
-    asked = [(_mine(reading, column, value), column) for column, value in _asked(reading, links)]
+    pairs = _asked(reading, links)
+    asked = [(_mine(reading, column, value), column) for column, value in pairs]
+    if any(map(_GROUP.search, _tables(_whole(reading, links)))):
+        if any(_NOT_IN.search(t.text_of(value)) for _, value in pairs):
+            return False
+        asked = [(mine and not _MADE_BY.search(column), column) for mine, column in asked]
     persons = [mine for mine, column in asked if _PERSON.search(column)]
     return any(mine for mine, _ in asked) and (any(persons) or not persons)
+
+
+def has_groups(app: PythonApp) -> bool:
+    """Is there anything in this app that could be a list of members?"""
+    words = set()
+    for node in (n for tree in app.trees.values() for n in t.everything(tree)):
+        if isinstance(node, ast.Name | ast.Attribute):
+            words.add(t.last_name(node))
+        elif text := t.text_of(node):  # client.table("memberships")
+            words |= {text, *w.SQL_TABLE.findall(text)}
+    return any(_GROUP.search(x) or _HOLDS_ROLES.search(x) for x in words)
 
 
 def claims_to_be(reading: Reading, links: list[ast.Call]) -> bool:
@@ -124,7 +144,7 @@ def _asked(reading: Reading, links: list[ast.Call], one: bool = True) -> list[Pa
         if isinstance(node, ast.Call):
             sql = next(filter(None, map(w.sql_text, node.args)), "")
             if sql:
-                found = _sql_pairs(sql, node)
+                found = sql_pairs(sql, node)
                 if not found:
                     return []
                 pairs += found
@@ -153,7 +173,7 @@ def _whole(reading: Reading, links: list[ast.Call]) -> list[ast.Call]:
     return [*links, *steps[:20]]
 
 
-def _sql_pairs(sql: str, call: ast.Call) -> list[Pair]:
+def sql_pairs(sql: str, call: ast.Call) -> list[Pair]:
     """WHERE crew_id = ? AND user_id = ?, with the values that are given for the question marks"""
     where = re.split(r"(?i)\swhere\s", sql)
     if len(where) != 2 or re.search(r"(?i)\sor\s|\snot\s|\sunion\s", where[1]):

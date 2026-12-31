@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Iterable
+from dataclasses import replace
 
 from breaksec.checks.python import _tree as t
 from breaksec.doors import _python_words as w
@@ -155,12 +156,17 @@ def one_of(gates: Iterable[Gate]) -> Gate:
     return either(gates) if gates else LOGIN
 
 
+def knows(gate: Gate) -> bool:
+    return needs_account(gate) or gate.otherwise is not None
+
+
 def judge(path: str, function: t.Function, story: Story, answers: list[Answer]) -> Gate:
     """Who can be the visitor after this? Only its answers that are somebody count."""
     answers = [a for a in answers if not w.NOBODY.search(w.words(a.node))]
-    known = [a.gate for a in answers if needs_account(a.gate) or a.gate.otherwise]
+    # Whoever this function lets in is the visitor from here on: no later login stops them.
+    known = [replace(a.gate, stops_later=False) for a in answers if knows(a.gate)]
     guests, unclear = [], []
-    for a in (a for a in answers if not needs_account(a.gate) and not a.gate.otherwise):
+    for a in (a for a in answers if not knows(a.gate)):
         made_up = is_open(a.gate) and (a.gate.setting or a.made_up or known)
         (guests if made_up else unclear).append(a)
     if unclear:

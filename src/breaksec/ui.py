@@ -153,7 +153,7 @@ class Screen:
         for who, heading, group in report.door_sections(doors):
             style = f"bold {colours.get(who, 'magenta')}"
             self.console.print(_safe(f"{heading} ({len(group)})", style))
-            for indent, row in report.section_rows(who, group):
+            for indent, row in report.section_rows(group):
                 if isinstance(row, Door):
                     self._door(row, indent)
                 else:
@@ -166,7 +166,7 @@ class Screen:
 
     def _door(self, door: Door, indent: int) -> None:
         what = "" if door.does is Does.SHOWS else f"{door.does} data"
-        name = _safe(report.door_mark(door) + printable_name(report.door_name(door)))
+        name = _safe(printable_name(report.door_name(door)))
         self.console.print(Text.assemble(" " * indent, name, "  ", (what, "dim")))
         if door.look:
             place = _safe(report.door_place(door), "cyan")
