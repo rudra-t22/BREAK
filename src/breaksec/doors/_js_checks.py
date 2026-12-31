@@ -23,6 +23,8 @@ from itertools import islice
 from breaksec.checks.auth._routes import definitions, split
 from breaksec.checks.auth._t01_access import (
     _FOR_EVERYONE,
+    LOGS_IN,
+    SESSION_KEY,
     first_change,
     halts,
     not_awaited,
@@ -210,6 +212,20 @@ _ASSIGNED = re.compile(
 )
 _AWAIT = re.compile(r"[\s(!]*(?:await\s+)?[\s(]*(?:(?:Number|String|Boolean)\()?(?:await\s+)?")
 _QUERY = re.compile(r"(?i)[\"'`]\s{0,99}select\s|\.find\w{0,20}\(|\.select\(|\.get\(")
+# .eq("id", ...), .match({ ... }): without one, the database's own rules pick the row
+_PICKS_ROW = re.compile(r"\.(?:eq|match|filter|in|or|contains)\(")
+_SENT_BY_CALLER = re.compile(
+    r"\breq(?:uest)?\??\.(?:body|query|params|headers|cookies|json|formData|nextUrl|data)\b"
+    r"|\bsearchParams\b|\bformData\b|\bcookies\(\)"
+)
+_EXPORTED = re.compile(
+    r"\bexport\s+(?:default\s+)?(?:const\s+\w+\s?=\s?)?(?:async\s*)?(?:function\s*\w*\s?)?\($"
+)
+# const user = await getUserFromRequest(request), also when its code is not in the project
+_FROM_REQUEST = re.compile(
+    r"\b(?:get|require|verify|current)\w{0,20}(?:User|Session|Auth)\w{0,20}"
+    r"\(\s?(?:req|request|ctx|c|event)?\s?\)"
+)
 _OWN_ID = re.compile(
     r"(?:(?<![a-z_])_?(?:id|uid|sub)[\"'`]?\s*[:,=]\s*|\bfindBy(?:Id|Pk)\w*\(\s*|\.doc\(\s*)$"
 )
@@ -479,8 +495,25 @@ class Scope:
             return min(level, Pass.WEAK)
         if any(map(_EVERYONES_ROLE.fullmatch, roles)):
             return max(level, Pass.WEAK)
-        is_somebody = level >= Pass.ACCOUNT or _QUERY.search(self._root(holder))
+        is_somebody = level >= Pass.ACCOUNT or self._own_row(holder)
         return Pass.CERTAIN if is_somebody else Pass.UNKNOWN
+
+    def _own_row(self, holder: str) -> bool:
+        """Is this a row of the database, and did the visitor's own session choose which one?"""
+        root = re.match(r"\W*(\w+)", holder)
+        value = self.value(root[1]) if root else None
+        text = self.code[slice(*value)] if value else self._root(holder)
+        if not _QUERY.search(text):
+            return False
+        # An id that a cookie, a header or the body merely says chooses nothing
+        if value and any(not self._sent(a, b) for a, b in self.visitors_in(*value)):
+            return True
+        for found in islice(_NAME.finditer(text), 40):  # [user.id]: where does `user` come from?
+            if _FROM_REQUEST.search(self.origin(found[0].partition(".")[0])):
+                return True
+        if SESSION_KEY.search(text) or LOGS_IN.search(self.code, self.start, self.end):
+            return True
+        return ".from(" in text and not _PICKS_ROW.search(text)
 
     def _claimed(self, text: str) -> bool:
         return any(_CLAIMED.search(t) or _FROM_FORM.match(t) for t in (text, self._root(text)))
@@ -599,7 +632,10 @@ class Scope:
         if call and call[1] and (level := self._proves(call[1], start, end, True)):
             return min(level, Pass.ACCOUNT)
         if _QUERY.search(text):  # `select ... where token = ...`: the database knows whose it is
-            for at, _ in self.visitors_in(start, end, cookies=True):
+            keyed = SESSION_KEY.search(text)
+            for at, stop in self.visitors_in(start, end, cookies=True):
+                if not keyed and self._sent(at, stop):
+                    continue  # an id from a cookie or header: the caller picks the row
                 if _OWN_ID.search(self.code[max(at - 60, start) : at]) or _PEOPLE.search(text):
                     return Pass.ACCOUNT
         is_login = _COOKIE.search(text) and _LOGIN_WORD.search(text)
@@ -609,12 +645,33 @@ class Scope:
         """withUser(async (req, user) => ...), onCall(async ({ auth, data }) => ...)"""
         if name in self.given or not _GIVEN_NAME.fullmatch(name):
             return name in self.given
+        if f"!{name}" in self.given or self._action_argument(name, at):
+            return False
         for _, _, opener in around(self.source, at, self.start):
             head = self.bare[max(opener - 300, self.start) : opener]
             arrow = re.search(r"\(([^()]*)\)[^()]*$", head) if self.bare[opener] == "{" else None
             if arrow and re.search(rf"\b{re.escape(name)}\b", arrow[1]):
                 return True
         return False
+
+    def _action_argument(self, name: str, at: int) -> bool:
+        """wipe(userId) in a "use server" file: whoever calls the action chooses the value."""
+        for _, _, opener in around(self.source, at, self.start):
+            if self.bare[opener] != "{":
+                continue
+            head = self.bare[max(opener - 300, 0) : opener]
+            arrow = re.search(r"\(([^()]*)\)[^()]*$", head)
+            if arrow and re.search(rf"\b{re.escape(name)}\b", arrow[1]):
+                server = "use server" in self.code[:2000] + self.code[opener : opener + 80]
+                return server and bool(_EXPORTED.search(head[: arrow.start() + 1]))
+        return False
+
+    def _sent(self, start: int, end: int) -> bool:
+        """Is this value plainly something that the caller sent?"""
+        name = _NAME.match(self.bare, _AWAIT.match(self.bare, start).end(), end)
+        root = name[0].partition(".")[0] if name else ""
+        texts = self.code[start:end], self.origin(root) if root else ""
+        return any(map(_SENT_BY_CALLER.search, texts)) or self._action_argument(root, start)
 
     def visitors_in(self, start: int, end: int, cookies: bool = False) -> Iterator[Span]:
         """Where the visitor is named: `user.id`, `session.user.email`, `userId`."""
@@ -665,6 +722,8 @@ class Scope:
                 names.update(re.match(r"\W*(\w*)", self.code[a:b])[1] for a, b in inside)
             elif self.is_who(*value):  # a parameter `user`, or `{ user, id }: Auth`
                 names.update(re.findall(r"\w+" if text[:1] == "{" else r"^\w+", text))
+            elif self._sent(*value):
+                names.update(f"!{word}" for word in re.findall(r"^\w+", text))
         return frozenset(names)
 
     def asks_about(self, name: str, start: int, end: int) -> bool:

@@ -76,6 +76,15 @@ _ADMIN_COOKIE = re.compile(  # `if (!isAdmin)`, where isAdmin is such a value
 _LOGIN_VALUE = re.compile(r"(?i)cookie|session|token|passw|secret")
 _USER_ID_COOKIE = re.compile(r"(?i)cookie[^;\n]{0,60}[\"'](?:user[_-]?id|uid|user|email)[\"']")
 
+# --- Whose row is it? ---
+_DB_LOOKUP = re.compile(r"(?i)\.find\w{0,20}\(|\.select\(|\.doc\(|[\"'`]\s{0,99}select\s")
+# A lookup by a secret that only its owner has, or the sign-in form's password test
+SESSION_KEY = re.compile(r"(?i)session|token")
+LOGS_IN = re.compile(r"\bcompare(?:Sync)?\(|\bverifyPassword\(|\bbcrypt\.|\bargon2\.")
+_VERIFIED_USER = re.compile(
+    r"(?:req|request|ctx|context|event|locals)[?!]?\.(?:auth|user|session)\b"
+)
+
 # --- What happens next ---
 _REFUSES = re.compile(
     r"\b(?:return|throw|redirect|permanentRedirect|notFound|forbidden|unauthorized)\b"
@@ -292,17 +301,20 @@ class Access:
 
     def __init__(self, repo: Repo) -> None:
         self.repo = repo
-        self._known: dict[tuple[str, int], Level] = {}
+        self._known: dict[tuple[str, int, frozenset[str]], Level] = {}
 
-    def level(self, path: str, start: int, end: int, depth: int = 0) -> Level:
-        """The strictest check in this part of a file. `depth` counts helpers in helpers."""
-        key = (path, start)
+    def level(
+        self, path: str, start: int, end: int, depth: int = 0, given: frozenset[str] = frozenset()
+    ) -> Level:
+        """The strictest check in this part of a file. `depth` counts helpers in helpers, and
+        `given` names the parameters that receive values from the caller of the app."""
+        key = (path, start, given)
         if key not in self._known:
             self._known[key] = Level.NONE  # in case two helpers call each other
-            self._known[key] = self._level(path, start, end, depth)
+            self._known[key] = self._level(path, start, end, depth, given)
         return self._known[key]
 
-    def _level(self, path: str, start: int, end: int, depth: int) -> Level:
+    def _level(self, path: str, start: int, end: int, depth: int, given: frozenset[str]) -> Level:
         source = parse(self.repo.files[path])
         text = _PATHS.sub(" ", source.code[start:end])
         if _ADMIN_WRAPPER.search(text):
@@ -315,8 +327,10 @@ class Access:
         for match in calls:
             if match.start() not in ignored:
                 by_name.setdefault(match[1] or match[2], []).append(match.start())
+        judge = _Judge(self, path, start, end, depth, given)
         for name in sorted(by_name):
-            level = self.helper(path, start, name, depth)
+            sent = self.sent_to(judge.request, path, by_name[name][0], name)
+            level = self.helper(path, start, name, depth, sent)
             if level > max(found, Level.UNCLEAR):
                 if not any(
                     self._counts(path, name, at, start, end, changes) for at in by_name[name][:20]
@@ -327,7 +341,6 @@ class Access:
             for used in _MIDDLEWARE.finditer(source.bare, start, end):
                 for name in _NAME.findall(used[1]):
                     found = max(found, self.helper(path, start, name, depth))
-        judge = _Judge(self, path, start, end, depth)
         for pattern in (_CHOOSES, _AUTHORIZED, *([_ANSWERS] if depth else [])):
             for match in pattern.finditer(source.code, start, end):
                 found = max(found, judge.condition(match.start(1), match.end(1)))
@@ -348,7 +361,24 @@ class Access:
         other = parse(self.repo.files[helper[0]])
         return not not_awaited(other, helper[1].start, source, at)
 
-    def helper(self, path: str, start: int, name: str, depth: int) -> Level:
+    def sent_to(self, request: Request, path: str, at: int, name: str) -> frozenset[str]:
+        """The parameters of a helper that get a value from the request: isAdmin(body.id)"""
+        from breaksec.checks.auth._routes import split  # that file imports this one
+
+        source = parse(self.repo.files[path])
+        helper = find_declaration(self.repo, path, name)
+        opener = source.bare.find("(", at, at + 100)
+        if not helper or opener < 0 or source.bare[at] == "<":
+            return frozenset()
+        other = parse(self.repo.files[helper[0]])
+        first = other.bare.find("(", helper[1].start)
+        pairs = zip(split(source, opener), split(other, first), strict=False) if first >= 0 else ()
+        sent = [other.code[a:b] for (value, _), (a, b) in pairs if request.follows(value)]
+        return frozenset(word for text in sent for word in re.findall(r"^\s*(\w+)", text))
+
+    def helper(
+        self, path: str, start: int, name: str, depth: int, given: frozenset[str] = frozenset()
+    ) -> Level:
         """Judge a function or component by its code, or else by its name."""
         level = Level.NONE
         helper = find_declaration(self.repo, path, name) if depth < 5 else None
@@ -357,7 +387,7 @@ class Access:
             if (file, piece.start) == (path, start):
                 return level  # its own name
             if not parse(self.repo.files[file]).is_client:
-                level = self.level(file, piece.start, piece.end, depth + 1)
+                level = self.level(file, piece.start, piece.end, depth + 1, given)
         if level is Level.NONE and _WHO_NAME.match(name):
             return Level.SIGNED_IN
         return Level.ADMIN if level is Level.NONE and _GUARD_NAME.match(name) else level
@@ -366,10 +396,13 @@ class Access:
 class _Judge:
     """Judges the conditions in one function."""
 
-    def __init__(self, access: Access, path: str, start: int, end: int, depth: int) -> None:
+    def __init__(
+        self, access: Access, path: str, start: int, end: int, depth: int, given: frozenset[str]
+    ) -> None:
         self.access, self.path, self.start, self.depth = access, path, start, depth
+        self.end = end
         self.source = parse(access.repo.files[path])
-        self.request = Request(self.source, start, end, fakeable=True)
+        self.request = Request(self.source, start, end, fakeable=True, given=given)
         self.known: dict[int, Level] = {}
 
     def if_statement(self, opener: int, end: int) -> Level:
@@ -407,7 +440,7 @@ class _Judge:
         text = _PATHS.sub(" ", self.source.code[start:end])
         if _SECRET.search(text):
             return Level.ADMIN
-        claimed, ours, origins = False, [], text
+        claimed, ours, origins, at_name = False, [], text, {}
         for match in _NAME.finditer(self.source.bare, start, end):
             name, at = match[0], self.request.values.get(match[0])
             if self.request.follows(match.start()):
@@ -415,6 +448,7 @@ class _Judge:
                 origins += self.source.code[at : self.source.statement_end(at, 200)] if at else ""
             elif name not in _KEYWORDS:
                 ours.append((name, at))
+                at_name[name] = match.start()
         if claimed and not ours:  # only compared with text in the code
             says_admin = _CLAIM.search(text) and "==" in text and "passw" not in text.lower()
             if says_admin or _ADMIN_COOKIE.search(origins):
@@ -424,10 +458,13 @@ class _Judge:
             return Level.FAKEABLE  # looks up the user whose id is in a plain cookie
         found = Level.NONE
         for name, at in ours if steps < 5 else ():
-            if at:
+            if at and _ADMIN_WORD.search(text) and self._chosen_by_caller(at):
+                level = Level.FAKEABLE
+            elif at:
                 level = self.condition(at, self.source.statement_end(at), steps + 1)
             else:
-                level = self.access.helper(self.path, self.start, name, self.depth)
+                sent = self.access.sent_to(self.request, self.path, at_name[name], name)
+                level = self.access.helper(self.path, self.start, name, self.depth, sent)
             found = max(found, level)
         if found is Level.FAKEABLE:
             return found
@@ -439,6 +476,21 @@ class _Judge:
         if Level.UNCLEAR <= found <= Level.SIGNED_IN and _asks_for_more(text):
             return Level.ADMIN
         return found
+
+    def _chosen_by_caller(self, at: int) -> bool:
+        """Does the request choose which row of the database is read here?"""
+        source, stop = self.source, self.source.statement_end(at, 500)
+        text = source.code[at:stop]
+        if not _DB_LOOKUP.search(text) or SESSION_KEY.search(text):
+            return False
+        if LOGS_IN.search(source.code, self.start, self.end):
+            return False
+        return any(
+            self.request.follows(found.start())
+            and not source.bare[found.end() :][:3].lstrip().startswith(":")  # a key: { id: ... }
+            and not _VERIFIED_USER.match(source.code, found.start())
+            for found in _NAME.finditer(source.bare, at, stop)
+        )
 
 
 def _asks_for_more(text: str) -> bool:
