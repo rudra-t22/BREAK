@@ -161,7 +161,7 @@ def fastapi(check: str, route: str = "user: Me", more: str = "") -> Door:
 @pytest.mark.parametrize(
     ("door", "reason", "at_least"),
     [
-        (fastapi("if user.role != 'crew':|  raise HTTPException(409)"), Reason.STATE, A),
+        (fastapi("if user.role != 'florist':|  raise HTTPException(409)"), Reason.STATE, A),
         (fastapi("if not user.sails:|  raise HTTPException(400)"), Reason.PERMISSION, A),
         (
             fastapi(

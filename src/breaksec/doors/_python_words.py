@@ -196,7 +196,7 @@ def is_secret(node: ast.expr) -> bool:
 
 
 def is_token(words: str) -> bool:
-    """Also x_reminder_key, where the word stands between underscores"""
+    """Also x_kiln_key, where the word stands between underscores"""
     return bool(TOKEN_WORD.search(words.replace("_", " _ ")))
 
 
