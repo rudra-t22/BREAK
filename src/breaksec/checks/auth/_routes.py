@@ -198,6 +198,9 @@ class Route(NamedTuple):
     handler: Span = (0, 0)  # the code that names the handler
     address_known: bool = True
     for_staff: bool = False  # below /staff, in an app that knows this role
+    # For each guard: the address that Express shows it in req.path. app.use("/api", guard) and a
+    # mounted router cut off their own part. None if we can't tell.
+    seen: tuple[str | None, ...] = ()
 
     @property
     def is_admin(self) -> bool:
@@ -250,7 +253,7 @@ def split(source: Source, opener: int) -> list[Span]:
     return parts
 
 
-def _fields(source: Source, opener: int) -> dict[str, Span]:
+def values_in(source: Source, opener: int) -> dict[str, Span]:
     """`{ preHandler: requireAdmin, handler }` -> where the value of each name is."""
     fields = {}
     for start, end in split(source, opener):
@@ -344,6 +347,13 @@ def _join(*parts: str) -> str:
 def _covers(prefix: str, url: str) -> bool:
     prefix = prefix.split("*")[0].rstrip("/")
     return url == prefix or url.startswith(prefix + "/")
+
+
+def _rest(prefix: str, url: str) -> str | None:
+    """What is left of the address in app.use(prefix, ...). None if we can't tell."""
+    if re.search(r"[:*]", prefix):
+        return None
+    return _join(url.removeprefix(prefix.rstrip("/")))
 
 
 class Routes:
@@ -634,12 +644,12 @@ class Routes:
             for handlers in islice(_HANDLERS.finditer(source.bare, match.end()), 5):
                 before = _MIDDLEWARE.search(source.bare, match.end(), handlers.start())
                 guards = self._guards(path, [(before.end(), before.end() + 1)]) if before else []
-                for method, handler in _fields(source, handlers.end()).items():
+                for method, handler in values_in(source, handlers.end()).items():
                     if not _METHOD.fullmatch(method):
                         continue
                     own = []
                     if source.bare[handler[0]] == "{":  # POST: { middleware, handler }
-                        fields = _fields(source, handler[0])
+                        fields = values_in(source, handler[0])
                         own = self._guards(
                             path, [fields["middleware"]] if "middleware" in fields else []
                         )
@@ -713,7 +723,7 @@ class Routes:
         if verb == "openapi":
             return any(self._is_function(path, part) for part in parts[1:])
         if verb == "route" and source.bare[parts[0][0]] == "{":  # route({ url, handler })
-            return "handler" in _fields(source, parts[0][0])
+            return "handler" in values_in(source, parts[0][0])
         if verb == "on":  # on("DELETE", "/x", handler), but socket.on("message", handler)
             if len(parts) < 2 or not _METHOD.search(source.code[slice(*parts[0])]):
                 return False
@@ -781,7 +791,7 @@ class Routes:
         source = parse(self.repo.files[path])
         text = source.bare[slice(*part)]
         if text.startswith("{"):
-            return "handler" in _fields(source, part[0])
+            return "handler" in values_in(source, part[0])
         if text.startswith("["):
             inside = split(source, part[0]) if depth < 2 else []
             return any(self._is_function(path, p, depth + 1) for p in inside)
@@ -876,7 +886,7 @@ class Routes:
                     self._seen.add((path, opener))
             elif fastify:
                 self._seen.add((path, opener))
-                fields = _fields(source, parts[0][0])
+                fields = values_in(source, parts[0][0])
                 if "handler" in fields and "url" in fields:
                     method = re.search(
                         r"[A-Z]{3,6}", source.code[slice(*fields.get("method", (0, 0)))]
@@ -899,7 +909,7 @@ class Routes:
                     continue
                 handler = parts[-1]
                 if source.bare[handler[0]] == "{":  # get("/x", { preHandler, handler })
-                    handler = _fields(source, handler[0]).get("handler", handler)
+                    handler = values_in(source, handler[0]).get("handler", handler)
                     guards = self._guards(path, parts)
                 else:
                     guards = self._guards(path, parts[:-1])
@@ -965,7 +975,7 @@ class Routes:
             self._lists[listed] = self._list_of(source, listed[1])
         entries = self._lists[listed]
         for entry in entries:
-            values = _fields(source, entry)
+            values = values_in(source, entry)
             url = None
             if fields[0] in values and fields[1] in values:
                 url = self._address(path, values[fields[0]])
@@ -1000,7 +1010,7 @@ class Routes:
             if source.bare[start] == "[":
                 found += self._guards(path, split(source, start))
             elif source.bare[start] == "{":
-                fields = _fields(source, start)
+                fields = values_in(source, start)
                 found += self._guards(path, [fields[hook] for hook in _HOOKS if hook in fields])
             else:
                 found.append((path, start, end))
@@ -1079,12 +1089,14 @@ class Routes:
         found: set[tuple[str, tuple[Place, ...], bool]] = set()
         followed, left_out = 0, False  # left_out: there are ways that we don't follow
         # (router, position in its file, address so far, checks so far, routers passed)
-        todo = [(router, start, url, guards, (router,))]
+        todo = [(router, start, url, [(guard, "") for guard in guards], (router,))]
         while todo:
             place, at, url, guards, passed = todo.pop()
             url = _join(url)
+            # Each check comes with the address that it sees. "" for the checks of the route itself
+            guards = [(guard, url if seen == "" else seen) for guard, seen in guards]
             uses = [u for u in self._uses.get(place, []) if u.start < at and _covers(u.url, url)]
-            earlier = (guard for use in uses for guard in use.guards)
+            earlier = ((guard, _rest(u.url, url)) for u in uses for guard in u.guards)
             guards = list(islice(chain(earlier, guards), MAX_GUARDS))
             url = _join(self._bases.get(place, ""), url)
             mounts = [
@@ -1099,7 +1111,7 @@ class Routes:
                         parent,
                         use.start,
                         _join(use.url, url),
-                        (use.guards + guards)[:MAX_GUARDS],
+                        ([(guard, url) for guard in use.guards] + guards)[:MAX_GUARDS],
                         (*passed, parent),
                     )
                     for parent, use, _ in reversed(mounts)
@@ -1113,7 +1125,8 @@ class Routes:
             loose = place in self._plain or place in self._plugins - self._made or "@" in place[1]
             if loose and place not in self._parents:
                 self._homeless.add((path, start))  # still listed, at its own address
-            way = url, tuple(guards), address_known and not mounts  # deeper: address unknown
+            checks = tuple(guard for guard, _ in guards)
+            way = url, checks, address_known and not mounts  # deeper: address unknown
             if way in found:  # the same function mounted the router twice
                 continue
             found.add(way)
@@ -1127,6 +1140,7 @@ class Routes:
                 handler=handler,
                 address_known=way[2],
                 for_staff=is_staff_area(self.repo, url),
+                seen=tuple(seen for _, seen in guards),
             )
         self._lost[path] += left_out
 

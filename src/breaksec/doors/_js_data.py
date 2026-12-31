@@ -18,8 +18,9 @@ from breaksec.checks.auth._t02_database import queries
 from breaksec.checks.auth._t02_sql import sql_queries
 from breaksec.checks.auth.t02_object_owner import _skips_rls
 from breaksec.doors._door import Does
-from breaksec.doors._js_checks import Checks, Pass, Place, Scope
+from breaksec.doors._js_checks import Checks, Place, Scope
 from breaksec.doors._js_code import Span, expression_end
+from breaksec.doors._js_pass import Pass
 
 _NO, _SELF, _MINE = 0, 1, 2  # is the visitor in it: no, only their own account, yes
 _ANY_TABLE = "*"

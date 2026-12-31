@@ -30,21 +30,15 @@ from breaksec.checks.auth._t01_code import (
     parse,
 )
 from breaksec.checks.auth._t01_middleware import _MATCHER, _TEXT, matcher_covers
-from breaksec.doors._door import Does, Door, Opens
-from breaksec.doors._js_checks import Checks, Pass, Place
+from breaksec.doors._door import Does, Door, Opens, Reason, Why
+from breaksec.doors._js_address import Visit
+from breaksec.doors._js_checks import Checks, Place
 from breaksec.doors._js_code import Span
 from breaksec.doors._js_data import Data
+from breaksec.doors._js_pass import Pass, Proof, because, both, least, opens, others, reasons
 from breaksec.models import Repo
 from breaksec.safety import MAX_FILE_BYTES, is_test_code
 
-_OPENS = {
-    Pass.ANYONE: Opens.EVERYONE,
-    Pass.WEAK: Opens.UNSURE,
-    Pass.ACCOUNT: Opens.ACCOUNT,
-    Pass.UNKNOWN: Opens.UNSURE,
-    Pass.OWNER: Opens.ACCOUNT,
-    Pass.CERTAIN: Opens.CERTAIN,
-}
 _METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 _NEXT_FILE = re.compile(r"(?:src/)?(app|pages)/((?:[^@]*/)?)([^/@]+)\.(?:tsx|ts|jsx|js|mjs|mdx)$")
 _MIDDLEWARE = [f"{a}{b}.{c}" for a in ("", "src/") for b in ("middleware", "proxy")
@@ -153,25 +147,27 @@ class _Doors:
         return list(dict.fromkeys(found))
 
     def door(
-        self, name: str, kind: str, path: str, at: int, places: list[Place], *others: Pass,
+        self, name: str, kind: str, path: str, at: int, places: list[Place], *before: Proof,
         skip: tuple[Span, ...] = (),
     ) -> Door:  # fmt: skip
-        """Judge the code in these places. `others`: checks that run before it."""
+        """Judge the code in these places. `before`: checks that run before it."""
         own = [self.checks.wall(place, skip=skip) for place in places]
         does, personal, ruled = self.data.behind(places, skip)
-        level = max([*own, *others], default=Pass.ANYONE)
+        level = both(*before, *own)
         personal = personal or Pass.OWNER in own
-        if ruled and level is Pass.ANYONE and does is not Does.READS:
-            level = Pass.WEAK  # the door is open, but the database has its own rules
         line = parse(self.repo.files[path]).line(at)
-        return Door(name, kind, _OPENS[level], does, path, line, personal and does != Does.SHOWS)
+        if ruled and level is Pass.ANYONE and does is not Does.READS:
+            # The door is open, but the database has its own rules.
+            level = because(Pass.WEAK, Why(Reason.SETTINGS, path, line))
+        return _door(level, name, kind, does, path, line, personal and does != Does.SHOWS)
 
-    def browser_door(self, name: str, path: str, start: int, end: int, level: Pass) -> Door:
+    def browser_door(self, name: str, path: str, start: int, end: int, level: Proof) -> Door:
         """The visitor's own browser runs this page, so its checks only hide things."""
         source = parse(self.repo.files[path])
-        if level is Pass.ANYONE and _BROWSER_CHECK.search(source.code, start, end):
-            level = Pass.WEAK
-        return Door(name, "page", _OPENS[level], Does.SHOWS, path, source.line(start))
+        found = _BROWSER_CHECK.search(source.code, start, end)
+        if level is Pass.ANYONE and found:
+            level = because(Pass.WEAK, Why(Reason.CHECK, path, source.line(found.start())))
+        return _door(level, name, "page", Does.SHOWS, path, source.line(start))
 
     # --- Next.js ---
 
@@ -239,7 +235,7 @@ class _Doors:
         if places and not source.is_client:
             yield self.door(url, "page", path, at, places, *before)
         else:
-            yield self.browser_door(url, *shown, max(before))
+            yield self.browser_door(url, *shown, both(*before))
 
     def _handlers(self, folder: str, path: str, url: str) -> Iterator[Door]:
         """GET, POST... in a route.ts"""
@@ -254,7 +250,8 @@ class _Doors:
                 places = self._exported(path, name, origin)
                 origin = origin or source.imports.get(name, ("", ""))[1]
                 is_lost = not places and origin.startswith((".", "@/", "~/"))
-                unknown = Pass.WEAK if is_lost else Pass.ANYONE  # a file that BREAK can't find
+                lost = Why(Reason.MISSING, path, source.line(at), name)  # BREAK can't find the file
+                unknown = because(Pass.WEAK, lost) if is_lost else Pass.ANYONE
                 yield self.door(f"{method} {url}", "address", path, at, places, before, unknown)
             else:
                 file, name = exported_by(self.repo, path, method)  # export * from "./x"
@@ -344,7 +341,7 @@ class _Doors:
             else:
                 self.unread.add(path)
 
-    def _layouts(self, path: str) -> Pass:
+    def _layouts(self, path: str) -> Proof:
         """The strictest check in the layouts above a page in app/."""
         found = [Pass.ANYONE]
         for parent in list(PurePosixPath(path).parents)[:30]:
@@ -352,9 +349,9 @@ class _Doors:
                 source = parse(self.repo.files.get(layout, ""))
                 if not source.is_client:
                     found += [self.checks.wall((layout, *p)) for p in default_export(source)]
-        return max(found)
+        return both(*found)
 
-    def _middleware(self, folder: str, url: str) -> Pass:
+    def _middleware(self, folder: str, url: str) -> Proof:
         """What middleware.ts (or proxy.ts) asks of the visitors of this address."""
         path = next((folder + n for n in _MIDDLEWARE if folder + n in self.repo.files), None)
         source = parse(self.repo.files.get(path, ""))
@@ -365,14 +362,16 @@ class _Doors:
             texts = _TEXT.findall(source.code[config.end() : stop])
             covers = {matcher_covers(text, u) for text in texts for u in urls}
             if texts and True not in covers:
-                return Pass.WEAK if None in covers else Pass.ANYONE
+                why = Why(Reason.ADDRESS, path, source.line(config.start()))
+                return because(Pass.WEAK, why) if None in covers else Pass.ANYONE
         places = [(p.start, p.end) for p in source.pieces if p.name in ("middleware", "proxy")]
-        found = [self.checks.wall((path, *place), "guard", url)
+        found = [self.checks.wall((path, *place), "guard", Visit(url, url))
                  for place in dict.fromkeys(places + default_export(source))]  # fmt: skip
-        level = max(found, default=Pass.ANYONE)
+        level = both(*found)
         by_auth = re.search(r"next-auth/middleware|\bauth as |= auth;", source.code)
         if level is Pass.ANYONE and by_auth and "redirect(" not in source.code:
-            return Pass.WEAK  # next-auth decides, with settings in another file
+            # next-auth decides, with settings in another file.
+            return because(Pass.WEAK, Why(Reason.SETTINGS, path, source.line(by_auth.start())))
         return level
 
     # --- Express, Hono, Fastify, and the server routes and functions of TanStack Start ---
@@ -392,12 +391,20 @@ class _Doors:
                         yield self.door(piece.name, "action", path, piece.start, [(path, *span)])
 
     def _route(self, route: Route) -> Door:
-        guards = [self.checks.guard(*guard) for guard in route.guards]
+        method = route.method if route.method in _METHODS else ""
+        seen = route.seen or [None] * len(route.guards)
+        guards = [
+            self.checks.guard(*guard, Visit(route.url, address, method))
+            for guard, address in zip(route.guards, seen, strict=True)
+        ]
         name = f"{route.method.replace('ALL', 'ANY')} {route.url}"
         places = [(file, piece.start, piece.end) for file, piece in route.handlers[:1]]
         text = parse(self.repo.files[route.path]).bare[slice(*route.handler)].strip()
         if not places and re.fullmatch(r"[\w.]+", text):
-            guards.append(Pass.WEAK)  # BREAK can't find the handler, so it can't see its checks
+            # BREAK can't find the handler, so it can't see its checks.
+            line = parse(self.repo.files[route.path]).line(route.handler[0])
+            why = Why(Reason.MISSING, route.path, line, text.rpartition(".")[2])
+            guards.append(because(Pass.WEAK, why))
         return self.door(name, "address", route.path, route.start, places, *guards)
 
     # --- Functions in the cloud ---
@@ -444,7 +451,9 @@ class _Doors:
             url = "/" + "/".join(p.rstrip("_") for p in parts if p and p[0] not in "_(")
             shown = source.by_name.get(component[1])
             start = shown.start if shown else component.start()
-            level = Pass.WEAK if guarded & {*above, (folder, address)} else Pass.ANYONE
+            why = Why(Reason.CHECK, path, source.line(start))
+            is_guarded = guarded & {*above, (folder, address)}
+            level = because(Pass.WEAK, why) if is_guarded else Pass.ANYONE
             yield self.browser_door(url, path, start, start, level)
 
     def _router(self, path: str) -> Iterator[Door]:
@@ -478,7 +487,8 @@ class _Doors:
             pages = [name for name in names if name != "Route"]
             if address and pages and pages[-1] != "Navigate":
                 place = self._component(path, pages[-1]) or (path, start, start)
-                level = Pass.WEAK if guarded else Pass.ANYONE
+                why = Why(Reason.CHECK, path, source.line(start))
+                level = because(Pass.WEAK, why) if guarded else Pass.ANYONE
                 yield self.browser_door("/" + url.strip("/"), *place, level)
 
     def _component(self, path: str, name: str) -> Place | None:
@@ -489,6 +499,21 @@ class _Doors:
             shown = default_export(parse(self.repo.files[target])) if target else []
             return (target, *shown[0]) if shown else (file, start, end)
         return None
+
+
+def _door(
+    level: Proof, name: str, kind: str, does: Does, path: str, line: int, personal: bool = False
+) -> Door:
+    """If it is not sure who can open the door, then also what BREAK does know, and why it stops."""
+    who = opens(level)
+    if who is not Opens.UNSURE:
+        return Door(name, kind, who, does, path, line, personal)
+    level = because(level, Why(Reason.CHECK, path, line))
+    for_others = others(level)
+    otherwise = None if for_others is None else least(for_others)
+    return Door(
+        name, kind, who, does, path, line, personal, least(level), reasons(level), otherwise
+    )
 
 
 def _export_lists(source: Source) -> dict[str, tuple[int, str, str | None]]:
