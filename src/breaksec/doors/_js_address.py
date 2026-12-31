@@ -22,26 +22,39 @@ class Visit(NamedTuple):
     url: str = ""
     seen: str | None = None  # Express: what req.path is here, inside a mounted router
     method: str = ""  # "" if BREAK doesn't know it
+    next: bool = False  # middleware.ts of Next.js
+    plain: bool = False  # somebody who writes the address the ordinary way: /login, not /LOGIN
 
 
-_TEXT = re.compile(r"[\"'`](?:([A-Z]{3,7}) )?(/[^\"'`\n]{0,200})[\"'`]")
+class Entry(NamedTuple):
+    """One address in a rule, as a pattern: "/login" is ^/login$"""
+
+    pattern: str
+    flags: str = ""
+
+
+_TEXT = re.compile(r"\"([^\"\\\n]{0,200})\"|'([^'\\\n]{0,200})'|`([^`\\\n$]{0,200})`")
 _PATTERN = re.compile(  # /^\/public/i
-    r"(?<![\w)\]/*<\"'`])/(?![*/])((?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n]){0,200}\]|[^/\\\n\[]){1,300})/([a-z]{0,5})"
+    r"/(?![*/])((?:\\[^\n]|\[(?:\\[^\n]|[^\]\\\n]){0,200}\]|[^/\\\n\[]){1,300})/([a-z]{0,5})"
 )
-_PARAMETER = re.compile(r":\w+(?:\([^()]*\))?[?*+]?|\[[^\]/]*\]|\*")
+_PARAMETER = re.compile(r":\w+(?:\([^()]*\))?(?:[?*+](?!\*))?|\[[^\]/]*\]|\*")
 # These stand for what the visitor chooses: one part, such as :id, or all the rest, for a *
 _ANY, _REST = "\0", "\1"
-_MAX_STEPS = 20_000
+_QUERY = "?*"  # behind the address in req.url: ?a=1, or whatever the visitor writes there
+_MAX_STEPS = 20_000  # for one pattern and one address
+_MAX_ALL_STEPS = 1_500_000  # for a whole repo
 
 
-def texts_in(code: str) -> list[tuple[str, str]]:
-    """(method or "", address) of each address in this code"""
-    return _TEXT.findall(_PATTERN.sub(" ", code))  # the "/" in a pattern is no address
+def text_in(code: str) -> str | None:
+    """The text between the quotes, if this is one text and nothing else"""
+    found = _TEXT.fullmatch(code.strip())
+    return next(part for part in found.groups() if part is not None) if found else None
 
 
-def patterns_in(code: str) -> list[tuple[str, str]]:
-    """(pattern, its flags) of each regular expression in this code"""
-    return _PATTERN.findall(code)
+def pattern_in(code: str) -> Entry | None:
+    """The pattern, if this is one regular expression and nothing else"""
+    found = _PATTERN.fullmatch(code.strip())
+    return Entry(*found.groups()) if found else None
 
 
 def _matters(url: str) -> bool:
@@ -79,16 +92,64 @@ def together(answers: list[bool | None]) -> bool | None:
     return None if None in answers else False
 
 
-def fits(pattern: str, flags: str, url: str) -> bool | None:
-    """Does this regular expression match the address? None: not sure, or too difficult."""
-    if "i" in flags:
-        if re.search(r"\\[A-Z]", pattern):  # \D would become \d
+class Reader:
+    """Compares addresses with the patterns of one repo, and stops when it becomes too much work."""
+
+    def __init__(self) -> None:
+        self.steps = 0
+
+    def fits(self, pattern: str, flags: str, url: str, query: bool = False) -> bool | None:
+        """Does this regular expression match the address? None: not sure, or too difficult.
+        `query`: the visitor can write anything behind it, as in /crates?a=/public"""
+        if set(flags) - set("ius"):  # with "g", the same test can say yes and then no
             return None
-        pattern, url = pattern.lower(), url.lower()
-    try:
-        return _Pattern(url).search(pattern)
-    except _TooDifficult:
-        return None
+        if "i" in flags:
+            if re.search(r"\\[A-Z]", pattern):  # \D would become \d
+                return None
+            pattern, url = pattern.lower(), url.lower()
+        if self.steps > _MAX_ALL_STEPS:
+            return None
+        reading = _Pattern(url, query)
+        try:
+            return reading.search(pattern)
+        except _TooDifficult:
+            return None
+        finally:
+            self.steps += reading.steps
+
+    def covers(self, entry: Entry, urls: list[str], query: bool = False) -> bool | None:
+        """Does this rule count for the address, however the visitor writes it?"""
+        start = _FIXED_START.match(entry.pattern)  # quick: most addresses begin with other letters
+        if start and "|" not in entry.pattern:
+            text = re.sub(r"\\(.)", r"\1", start[1]).lower()
+            fixed = _PARAMETER.split(urls[0], maxsplit=1)[0].lower()
+            if text[: len(fixed)] != fixed[: len(text)]:
+                return False
+        found = {self.fits(*entry, url) for url in urls}
+        if query:
+            found.add(self.fits(*entry, urls[0], True))
+        return found.pop() if len(found) == 1 else None
+
+
+# The letters at the start of ^\/admin\/. The last one can belong to a sign such as * or ?
+_FIXED_START = re.compile(r"\^((?:\\?/|[\w-](?![*+?{]))+)")
+
+
+_LETTER = re.compile(rf"{_PARAMETER.pattern}|[a-zA-Z]")
+
+
+def spellings(url: str, ignores_case: bool, decodes: bool) -> list[str]:
+    """Other ways to write an address that open the same door. The ordinary one comes first.
+
+    Express ignores upper and lower case, and a "/" at the end. Fastify and Hono read /%61dmin as
+    /admin, but request.url still has the %61.
+    """
+    found = [url]
+    if ignores_case:
+        found += [url.upper(), url.lower(), url.title(), url.rstrip("/") + "/"]
+    if decodes:
+        found.append(_LETTER.sub(lambda m: m[0] if len(m[0]) > 1 else f"%{ord(m[0]):x}", url))
+    return list(dict.fromkeys(found))
 
 
 class _TooDifficult(Exception):
@@ -98,14 +159,17 @@ class _TooDifficult(Exception):
 class _Pattern:
     """Matches one pattern: which places in the address can we be at after each of its parts?"""
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, query: bool = False) -> None:
         self.matters = _matters(url)
+        url += _QUERY * query
         self.url = _PARAMETER.sub(lambda m: _REST if "*" in m[0] else _ANY, url)
         self.steps = 0
         self.maybe = False  # it depends on a value that the visitor chooses
 
     def search(self, pattern: str) -> bool | None:
         self.text, self.at = pattern, 0
+        # /\.css$/ also fits /notes/5.css, and many apps read the 5 in it
+        self.matters |= not pattern.startswith("^")
         ends = self._choice(set(range(len(self.url) + 1)))
         if self.at < len(self.text):  # a ")" too many
             raise _TooDifficult
@@ -168,10 +232,12 @@ class _Pattern:
         for place in places:
             here = url[place : place + 1]
             if here in (_ANY, _REST) and here:
+                if here == _ANY and allowed == "/":  # one part of an address has no "/"
+                    continue
                 if here in chosen:
                     found.add(place + 1)
                 else:  # a fixed letter instead of :id opens only that one thing
-                    self.maybe |= self.matters or allowed != re.escape(sign)
+                    self.maybe |= self.matters or here == _REST or allowed != re.escape(sign)
             elif here and re.fullmatch(allowed, here):
                 found.add(place + 1)
         return found

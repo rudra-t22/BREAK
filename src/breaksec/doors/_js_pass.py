@@ -6,7 +6,7 @@ It is a number like a `Pass`, so both can be compared with `<` and `==`.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from enum import IntEnum
 
@@ -48,7 +48,18 @@ class Unsure(int):
         return new
 
 
-Proof = Pass | Unsure
+class Member(int):
+    """MEMBER of a team that the caller names, and all names that the code has for this team"""
+
+    team: frozenset[str]
+
+    def __new__(cls, team: frozenset[str]) -> Member:
+        new = super().__new__(cls, Pass.MEMBER)
+        new.team = team
+        return new
+
+
+Proof = Pass | Unsure | Member
 _DOUBT = (Pass.WEAK, Pass.UNKNOWN)
 _MAX_REASONS = 3  # for one door. A hostile function could have thousands
 
@@ -65,6 +76,22 @@ def others(found: Proof) -> Proof | None:
 def needs_account(found: Proof) -> bool:
     """Is it sure that nobody gets here without an account (or a role, or a key)?"""
     return getattr(found, "account", False) or found >= Pass.ACCOUNT and found not in _DOUBT
+
+
+def member(team: frozenset[str] | None) -> Proof:
+    return Pass.MEMBER if team is None else Member(team)
+
+
+def for_team(
+    found: Proof, change: Callable[[frozenset[str]], frozenset[str] | Pass | None]
+) -> Proof:
+    """The same proof, but with other names for the team (or None: it is always the same team)."""
+    if isinstance(found, Member):
+        new = change(found.team)
+        return new if isinstance(new, Pass) else member(new)
+    if isinstance(inner := others(found), Member):
+        return way_in(for_team(inner, change), *_ways(found))
+    return found
 
 
 def because(found: Proof, why: Why) -> Proof:
@@ -106,6 +133,11 @@ def both(*found: Proof) -> Proof:
     if any(map(others, found)):
         ways = [way for each in found for way in _ways(each)]
         return way_in(both(*(others(each) or each for each in found)), *ways)
+    if isinstance(strictest, Member):
+        teams = [
+            each.team if isinstance(each, Member) else None for each in found if each == strictest
+        ]
+        return member(None if None in teams else frozenset().union(*teams))
     if strictest not in _DOUBT:
         return strictest
     why = [w for each in found if each in _DOUBT for w in reasons(each)]
@@ -121,6 +153,9 @@ def either(*found: Proof) -> Proof:
     if any(map(others, found)):
         ways = [way for each in found for way in _ways(each)]
         return way_in(either(*(others(each) or each for each in found)), *ways)
+    teams = [each.team for each in found if isinstance(each, Member)]
+    if easiest == Pass.MEMBER and teams:  # a member of this team, or of that one
+        return member(frozenset.intersection(*teams))
     if easiest not in _DOUBT:
         return easiest
     why = [w for each in found for w in reasons(each)]

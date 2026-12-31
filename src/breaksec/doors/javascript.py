@@ -35,7 +35,18 @@ from breaksec.doors._js_address import Visit
 from breaksec.doors._js_checks import Checks, Place
 from breaksec.doors._js_code import Span
 from breaksec.doors._js_data import Data
-from breaksec.doors._js_pass import Pass, Proof, because, both, least, opens, others, reasons
+from breaksec.doors._js_pass import (
+    Pass,
+    Proof,
+    at_most_weak,
+    because,
+    both,
+    for_team,
+    least,
+    opens,
+    others,
+    reasons,
+)
 from breaksec.models import Repo
 from breaksec.safety import MAX_FILE_BYTES, is_test_code
 
@@ -155,11 +166,20 @@ class _Doors:
         does, personal, ruled = self.data.behind(places, skip)
         level = both(*before, *own)
         personal = personal or Pass.OWNER in own
+        # A member of a team that the caller names: does the door only touch things of that team?
+        team = for_team(level, lambda team: self._of_team(places, team, skip))
+        personal = personal and opens(team) is opens(level) and others(team) == others(level)
+        level = team
         line = parse(self.repo.files[path]).line(at)
         if ruled and level is Pass.ANYONE and does is not Does.READS:
             # The door is open, but the database has its own rules.
             level = because(Pass.WEAK, Why(Reason.SETTINGS, path, line))
         return _door(level, name, kind, does, path, line, personal and does != Does.SHOWS)
+
+    def _of_team(
+        self, places: list[Place], team: frozenset[str], skip: tuple[Span, ...]
+    ) -> frozenset[str] | Pass:
+        return team if self.data.of_team(places, team, skip) else Pass.ACCOUNT
 
     def browser_door(self, name: str, path: str, start: int, end: int, level: Proof) -> Door:
         """The visitor's own browser runs this page, so its checks only hide things."""
@@ -354,20 +374,24 @@ class _Doors:
     def _middleware(self, folder: str, url: str) -> Proof:
         """What middleware.ts (or proxy.ts) asks of the visitors of this address."""
         path = next((folder + n for n in _MIDDLEWARE if folder + n in self.repo.files), None)
-        source = parse(self.repo.files.get(path, ""))
+        source, sometimes = parse(self.repo.files.get(path, "")), None
         if config := _MATCHER.search(source.code):
             opener = source.bare.find("[", config.end(), config.end() + 5)
             stop = source.pairs.get(opener) or source.statement_end(config.end())
             urls = {url, re.sub(r"^/\[[^/]*\]", "", url) or "/"}
             texts = _TEXT.findall(source.code[config.end() : stop])
             covers = {matcher_covers(text, u) for text in texts for u in urls}
+            why = Why(Reason.ADDRESS, path, source.line(config.start()))
+            if re.search(r"\b(?:has|missing)\s*:", source.bare[config.end() : stop]):
+                sometimes = why  # only for requests with (or without) some header
             if texts and True not in covers:
-                why = Why(Reason.ADDRESS, path, source.line(config.start()))
                 return because(Pass.WEAK, why) if None in covers else Pass.ANYONE
         places = [(p.start, p.end) for p in source.pieces if p.name in ("middleware", "proxy")]
-        found = [self.checks.wall((path, *place), "guard", Visit(url, url))
+        found = [self.checks.wall((path, *place), "guard", Visit(url, url, next=True))
                  for place in dict.fromkeys(places + default_export(source))]  # fmt: skip
         level = both(*found)
+        if sometimes and level:
+            return at_most_weak(level, sometimes)
         by_auth = re.search(r"next-auth/middleware|\bauth as |= auth;", source.code)
         if level is Pass.ANYONE and by_auth and "redirect(" not in source.code:
             # next-auth decides, with settings in another file.

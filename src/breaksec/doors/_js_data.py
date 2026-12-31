@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from breaksec.checks.auth._app_kind import app_of
 from breaksec.checks.auth._policies import Who, rules_for
+from breaksec.checks.auth._routes import split
 from breaksec.checks.auth._t01_code import INLINE_ACTION, parse
 from breaksec.checks.auth._t02_database import queries
 from breaksec.checks.auth._t02_sql import sql_queries
@@ -21,6 +22,7 @@ from breaksec.doors._door import Does
 from breaksec.doors._js_checks import Checks, Place, Scope
 from breaksec.doors._js_code import Span, expression_end
 from breaksec.doors._js_pass import Pass
+from breaksec.doors._js_teams import compared_with, is_tied, looked_up, seen_by_helper, values_in
 
 _NO, _SELF, _MINE = 0, 1, 2  # is the visitor in it: no, only their own account, yes
 _ANY_TABLE = "*"
@@ -80,6 +82,12 @@ _COLUMN = re.compile(
 _SECRET_KEY = re.compile(r"(?i)service_?role|secret_?key|service_?key|supabase_secret")
 MAX_HELPERS = 2  # deep
 MAX_USES = 60  # in one function; only matters in hostile files
+_EITHER = re.compile(r"\bOR\s*:|\bor\(|\.or(?:Where)?\(|\$or\b|(?i:\swhere\s[^\"'`]{0,500}\sor\s)")
+_WHERE = re.compile(r"\bwhere\s*:\s*|\.(?:where|andWhere)\s*(?=\()")
+_UPDATES = re.compile(r"\b\w*(?:[uU]pdate|[sS]et|[pP]atch|[mM]erge|[rR]eplace)\w{0,20}(?=\()")
+_MEMBER = re.compile(r"(?i)member|collaborator|participant|_users$|_access$")
+_MAX_LOOKS = 20_000  # functions, for all doors together
+_OTHER_ID = re.compile(r"(?i)(?:params\.|(?:body|query|headers)\..*(?:id|slug|key|code)$)")
 
 
 class Data:
@@ -88,6 +96,7 @@ class Data:
     def __init__(self, checks: Checks) -> None:
         self.checks, self.repo = checks, checks.repo
         self._known: dict[tuple, frozenset[Use]] = {}
+        self.looks = 0
 
     def behind(self, places: list[Place], skip: tuple[Span, ...]) -> tuple[Does, bool, bool]:
         """(the worst thing that this code does, does it use who is asking, do the database's
@@ -116,7 +125,7 @@ class Data:
         scope = self.checks.scope(place, given)
         actions = INLINE_ACTION.finditer(scope.code, scope.start + 1, scope.end)
         skip += tuple((m.start(), scope.source.pairs.get(m.start(2), m.end())) for m in actions)
-        found = {u for at, u in self._direct(scope) if not any(a <= at < b for a, b in skip)}
+        found = {u for at, *_, u in self._direct(scope) if not any(a <= at < b for a, b in skip)}
         for name, at, stop in scope.calls() if depth < MAX_HELPERS else ():
             if len(found) > MAX_USES or any(a <= at < b for a, b in skip):
                 continue
@@ -141,8 +150,90 @@ class Data:
         proves = scope.once(("answer", True, ""), lambda: scope.answer(True, ""))
         return max(proves, self.checks.wall(helper, "guard")) >= Pass.ACCOUNT
 
-    def _direct(self, scope: Scope) -> Iterator[tuple[int, Use]]:
-        """The database calls in this code itself."""
+    def of_team(self, places: list[Place], team: frozenset[str], skip: tuple[Span, ...]) -> bool:
+        """Does this code only change (or show) what belongs to the team that somebody checked?"""
+        acts = [act for place in places for act in self._acts(place, team, 0, skip)]
+        # Not the log, and not the look at the list of members itself
+        real = [(use, tied) for use, tied in acts if not _LOG.match(use.table)]
+        real = [a for a in real if a[0].does is not Does.READS or not _MEMBER.search(a[0].table)]
+        worst = [act for act in real if act[0].does in (Does.CHANGES, Does.DELETES)] or real
+        if worst:
+            return all(tied for _, tied in worst)
+        # BREAK sees no database here. Does the code use the id of something else?
+        scopes = [self.checks.scope(place) for place in places]
+        names = {name for s in scopes for name in values_in(s, s.start, s.end)}
+        return all(is_tied(name, team) for name in names if _OTHER_ID.match(name))
+
+    def _acts(
+        self, place: Place, team: frozenset[str], depth: int, skip: tuple[Span, ...] = ()
+    ) -> list[tuple[Use, bool]]:
+        """Each use of data, and is it tied to this team?"""
+        self.looks += 1
+        if self.looks > _MAX_LOOKS:
+            return [(Use(Does.DELETES, ""), False)]
+        scope = self.checks.scope(place)
+        team = compared_with(scope, team)
+        steps = [(span[0], span, (rows, use)) for at, span, rows, use in self._direct(scope)
+                 if not any(a <= at < b for a, b in skip)]  # fmt: skip
+        for name, at, stop in scope.calls() if depth < MAX_HELPERS else ():
+            if not any(a <= at < b for a, b in skip):
+                steps += [(at, (at, stop), helper) for helper in
+                          self.checks.declared(place[0], name)[:1]]  # fmt: skip
+        found: list[tuple[Use, bool]] = []
+        for _, span, step in sorted(steps, key=lambda step: step[0]):
+            if len(step) == 2:
+                rows, step = step
+                tied = self._chosen_by(scope, span, rows, step.does, team)
+                tied = tied or is_tied(self._row(scope, span), team)
+                own = step.who and step.does is Does.READS or step.who == _SELF  # their own data
+                acts = [(step, tied or own)]
+            else:
+                itself = step[0] == place[0] and step[1] <= scope.start < step[2]
+                if itself or parse(self.repo.files[step[0]]).is_client:
+                    continue
+                acts = self._acts(step, seen_by_helper(scope, *span, step, team), depth + 1)
+                if acts and self._looks_up_visitor(step):
+                    reads = Does.READS
+                    acts = [
+                        a for a in acts if a[0].does is not reads or not _PEOPLE.search(a[0].table)
+                    ]
+                tied = bool(acts) and all(tied for _, tied in acts)
+            found += acts
+            if tied:
+                team = looked_up(scope, span, team)
+            if len(found) > MAX_USES:
+                return [*found, (Use(Does.DELETES, ""), False)]
+        return found
+
+    def _chosen_by(
+        self, scope: Scope, span: Span, rows: tuple[Span, ...], does: Does, team: frozenset[str]
+    ) -> bool:
+        """Does the team decide which rows this is about? Not in `set team_id = $1 where id = $2`:
+        that moves a row of somebody else into the own team."""
+        if _EITHER.search(scope.code, *span):  # where: { OR: [{ teamId }, { id }] }
+            return False
+        found = [m.end() for m in islice(_WHERE.finditer(scope.bare, *span), 20)]
+        rows = rows or tuple(  # where: { ... }, and .where("team_id", "=", teamId)
+            (at, scope.source.pairs.get(at) or expression_end(scope.source, at, span[1]))
+            for at in found
+        )
+        parts = rows if rows and does is not Does.READS else (span,)
+        names = {name for part in parts for name in values_in(scope, *part)}
+        if not rows and does is Does.CHANGES:
+            for match in islice(_UPDATES.finditer(scope.bare, *span), 20):
+                values = split(scope.source, match.end())  # updateDoc(doc(...), { teamId })
+                if values and scope.bare[values[-1][0]] == "{":
+                    names -= values_in(scope, *values[-1])
+        return any(is_tied(name, team) for name in names)
+
+    def _row(self, scope: Scope, span: Span) -> str:
+        """The name of the value that this query is, for _js_teams.py"""
+        around = [value[0] for _, value in scope.spans if value[0] <= span[0] < value[1]]
+        return f"row {scope.path} {max(around)}" if around else ""
+
+    def _direct(self, scope: Scope) -> Iterator[tuple[int, Span, tuple[Span, ...], Use]]:
+        """The database calls in this code itself: (where, its code, the values that choose the
+        rows, what it does)"""
         source, start, end = scope.source, scope.start, scope.end
         seen: list[Span] = []
         for query in [*queries(source, start, end), *sql_queries(source, start, end)][:200]:
@@ -163,7 +254,9 @@ class Data:
                 if rule in (Who.OWNER, Who.RULE) or rule is Who.UNKNOWN and does is Does.READS:
                     who = _MINE
                 ruled = rule not in (Who.OPEN, Who.UNKNOWN)
-            yield query.start, Use(does, query.table, who, ruled)
+            rows = tuple((at, expression_end(source, at, stop)) for _, at in query.filters[:20])
+            use = Use(does, query.table, who, ruled)
+            yield query.start, (query.start, stop), rows, use
         for does, pattern in _MORE:
             for match in islice(pattern.finditer(scope.code, start, end), 50):
                 if any(a <= match.start() < b for a, b in seen):
@@ -177,7 +270,8 @@ class Data:
                     text_end = scope.bare.find(match[0][0], match.start() + 1, end)
                     stop = max(source.pairs.get(opener, stop), text_end)
                 who = self._tie(scope, max(first, start), stop, table)
-                yield match.start(), Use(does, table, _MINE if in_sql and who else who)
+                span = max(first, start), stop
+                yield match.start(), span, (), Use(does, table, _MINE if in_sql and who else who)
 
     def _skips_rules(self, scope: Scope, at: int) -> bool:
         """Is this Supabase client made with the secret key, which ignores the database's rules?"""
