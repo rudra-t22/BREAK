@@ -1,0 +1,18 @@
+{
+ "id": "crash-9d89393cb3",
+ "oracle": "crash",
+ "cause": "IndexError at checks/auth/_routes.py:_add_use",
+ "detail": "app.use with only a path crashes every check that reads Express routes",
+ "fails_before": false,
+ "expect": {
+  "findings": 1
+ },
+ "job": {
+  "kind": "scan",
+  "files": {
+   "server.js": "const express = require(\"express\");\nconst app = express();\napp.use(\"/admin\");\n",
+   "package.json": "{\"dependencies\": {\"express\": \"5.0.0\"}}\n",
+   ".env": "API_SECRET=FZSECRET\n"
+  }
+ }
+}
