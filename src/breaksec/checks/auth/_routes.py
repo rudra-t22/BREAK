@@ -85,10 +85,10 @@ _MIDDLEWARE = re.compile(r"\bmiddleware\s?:\s?(?=\[)|\.middleware\(\s?(?=\[)")
 _METHOD = re.compile(r"GET|POST|PUT|PATCH|DELETE|ANY")
 
 _VERBS = r"(get|post|put|patch|delete|all|use|route|register|addHook|basePath)"
-_CALL = re.compile(
-    rf"(?<![\w.$])(?:this\.)?(\w{{1,60}})\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\("
-)
-_CHAINED = re.compile(rf"\s{{0,99}}\.\s?{_VERBS}\s?(?:<[^()]{{0,300}}?>)?\(")
+# The type between "<" and ">" can have brackets and "=>" in it. A comment is blank here.
+_TYPED = r"\s{0,99}(?:<[^\n]{0,300}?>(?<!=>)\s?)?\("
+_CALL = re.compile(rf"(?<![\w.$])(?:this\.)?(\w{{1,60}})\s{{0,99}}\??\.\s?{_VERBS}{_TYPED}")
+_CHAINED = re.compile(rf"\s{{0,99}}\??\.\s?{_VERBS}{_TYPED}")
 # The net, for what BREAK doesn't read: a call that looks like it registers a route, whatever it
 # is called on. `x.delete("/x", handler)`, x.on(...), x.openapi(...), x.route(...).
 _ROUTE_LIKE = re.compile(
