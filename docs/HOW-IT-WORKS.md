@@ -183,6 +183,11 @@ So `breaksec doors` lists every way into your app:
   same team as the one in the check. If the visitor may name any team, being a member of one proves nothing about
   the boats of another. Then the door counts as "anyone with an account", with "look at this" if the rest fits.
 
+`breaksec scan` uses this too. It asks you to check a marked door if something else is odd about it: the other doors in
+that part of the app are for staff only, or it shows e-mail addresses or phone numbers of other people, or it changes one
+thing by its id and nothing asks whose thing that is. Doors that BREAK is not sure about are never a finding. `scan` shows
+only some of the marked doors, so look at the whole list too.
+
 It is a list for you to look through. A door without a mark can be wrong too, and a marked one can be fine.
 It reads Next.js, Express, Hono, Fastify, TanStack Start, Flask, FastAPI, Django, Streamlit, Supabase and Firebase. It doesn't
 know tRPC, GraphQL, Remix, React Router's framework mode, SvelteKit, Nuxt and Astro servers.

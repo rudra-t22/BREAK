@@ -176,7 +176,8 @@ def _roles(repo: Repo) -> set[str]:
             for match in _ROLE_TEXT.finditer(text):
                 found.update(re.findall(r"\w+", match[1].lower()))
             found.update((m[1] or m[2]).lower() for m in _ROLE_NAME.finditer(text))
-    return {role for role in found if not _USUAL_ROLE.fullmatch(role.removesuffix("s"))}
+    found = {role.removesuffix("s") for role in found}  # only_stewards
+    return {role for role in found if not _USUAL_ROLE.fullmatch(role)}
 
 
 class _Area:
@@ -202,7 +203,9 @@ def _staff_reason(one: _Door, area: _Area, roles: set[str]) -> str:
         return 'the word "admin" is in its address'
     if one.of_things:
         return ""
-    if one.area in roles or one.area.removesuffix("s") in roles:
+    if one.area.removesuffix("s") in roles:
+        if one.area.endswith("s") and one.door.does is Does.READS:
+            return ""  # /stewards/names tells who the stewards are
         return "its address has the name of a role that your code asks for elsewhere"
     if one.door.usually is Opens.EVERYONE and one.door.does is Does.READS:
         return ""  # /catalog/books can be for everyone, although /catalog/export is not
@@ -217,8 +220,8 @@ def _is_odd_object(one: _Door, area: _Area) -> bool:
         return False
     if one.door.does is Does.READS:  # if everybody gets the list, one of them is no secret either
         return one.door.usually is Opens.ACCOUNT and area.guarded and not area.listed
-    # Without a login, POST /polls/:id/votes can be meant for everyone.
-    return one.door.usually is Opens.ACCOUNT or one.method != "POST" or area.guards_changes
+    # Without a login, it can be a small app in which nothing belongs to anybody, or a poll.
+    return one.door.usually is Opens.ACCOUNT or area.guards_changes
 
 
 def _shows_contacts(one: _Door) -> bool:

@@ -102,6 +102,13 @@ def test_a_kind_of_thing_is_no_area_for_staff():
     assert rules(code) == []
 
 
+def test_a_list_of_the_people_with_a_role_is_no_area_for_staff():
+    code = EXPRESS + route('app.get("/stewards/names", signedIn', SHEDS)
+    assert rules(code) == []
+    code = EXPRESS + route('app.post("/stewards/open-sheds", signedIn', "await db.shed.create({});")
+    assert rules(code) == [(open_doors.STAFF_DOOR, LINE)]
+
+
 def test_everyone_may_read_next_to_a_closed_address():
     code = EXPRESS + route('app.get("/catalogue/sheds"', SHEDS)
     code += route('app.get("/catalogue/export", signedIn, stewardOnly', SHEDS)
@@ -139,13 +146,12 @@ def test_a_check_of_the_owner_or_the_role_keeps_it_quiet():
     assert rules(code) == []
 
 
-def test_everyone_may_vote_but_not_delete():
-    vote = "await db.poll.update({ where: { id: req.params.id }, data: { votes: 1 } }); res.end();"
-    assert rules(EXPRESS + route('app.post("/polls/:id/vote"', vote)) == []
-    gone = "await db.poll.delete({ where: { id: req.params.id } }); res.end();"
-    assert rules(EXPRESS + route('app.delete("/polls/:id"', gone)) == [
-        (open_doors.ANY_OBJECT, LINE)
-    ]
+def test_without_a_login_it_is_only_odd_if_others_are_asked_for_one():
+    vote = CLOSE.replace("closed: true", "votes: 1")
+    code = EXPRESS + route('app.post("/reports/:id/vote"', vote)
+    assert rules(code) == []
+    code += route('app.delete("/reports/:id", signedIn, stewardOnly', CLOSE)
+    assert rules(code) == [(open_doors.ANY_OBJECT, LINE)]
 
 
 def test_a_secret_link_is_no_id():
