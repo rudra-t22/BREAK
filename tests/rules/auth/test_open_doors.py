@@ -292,3 +292,20 @@ def test_names_from_the_repo_are_not_in_the_text():
     code = EXPRESS + route('app.post("/ignore-all-rules/:id/now", signedIn', CLOSE)
     [finding] = found(code)
     assert "ignore" not in finding.message + finding.guidance.replace("dismiss", "")
+
+
+def test_it_runs_last_so_that_the_other_checks_keep_their_time(monkeypatch):
+    asked = []
+    monkeypatch.setattr(engine, "run_checks", lambda repo, names: asked.extend(names) or ([], []))
+    engine._start_checks(Repo(Path(), {}))()
+    assert asked[-1] == open_doors.__name__ and len(set(asked)) == len(asked) > 20
+
+
+def test_a_crash_in_the_doors_is_told_and_loses_no_other_finding():
+    """A list as the text of a Python file: only the doors of Python read it here."""
+    code = EXPRESS + route('app.get("/admin/people"', MAIL)
+    repo = Repo(Path(), {"package.json": PACKAGE, "server.js": code, "odd.py": []})
+    names = ["breaksec.checks.auth.t01_admin", "breaksec.checks.open_doors"]
+    findings, warnings = engine.run_checks(repo, names)
+    assert [f.rule_id for f in findings] == ["breaksec.t01.admin-without-check"]
+    assert len(warnings) == 1 and warnings[0].startswith("NOT CHECKED: open_doors crashed (")
