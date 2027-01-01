@@ -14,14 +14,13 @@ version did try, and hid real mistakes.
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterator
-from itertools import accumulate, islice
+from itertools import islice
 
 from breaksec.checks._seen import seen
 from breaksec.checks.auth._t01_code import Source, find_declaration, is_code, parse
-from breaksec.doors._js_code import expression_end, split_on
+from breaksec.doors._js_code import around, expression_end, split_on
 from breaksec.models import Finding, Repo
 
 MAX_PLACES = 200  # per file
@@ -114,9 +113,6 @@ class _Reader:
             if len(self.values[match[1]]) < MAX_PARTS:
                 self.values[match[1]].append(match.end())
         self.known: dict[str, bool] = {}
-        pieces = sorted((piece.start, piece.end) for piece in source.pieces)
-        self.starts = [start for start, _ in pieces]
-        self.ends = list(accumulate((end for _, end in pieces), max))  # the last end so far
 
     def seems_escaped(self, start: int, end: int) -> bool:
         """Is a function that escapes used in this value, and do we know everything next to it?"""
@@ -132,16 +128,12 @@ class _Reader:
                 names.add(name)
                 places = self.values.get(name, [])
                 inside = [at for at in places if piece and piece.start <= at < piece.end]
-                found = inside or [at for at in places if not self._in_function(at)]
+                # In no brackets at all: a variable for the whole file, not of another function
+                found = inside or [at for at in places if not around(self.source, at, 0)]
                 todo += [(at, self._end(at)) for at in found]
                 if not found or len(todo) > MAX_PARTS:
                     return False
         return escaped
-
-    def _in_function(self, at: int) -> bool:
-        """A variable of another function is not the one that is used here."""
-        before = bisect_right(self.starts, at)
-        return before > 0 and at < self.ends[before - 1]
 
     def _end(self, start: int) -> int:
         """Where the value ends that is put into a variable here."""

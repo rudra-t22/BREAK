@@ -41,8 +41,8 @@ def asks(code: str, **others: str) -> bool:
         "const color = /^#[0-9a-f]{6}$/.test(posts.color) ? posts.color : '#000';\n"
         "box.innerHTML = `<b style='color: ${color}'>Hi</b>`;",
         "box.innerHTML = `<p class=\"${posts.ok ? 'on' : 'off'}\">${esc(posts.text)}</p>`;",
-        "const size = 12;\nconst end = '</p>';\n"
-        "box.innerHTML = `<p style='top: ${size + 2}px'>${esc(posts.a)} (${posts.length})${end}`;",
+        "  const size = 12;\n  const end = '</p>';\n"
+        "  box.innerHTML = `<p style='top: ${size + 2}px'>${esc(posts.a)} (${posts.length})${end}`;",
         "box.innerHTML = `<ul>${posts.map((p) => `<li>${esc(p.a)}</li>`).join('')}</ul>`;",
         "box.innerHTML = `<p>${esc(posts.a || '')} ${posts.b ? `<b>${esc(posts.b)}</b>` : ''}`;",
     ],
