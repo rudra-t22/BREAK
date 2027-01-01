@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from functools import lru_cache
+from itertools import pairwise
 
 from breaksec.app_code import test_files
 from breaksec.checks.auth._app_kind import is_admin_path
@@ -125,11 +126,11 @@ class _Door:
         return self.door.usually in _WHO and not self.door.personal
 
 
-def _first_line(lines: list[str], number: int) -> int:
+def _first_line(lines: list[str], number: int, before: int) -> int:
     """Where the code of the door on this line really starts: at its decorators, or for
-    TanStack's `handlers: { POST: ... }` at the route around it."""
+    TanStack's `handlers: { POST: ... }` at the route around it. `before`: the last door's line."""
     first, left = number, _indent(lines[number - 1])
-    for n in range(number - 1, max(number - _MAX_ABOVE, 0), -1):
+    for n in range(number - 1, max(number - _MAX_ABOVE, before), -1):
         line = lines[n - 1]
         if not line.strip():
             break
@@ -158,7 +159,10 @@ def _doors_of(repo: Repo) -> list[_Door]:
         text = repo.files[path]
         starts, rows = [0, *(m.end() for m in re.finditer("\n", text))], text.split("\n")
         lines = sorted({door.line for door in group if 1 <= door.line <= len(rows)})
-        first = {line: starts[_first_line(rows, line) - 1] for line in lines}
+        first = {
+            line: starts[_first_line(rows, line, before) - 1]
+            for before, line in pairwise([0, *lines])
+        }
         ends = dict(zip(lines, [*(first[line] for line in lines[1:]), len(text)], strict=True))
         for door in sorted(group, key=lambda d: (d.line, _RANK[d.does], d.name, d.opens)):
             if door.line in ends:

@@ -229,6 +229,20 @@ def test_the_code_of_a_door_starts_at_its_decorators():
     assert code[finding.start :].startswith("@app.post(") and finding.line == code.count("\n") - 1
 
 
+def test_every_finding_has_code_and_can_be_dismissed():
+    """Doors inside each other, with fewer spaces on every line"""
+    lines = [
+        " " * (9 - n)
+        + f'app.post("/reports/:id/a{n}", signedIn, async (req, res) => {{ {CLOSE} }});'
+        for n in range(9)
+    ]
+    code = EXPRESS + "\n".join(lines)
+    findings = found(code)
+    assert len(findings) == 9 and all(f.start < f.end for f in findings)
+    identities = fingerprints(Repo(Path(), {"server.js": code}), findings, b"k" * 32)
+    assert all(identities) and len(set(identities)) == 9
+
+
 def test_dismissing_survives_new_lines_above_but_not_a_change_of_the_door():
     code = EXPRESS + route('app.post("/reports/:id/close", signedIn', CLOSE)
 
