@@ -158,17 +158,18 @@ def _doors_of(repo: Repo) -> list[_Door]:
     for path, group in sorted(by_file.items()):
         text = repo.files[path]
         starts, rows = [0, *(m.end() for m in re.finditer("\n", text))], text.split("\n")
-        lines = sorted({door.line for door in group if 1 <= door.line <= len(rows)})
+        # For Python a lone carriage return ends a line too. So it can count more lines than we do.
+        lines = sorted({min(door.line, len(rows)) for door in group})
         first = {
             line: starts[_first_line(rows, line, before) - 1]
             for before, line in pairwise([0, *lines])
         }
         ends = dict(zip(lines, [*(first[line] for line in lines[1:]), len(text)], strict=True))
         for door in sorted(group, key=lambda d: (d.line, _RANK[d.does], d.name, d.opens)):
-            if door.line in ends:
-                start, end = first[door.line], ends[door.line]
-                end = start + len(text[start:end].rstrip())
-                found.append(_Door(door, start, end, text[start : min(end, start + _MAX_CODE)]))
+            line = min(door.line, len(rows))
+            start, end = first[line], ends[line]
+            end = start + len(text[start:end].rstrip())
+            found.append(_Door(door, start, end, text[start : min(end, start + _MAX_CODE)]))
     return found
 
 

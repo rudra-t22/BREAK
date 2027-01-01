@@ -243,6 +243,16 @@ def test_every_finding_has_code_and_can_be_dismissed():
     assert all(identities) and len(set(identities)) == 9
 
 
+def test_python_counts_more_lines_than_there_are():
+    """Found by the fuzzer: for Python a lone carriage return ends a line too."""
+    code = FASTAPI + '\n@app.post("/reports/{report_id}/close", dependencies=[Depends(someone)])\n'
+    code += "def close(report_id: int):\n"
+    code += '    db.table("reports").update({"closed": True}).eq("id", report_id).execute()\n'
+    for end in ("\r", "\r\n"):
+        [finding] = found(code.replace("\n", end), "main.py")
+        assert finding.rule_id == open_doors.ANY_OBJECT and finding.start < finding.end
+
+
 def test_dismissing_survives_new_lines_above_but_not_a_change_of_the_door():
     code = EXPRESS + route('app.post("/reports/:id/close", signedIn', CLOSE)
 
