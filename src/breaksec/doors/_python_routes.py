@@ -38,6 +38,7 @@ Key = tuple[str, str]  # (file, name of the variable)
 _ANY_DOOR = Env()
 _MAX_PARTS = 200  # routers in one list
 _MAX_WAYS = 20  # ways in to one router that are followed, and routers inside each other
+_MAX_DECORATORS = 100  # of one function; only matters in hostile files
 
 
 @dataclass
@@ -72,6 +73,7 @@ class Routes:
         self.reader.parameters = self.parameters
         self.origins: dict[int, Sources] = {}  # of what each Depends(..) gives
         self.known_ways: dict[Key, list[Way]] = {}  # many routes share one router
+        self.pages: dict[int, bool] = {}  # id of a function -> does it give a page?
         self.swapped = _swapped(self.app)
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
@@ -204,12 +206,16 @@ class Routes:
         for path, tree in self.app.trees.items():
             for node in t.everything(tree):
                 if isinstance(node, t.Function):
-                    for place, d in enumerate(node.decorator_list):
-                        # A decorator above @app.route wraps too late: Flask already has the open
-                        # function. So only those below it count.
-                        below = [x for x in node.decorator_list[place + 1 :] if not _is_route(x)]
+                    # A decorator above @app.route wraps too late: Flask already has the open
+                    # function. So only those below it count, and we start with the lowest.
+                    below, routes = [], []
+                    for d in reversed(node.decorator_list):
                         if _is_route(d):
-                            found += self._door(path, node, d, below)
+                            routes.append((d, below))
+                        elif len(below) <= _MAX_DECORATORS:
+                            below = [d, *below]
+                    for d, checks in reversed(routes):
+                        found += self._door(path, node, d, checks)
                 elif isinstance(node, ast.ClassDef):
                     for d in filter(_is_route, node.decorator_list):
                         found += self._class(path, node, d)
@@ -265,8 +271,8 @@ class Routes:
         # If we don't know in which app this is, a hook of any app may protect it.
         lost = not parts or not self.parts[parts[-1]].is_app
         others = [h for p in self.parts.values() if lost and p.is_app for h in p.hooks]
-        page = any(isinstance(n, ast.Call) and _PAGE.search(t.dotted(n)) for n in t.walk(function))
-        page = page or "HTMLResponse" in t.names(route)
+        page = bool(route.keywords) and "HTMLResponse" in t.names(route)
+        page = page or self._gives_page(function)
         found = []
         url = "/" + _URL_PART.sub(
             r"<\1>", (prefix + ("/<unknown>" if text is None else text))[:300]
@@ -280,6 +286,8 @@ class Routes:
             env = Env(method)
             asked = Env(method, url, endpoint)  # for checks that look at the address
             try:
+                if len(decorators) > _MAX_DECORATORS:
+                    raise TooMuchCode
                 kinds, doubts, own = self.parameters(path, function, env=asked)
                 page_gets = kinds, doubts
                 gates = [self.checks.decorator(path, d, env, page=page_gets) for d in decorators]
@@ -296,6 +304,14 @@ class Routes:
                 gate, story = unsure(Reason.TOO_MUCH, path, function, function.name), Story()
             found.append(make_door(env, url, page, gate, story, (path, function.lineno)))
         return share_personal(found)
+
+    def _gives_page(self, function: t.Function) -> bool:
+        """Does it call something like render_template()? One function can have many addresses."""
+        key = id(function)
+        if key not in self.pages:
+            calls = (n for n in t.walk(function) if isinstance(n, ast.Call))
+            self.pages[key] = any(_PAGE.search(t.dotted(call)) for call in calls)
+        return self.pages[key]
 
     # FastAPI's Depends
 

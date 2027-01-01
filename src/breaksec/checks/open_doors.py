@@ -201,11 +201,13 @@ def _find_doors(repo: Repo) -> list[_Door]:
             for before, line in pairwise([0, *lines])
         }
         ends = dict(zip(lines, [*(first[line] for line in lines[1:]), len(text)], strict=True))
+        # Once per line: one function can be the code of thousands of doors.
+        own = {line: _code_end(text, first[line], ends[line]) for line in lines}
         for door in sorted(group, key=lambda d: (d.line, _RANK[d.does], d.name, d.opens)):
             line = min(door.line, len(rows))
             start, end = first[line], ends[line]
             code = text[start : min(end, start + _MAX_CODE)]
-            found.append(_Door(door, start, _code_end(text, start, end), code))
+            found.append(_Door(door, start, own[line], code))
     return found
 
 
@@ -289,7 +291,8 @@ def _finding(one: _Door, rule: str, message: str) -> Finding:
     span = one.start, one.end
     if one.door.usually is Opens.EVERYONE:
         rule += NO_LOGIN
-    return Finding(rule, *place, message, guidance, Label.MANUAL_CHECK, cwe, owasp, *span)
+    does = one.door.does.value
+    return Finding(rule, *place, message, guidance, Label.MANUAL_CHECK, cwe, owasp, *span, does)
 
 
 def _judge(one: _Door, area: _Area, roles: set[str]) -> Finding | None:
@@ -317,7 +320,9 @@ def check(repo: Repo) -> list[Finding]:
     areas = {name: _Area(group) for name, group in groups.items()}
     roles, nothing = _roles(repo) if doors else set(), _Area([])
     found: dict[tuple[str, int], Finding] = {}
-    for one in doors:  # GET and DELETE on one line are one place to look at: the worst one counts
+    # GET and DELETE on one line are one place to look at, and the worst one counts: first of all
+    # one without a login. Of the others, _find_doors gives the one that deletes last.
+    for one in sorted(doors, key=lambda one: one.door.usually is Opens.EVERYONE):
         finding = _judge(one, areas.get(one.area, nothing), roles)
         if finding:
             found[finding.path, finding.line] = finding

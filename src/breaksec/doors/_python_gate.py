@@ -120,6 +120,8 @@ def _with_names(result: Gate, gates: tuple[Gate, ...], how: Callable) -> Gate:
 def both(*gates: Gate) -> Gate:
     """Two checks after each other: the stricter one counts. A login and a check that we don't
     understand give UNSURE, because the second one may ask for more."""
+    if all(gate is OPEN for gate in gates):  # most of the time, so this saves a second
+        return OPEN
     result = _with_names(_both(gates), gates, _both)
     tied = frozenset().union(*(g.tied for g in gates))
     return replace(result, tied=tied) if tied else result

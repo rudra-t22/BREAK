@@ -45,6 +45,8 @@ class Finding:
     # Both are 0 for repo checks, which are about a file rather than some code.
     start: int = 0
     end: int = 0
+    # For a finding about a door: what the door does. The code of the door doesn't always show it.
+    does: str = ""
 
 
 @dataclass(frozen=True)

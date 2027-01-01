@@ -72,7 +72,9 @@ def fingerprints(repo: Repo, findings: list[Finding], key: bytes) -> list[str]:
                     continue
             else:
                 continue
-            groups[digest(key, "finding", f.rule_id, path, code)].append(i)
+            # Dismissed as "everyone can read this"? Then it comes back if the door deletes later.
+            does = [f.does] if f.does else []
+            groups[digest(key, "finding", f.rule_id, path, code, *does)].append(i)
         for identity, matches in groups.items():
             if len(matches) == 1:
                 result[matches[0]] = identity

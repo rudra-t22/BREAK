@@ -1,4 +1,7 @@
-"""Everyone may read a folder of Firebase Storage: a mistake, or pictures for everyone?"""
+"""Everyone may read a folder of Firebase Storage: a mistake, or pictures for everyone?
+
+Only a name that is clearly public makes it a question. Any other folder stays a mistake.
+"""
 
 from pathlib import Path
 
@@ -25,10 +28,15 @@ def labels(folder, allows):
     return [f.label for f in found if f.rule_id == "breaksec.t14.firebase-open-to-everyone"]
 
 
+PRIVATE += ["evidence", "visa", "wills", "bank", "mri", "bikes", "kids", "pictures_of_ids"]
+PRIVATE += ["private_photos", "patient_photos", "staff_media"]
+
+
 @pytest.mark.parametrize(
-    "folder", ["bikes/{uid}/{file}", "covers/{file}", "radios/{file=**}", "kids/{file}"]
+    "folder",
+    ["avatars/{uid}/{file}", "covers/{file}", "photos/{file=**}", "product_images/{file}", "logo/{f}"],
 )
-def test_a_folder_that_can_be_for_everyone_is_a_question(folder):
+def test_a_folder_that_is_clearly_for_everyone_is_a_question(folder):
     assert labels(folder, "read") == [Label.MANUAL_CHECK]
 
 
@@ -40,8 +48,8 @@ def test_a_folder_that_can_be_for_everyone_is_a_question(folder):
         ("receipts/{uid}/{file}", "read"),
         ("users/{uid}/{file}", "read"),
         *((f"{name}/{{uid}}/{{file}}", "read") for name in PRIVATE),
-        ("bikes/{file}", "read, write"),
-        ("bikes/{file}", "read, delete"),
+        ("avatars/{file}", "read, write"),
+        ("avatars/{file}", "read, delete"),
     ],
 )
 def test_everything_private_names_and_writing_stay_sure(folder, allows):

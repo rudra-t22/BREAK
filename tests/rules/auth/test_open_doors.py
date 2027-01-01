@@ -55,6 +55,7 @@ def route(line: str, body: str) -> str:
 CLOSE = (
     "await db.report.update({ where: { id: req.params.id }, data: { closed: true } }); res.end();"
 )
+DROP = "await db.report.delete({ where: { id: req.params.id } }); res.end();"
 SHEDS = "res.json(await db.shed.findMany());"
 MINE = "res.json(await db.shed.findMany({ where: { userId: req.session.userId } }));"
 MAIL = "res.json(await db.person.findMany({ select: { name: true, email: true } }));"
@@ -338,6 +339,36 @@ def test_a_dismissed_finding_comes_back_if_the_login_is_gone(line):
     assert len(before) == len(after) == 1 and before != after
 
 
+def test_of_several_doors_on_one_line_the_one_without_a_login_counts():
+    buyers = f"async (req, res) => {{ {SHEDS} }}"
+    clear = "async (req, res) => { await db.shed.deleteMany(); res.end(); }"
+    line = f'app.route("/steward/buyers").get({buyers}).delete(signedIn, {clear});\n'
+    assert rules(EXPRESS + line) == [(open_doors.STAFF_DOOR + open_doors.NO_LOGIN, LINE)]
+    for first, second in (("", "signedIn, "), ("signedIn, ", "")):
+        doors = f"""app.route("/reports/:id").put({first}async (req, res) => {{ {CLOSE} }})"""
+        doors += f""".delete({second}async (req, res) => {{ {DROP} }});\n"""
+        other = route('app.post("/reports/:id/close", stewardOnly', CLOSE)
+        assert rules(EXPRESS + doors + other) == [(open_doors.ANY_OBJECT + open_doors.NO_LOGIN, LINE)]
+
+
+def test_the_id_changes_if_the_door_does_something_else():
+    """Its handler stands elsewhere in the file, so the code of the door itself is the same."""
+    code = EXPRESS + 'app.post("/prefect/sheds", signedIn, tidy);\n'
+    code += route('app.get("/prefect/pay", signedIn, stewardOnly', SHEDS)
+    handler = "function tidy(req, res) {\n  db.shed.%s.then(() => res.end());\n}\n"
+    reads, changes, deletes = (
+        identities(code + handler % what)
+        for what in ("findMany()", "updateMany({ data: { open: true } })", "deleteMany()")
+    )
+    assert len(reads) == 1 and len({*reads, *changes, *deletes}) == 3
+
+
+def test_other_findings_keep_the_id_that_they_had():
+    repo = Repo(Path(), {"server.js": "bad();\n"})
+    finding = replace(rule_finding(1), start=0, end=6)
+    assert fingerprints(repo, [finding], b"k" * 32) == ["5ca5be7f56cee87eabeb93cac48de1614e1fe6cd203ea645cc891e11644d4488"]
+
+
 def test_the_same_in_python():
     door = '\n@app.post("/gardener/clear", dependencies=[Depends(someone)])\n'
     door += "def clear(\n    a: int,\n):\n"
@@ -387,6 +418,14 @@ HOSTILE = {
     "many doors": "".join(route(f'app.post("/a/b{n}/:id", signedIn', CLOSE) for n in range(900)),
     "odd address": route('app.post("/' + "<[{:" * 5_000 + '", signedIn', CLOSE),
 }
+
+
+def test_many_decorators_on_one_function_are_quick():
+    line = "@app.get('/a')\n"
+    code = FASTAPI + line * (200_000 // len(line)) + "def f():\n    return 1\n"
+    start = time.process_time()
+    open_doors.check(Repo(Path(), {"main.py": code}))
+    assert time.process_time() - start < 3
 
 
 @pytest.mark.parametrize("name", HOSTILE)
