@@ -75,7 +75,8 @@ IS_ADMIN = (
     "check",
     [
         f'const {{ data: allowed }} = await supabase.rpc("is_admin");\nif (!allowed) {STOP}',
-        f'const {{ data }} = await supabase.rpc("has_role", {{ _role: "admin" }});\nif (!data) {STOP}',
+        f'const {{ data }} = await supabase.rpc("has_role", {{ _role: "admin" }});\n'
+        f"if (!data) {STOP}",
     ],
 )
 def test_the_database_knows_who_is_an_admin(check: str) -> None:
@@ -89,7 +90,8 @@ def test_the_database_knows_who_is_an_admin(check: str) -> None:
     "check",
     [
         f'const {{ data: open }} = await supabase.rpc("is_open");\nif (!open) {STOP}',
-        f'const {{ data }} = await supabase.rpc("has_role", {{ _role: "guest" }});\nif (!data) {STOP}',
+        f'const {{ data }} = await supabase.rpc("has_role", {{ _role: "guest" }});\n'
+        f"if (!data) {STOP}",
         f'const {{ data, error }} = await supabase.rpc("is_admin");\nif (error) {STOP}',
         'const { data } = await supabase.rpc("is_admin");',
         f'// await supabase.rpc("is_admin")\nif (!session) {STOP}',

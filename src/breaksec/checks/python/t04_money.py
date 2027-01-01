@@ -375,6 +375,7 @@ def check(repo: Repo) -> list[Finding]:
                 continue
             compared = _compared(function, client)
             stores = bool(_STORES & t.names(function))
+            harmless = _is_gift(function) or _own_offer(function, client)
             best: dict[str, tuple[bool, int, Label]] = {}  # threat -> (not in a call, line, ..)
             for value, line, in_call, sure in _sinks(function, words):
                 for field in client.read(value) - compared:
@@ -389,7 +390,7 @@ def check(repo: Repo) -> list[Finding]:
                             found["t05", *client.where[field]] = Label.DETECT_ONLY
                             continue
                         kind = "t05"
-                    elif _GIFT.search(field) or _is_gift(function) or _own_offer(function, client):
+                    elif _GIFT.search(field) or harmless:
                         continue
                     else:
                         kind = "t04"
