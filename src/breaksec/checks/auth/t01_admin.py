@@ -15,6 +15,7 @@ from breaksec.checks.auth import _browser_pages
 from breaksec.checks.auth._app_kind import ROUTE, Kind, app_of, is_admin_path, is_staff_area
 from breaksec.checks.auth._routes import Route, Routes, routes_of
 from breaksec.checks.auth._t01_access import Access, Level
+from breaksec.checks.auth._t01_answers import only_says_yes_or_no
 from breaksec.checks.auth._t01_code import INLINE_ACTION, Source, default_export, is_code, parse
 from breaksec.checks.auth._t01_middleware import middleware_level
 from breaksec.models import Finding, Label, Repo
@@ -114,6 +115,13 @@ def _staff_finding(level: Level, kind: str, path: str, line: int) -> list[Findin
     return [Finding(_STAFF_RULE, path, line, message, _GUIDANCE, label, cwe, owasp)]
 
 
+def _harmless(repo: Repo, level: Level, places: list[tuple[str, int, int]]) -> bool:
+    """`amIAdmin()` only tells visitors about themselves, so it needs no check."""
+    return level in (Level.NONE, Level.SIGNED_IN) and all(
+        only_says_yes_or_no(repo, *place) for place in places
+    )
+
+
 def _layout_level(access: Access, path: str) -> Level:
     """The strictest check in the layouts above a page in app/."""
     found = [Level.NONE]
@@ -144,7 +152,7 @@ def _check_file(access: Access, path: str) -> Iterator[Finding]:
             # /staff itself, open to everyone, usually shows the team
             shows_team = kind == "page" and level is Level.NONE and route[3].count("/") < 2
             yield from [] if shows_team else _staff_finding(level, kind, path, line)
-        elif level in _RESULTS:
+        elif level in _RESULTS and not _harmless(access.repo, level, [(path, *p) for p in places]):
             rule, message = _RESULTS[level]
             cwe = "CWE-862: Missing Authorization"
             owasp = "API5:2023 Broken Function Level Authorization"
@@ -155,7 +163,7 @@ def _check_file(access: Access, path: str) -> Iterator[Finding]:
 def _check_server_code(access: Access, path: str, start: int, end: int) -> Finding | None:
     """A server function or server route of TanStack Start. Its middleware counts as a check."""
     level = access.level(path, start, end)
-    if level not in _RESULTS:
+    if level not in _RESULTS or _harmless(access.repo, level, [(path, start, end)]):
         return None
     rule, message = _RESULTS[level]
     if level is Level.NONE:
@@ -175,6 +183,8 @@ def _check_route(routes: Routes, route: Route) -> Finding | None:
     inside = [routes.access.level(path, p.start, p.end) for path, p in route.handlers]
     level = max(inside + [routes.guard_level(route)])
     if level not in _RESULTS or not route.handlers:  # we can't judge a handler we can't find
+        return None
+    if _harmless(routes.repo, level, [(path, p.start, p.end) for path, p in route.handlers]):
         return None
     if not route.is_admin:
         line = parse(files[route.path]).line(route.start)

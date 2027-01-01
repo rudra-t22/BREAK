@@ -45,6 +45,21 @@ _COPIES_ROLE = re.compile(
     r"(?:user_metadata|raw_user_meta_data)\W{1,20}(?:user_?)?(?:role|is_admin)"
 )
 _TESTS_ROLE = re.compile(r"'admin'|\bin\s?\(")
+# With only these, choosing is part of the app: a buyer or a seller, a student or a teacher.
+POWER = re.compile(
+    r"(?i)'(?:\w{0,20}_)?(?:admin\w{0,10}|super\w{0,10}|staff|moderator|root|owner)'"
+)
+MAYBE_POWER = re.compile(
+    r"(?i)'(?:instructor|manager|operator|agent|editor|organi[sz]er|librarian|support|coach)'"
+)
+_SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+_TEXTS = r"\(\s*'[^']*'(?:\s*,\s*'[^']*')*\s*\)"  # ('buyer', 'seller')
+_SENT_ROLE = r"new\s*\.\s*raw_user_meta_data\s*->>\s*'role'"
+# case ... end, without another one inside
+_CASE = re.compile(r"\bcase\b(?:(?!\bcase\b|\bend\b).)*\bend\b", re.DOTALL)
+_ANSWER = re.compile(r"\b(?:then|else)\b(.*?)(?=\b(?:when|else|end)\b)", re.DOTALL)
+# wanted text := new.raw_user_meta_data ->> 'role'
+_WANTED = re.compile(rf"\b(\w+)\s+(?:text\s*)?:=\s*{_SENT_ROLE}\s*;")
 _ROLE_COLUMN = re.compile(r"\b(?:\w{1,30}_)?(?:role|admin)\b")
 _GUARDS_ROLE = re.compile(r"\b(?:new|old)\s?\.\s?(?:\w{1,30}_)?(?:role|admin)\b")
 
@@ -193,11 +208,53 @@ class Rules:
         return None
 
     def sign_up_role(self) -> str:
-        """What the database does with a role from the sign-up form: copied, tested, ignored."""
+        """What the database does with a role from the sign-up form.
+
+        "ignored", "limited" (to roles without special rights), "tested", "copied" or "unknown".
+        """
         texts = [text for text in self.functions.values() if _COPIES_ROLE.search(text)]
         if texts:
+            if all(map(limits_role, texts)):
+                return "limited"
             return "tested" if all(map(_TESTS_ROLE.search, texts)) else "copied"
         return "ignored" if any(table == "users" for table, _ in self.triggers) else "unknown"
+
+
+def limits_role(function: str) -> bool:
+    """Can only a few harmless roles get through this function, such as 'buyer' or 'seller'?
+
+    case when new.raw_user_meta_data ->> 'role' = 'seller' then 'seller' else 'buyer' end
+    if wanted not in ('buyer', 'seller') then wanted := 'buyer'; end if;
+    """
+    text = _SQL_COMMENT.sub(" ", function)
+
+    def harmless(part: str) -> bool:
+        return not POWER.search(part) and not MAYBE_POWER.search(part)
+
+    def without(match: re.Match[str]) -> str:
+        """Nothing is left of a `case` that can only give fixed, harmless roles."""
+        listed = re.search(
+            rf"\bwhen\s+{_SENT_ROLE}\s+in\s*{_TEXTS}\s*then\s+{_SENT_ROLE}", match[0]
+        )
+        fixed = all(
+            re.fullmatch(r"\s*'[^']*'\s*(?:::\s*[\w.]+\s*)?", answer)
+            or (listed and re.fullmatch(rf"\s*{_SENT_ROLE}\s*", answer))
+            for answer in _ANSWER.findall(match[0])
+        )
+        one = match[0].count(" when ") == 1 or not listed
+        return "" if fixed and one and harmless(match[0]) else match[0]
+
+    text = _CASE.sub(without, text)
+    for wanted in _WANTED.findall(text):
+        refused = re.search(
+            rf"\bif\s+(?:{wanted}\s+is\s+null\s+or\s+)?{wanted}\s+not\s+in\s*{_TEXTS}\s*"
+            rf"then\s+(?:raise\s+exception|{wanted}\s*:=\s*'[^']*'\s*;)",
+            text,
+        )
+        saved = text.find("insert into")
+        if refused and harmless(refused[0]) and refused.end() < saved:
+            text = _WANTED.sub("", text)
+    return not _COPIES_ROLE.search(text)
 
 
 def _name(words: list[str], position: int) -> str:

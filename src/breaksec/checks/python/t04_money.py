@@ -28,6 +28,11 @@ _STAFF_FOLDER = re.compile(
 )
 # For staff in a shop system, but in a small app often the page of every customer.
 _DASHBOARD = re.compile(r"(?i)(^|/)dashboards?(/|\.py$)")
+# Who offers something for sale: Honey(price=price, seller_id=current_user.id)
+_SELLER = re.compile(r"(?i)(seller|vendor|merchant|owner|host|landlord|maker|creator)(_?id)?$")
+_OFFERED_PRICE = re.compile(r"(?i)(\w+_)?price(_\w+)?$")
+# What a buyer makes, whoever it belongs to
+_PAYS = re.compile(r"(?i)subscri|payment|invoice|charge|transaction|sale|bid|plan|checkout|session")
 # order.payments.filter(amount=5) looks for a price; it doesn't set one.
 _SEARCHES = re.compile(r"(^|\.)(filter|filter_by|exclude|get|where|annotate|aggregate)$")
 # Only files with one of these can matter: a shop, a form or model, or a price times something.
@@ -264,6 +269,59 @@ def _compared(function: t.Function, client: _Client) -> set[str]:
     return checked
 
 
+def _own_offer(function: t.Function, client: _Client) -> bool:
+    """Does the visitor only put a price on something of their own, such as an advert?"""
+
+    def for_sale(called: str) -> bool:
+        kind = next((part for part in called.split(".") if part[:1].isupper()), "")
+        return bool(kind) and not _BOUGHT.search(kind) and not _PAYS.search(kind)
+
+    def is_theirs(call: ast.Call) -> bool:
+        """seller_id=current_user.id, but not seller_id=request.form["seller"]"""
+        return any(
+            k.arg
+            and _SELLER.match(k.arg)
+            and (t.dotted(k.value).startswith("request.user") or not client.sent(k.value))
+            and not isinstance(k.value, ast.Constant)
+            for k in call.keywords
+        )
+
+    # boat = Boat.query.filter_by(id=boat_id, owner_id=current_user.id).first()
+    own = {
+        name
+        for names, value in t.assignments(function)
+        for call in ast.walk(value)
+        if isinstance(call, ast.Call) and for_sale(t.dotted(call.func)) and is_theirs(call)
+        for name in names
+    }
+
+    def sent(value: ast.AST) -> set[str]:
+        """The amounts from the browser in this value. The offer itself holds one too."""
+        names = t.names(value) & {*client.fields, *client.data}
+        return set() if names and names <= own else client.read(value)
+
+    offers = False
+    for node in t.walk(function):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and sent(node):
+            return False  # it calculates with the price
+        if isinstance(node, ast.Dict) and any(map(sent, filter(None, node.values))):
+            return False
+        if isinstance(node, ast.Call):
+            priced = [k for k in node.keywords if k.arg and sent(k.value)]
+            if priced:
+                named = all(_OFFERED_PRICE.match(k.arg) for k in priced)
+                if not (named and for_sale(t.dotted(node.func)) and is_theirs(node)):
+                    return False
+                offers = True
+        elif isinstance(node, ast.Assign) and sent(node.value):
+            for target in node.targets:
+                if isinstance(target, ast.Attribute):
+                    if t.dotted(target.value) not in own or not _OFFERED_PRICE.match(target.attr):
+                        return False
+                    offers = True
+    return offers
+
+
 def _is_gift(function: t.Function) -> bool:
     words = [function.name, *(r.url for r in t.routes(function))]
     words += [t.dotted(a.annotation) for a in function.args.args if a.annotation]
@@ -331,7 +389,7 @@ def check(repo: Repo) -> list[Finding]:
                             found["t05", *client.where[field]] = Label.DETECT_ONLY
                             continue
                         kind = "t05"
-                    elif _GIFT.search(field) or _is_gift(function):
+                    elif _GIFT.search(field) or _is_gift(function) or _own_offer(function, client):
                         continue
                     else:
                         kind = "t04"

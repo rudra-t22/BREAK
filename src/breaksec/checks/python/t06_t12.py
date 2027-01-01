@@ -211,10 +211,74 @@ def _stores(function: t.Function, uploads: dict[str, str]):
                 yield node.lineno, uploads[variable]
 
 
+def _is_bytes(node: ast.AST, tree: ast.Module) -> bool:
+    """b"%PDF-", a tuple of those, or a name that this file gives to one."""
+    if isinstance(node, ast.Name):
+        given = [
+            item.value
+            for item in tree.body
+            if isinstance(item, ast.Assign) and node.id in map(t.dotted, item.targets)
+        ]
+        return len(given) == 1 and not isinstance(given[0], ast.Name) and _is_bytes(given[0], tree)
+    if isinstance(node, ast.Tuple | ast.List | ast.Set):
+        return bool(node.elts) and all(_is_bytes(item, tree) for item in node.elts)
+    return isinstance(node, ast.Constant) and isinstance(node.value, bytes) and len(node.value) > 1
+
+
+def _looks_inside(test: ast.expr, wrong: bool, data: set[str], helpers: dict, tree) -> bool:
+    """Does this test look at how the data starts? `wrong`: it is true for a wrong file.
+
+    not data.startswith(b"%PDF-"), head != PNG, not is_pdf(data)
+    """
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        return _looks_inside(test.operand, not wrong, data, helpers, tree)
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or) and wrong:
+        return any(_looks_inside(v, wrong, data, helpers, tree) for v in test.values)
+    if isinstance(test, ast.Compare) and len(test.ops) == 1:
+        operators = ast.NotEq | ast.NotIn if wrong else ast.Eq | ast.In
+        return (
+            isinstance(test.ops[0], operators)
+            and bool(t.names(test.left) & data)
+            and _is_bytes(test.comparators[0], tree)
+        )
+    if wrong or not isinstance(test, ast.Call):
+        return False
+    if isinstance(test.func, ast.Attribute):
+        started = test.func.attr == "startswith" and t.names(test.func.value) & data
+        return bool(started and test.args) and _is_bytes(test.args[0], tree)
+    helper = helpers.get(t.dotted(test.func))
+    if not helper or not any(t.names(arg) & data for arg in test.args):
+        return False
+    answers = [n.value for n in t.walk(helper) if isinstance(n, ast.Return) and n.value]
+    given = {arg.arg for arg in helper.args.args}
+    return bool(answers) and all(_looks_inside(a, False, given, {}, tree) for a in answers)
+
+
+def _leaves(body: list[ast.stmt]) -> bool:
+    """raise, return, or Flask's abort(415)"""
+    last = body[-1]
+    called = isinstance(last, ast.Expr) and isinstance(last.value, ast.Call)
+    return isinstance(last, ast.Raise | ast.Return) or (
+        called and t.dotted(last.value.func).split(".")[-1] == "abort"
+    )
+
+
+def _checks_content(function: t.Function, data: set[str], helpers: dict, tree, line: int) -> bool:
+    """Is a file of another type refused before it is stored at this line?"""
+    return any(
+        isinstance(item, ast.If)
+        and item.lineno < line
+        and _leaves(item.body)
+        and _looks_inside(item.test, True, data, helpers, tree)
+        for item in function.body
+    )
+
+
 def _upload(
-    path: str, function: t.Function, helpers: dict, limited: bool, forms: set[str]
+    path: str, function: t.Function, helpers: dict, limited: bool, forms: set[str], tree: ast.Module
 ) -> list[Finding]:
-    stores = sorted(_stores(function, _uploads(function, forms)))
+    uploads = _uploads(function, forms)
+    stores = sorted(_stores(function, uploads))
     if not stores:
         return []
     line, source = stores[0]
@@ -225,7 +289,8 @@ def _upload(
     if source == "form":  # is_valid() of a form without validators checks nothing
         used -= {"is_valid", "cleaned_data"}
     missing = []
-    if source != "typed" and not any(_TYPE_CHECK.search(n) for n in used):
+    typed = source == "typed" or any(_TYPE_CHECK.search(n) for n in used)
+    if not typed and not _checks_content(function, set(uploads), helpers, tree, line):
         missing.append("a check of the file type")
     # Streamlit stops uploads at 200 MB by itself.
     if not source and not limited and not any(_SIZE_CHECK.search(n) for n in used):
@@ -266,7 +331,7 @@ def check(repo: Repo) -> list[Finding]:
         for function in functions:
             if found := _webhook(path, text, function):
                 findings.append(found)
-            findings += _upload(path, function, helpers, limited, forms)
+            findings += _upload(path, function, helpers, limited, forms, tree)
             if shop:
                 findings += _unproven_payment(path, function, app)
     return findings

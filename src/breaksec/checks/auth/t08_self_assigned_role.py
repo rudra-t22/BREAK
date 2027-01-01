@@ -47,6 +47,7 @@ _METADATA = re.compile(
 )
 # x === "seller" ? "seller" : "buyer" can only give one of our own two values
 _EITHER = re.compile(r"[^;?{}\n]{1,200}\s*\?\s*[\"'](\w{1,40})[\"']\s*:\s*[\"'](\w{1,40})[\"']")
+_ROLE_IN_METADATA = re.compile(r"user_metadata\W{1,20}role")
 _ADMIN_VALUE = re.compile(r"(?i)admin|super|staff|owner|moderator|root")
 _CONSTANT = re.compile(r"\s*(?:[\"'`\d]|true\b|false\b|null\b|undefined\b)")
 _PLAIN_VALUE = re.compile(
@@ -57,7 +58,8 @@ _ALLOWED = re.compile(r"([^\n;]{0,200})\.includes\(\s*(?:[\w?!]{1,80}\.){0,5}(\w
 _KEEPS_EXTRA = re.compile(
     r"\.(?:passthrough|loose|catchall)\(|\blooseObject\(|\bz\.(?:any|record)\("
 )
-_SCHEMA_FIELD = re.compile(r"(\w{1,80})\s*:\s*([^\n]{0,300})")
+# One line can hold several fields: z.object({ name: z.string(), role: z.string() })
+_SCHEMA_FIELD = re.compile(r"(\w{1,80})\s*:\s*(?=((?:(?!,\s*\w{1,80}\s*:)[^\n]){0,300}))")
 
 # drizzle-zod: createInsertSchema(users) accepts every column of the table
 _FROM_TABLE = re.compile(r"\bcreate(?:Insert|Update)Schema\(\s*(\w{1,80})|=\s?(\w{1,80})\s*(?=\.)")
@@ -130,7 +132,7 @@ def _schema_keeps_role(repo: Repo, path: str, schema: str) -> bool:
     else:
         return False
     for field in _SCHEMA_FIELD.finditer(code):
-        limited = re.search(r"enum\(|literal\(", field[2]) and "admin" not in field[2].lower()
+        limited = re.search(r"enum\(|literal\(", field[2]) and not _ADMIN_VALUE.search(field[2])
         if _ROLE.match(field[1]) and not limited:
             return True
     return bool(_KEEPS_EXTRA.search(code))
@@ -192,9 +194,12 @@ def _stored_by_helpers(repo: Repo, path: str, start: int, end: int) -> list[int]
 
 
 def _check_piece(
-    access: Access, path: str, start: int, end: int, is_route: bool = False
+    access: Access, path: str, start: int, end: int, is_route: bool, limited: bool
 ) -> Iterator[tuple[int, str]]:
-    """(position, kind of mistake) for each mistake in one function."""
+    """(position, kind of mistake) for each mistake in one function.
+
+    `limited`: the database accepts only harmless roles from a sign-up.
+    """
     source = parse(access.repo.files[path])
     code = source.code
     users = [query for query in queries(source, start, end) if _USERS.search(query.table)]
@@ -222,6 +227,8 @@ def _check_piece(
         at = value if code[value : value + 1] == "{" else word.start(1)
         if position in sign_ups:
             for block in _METADATA.finditer(code, at, source.pairs.get(at, at)):
+                if limited and not block[0].startswith("app_metadata"):
+                    continue
                 yield from _check_object(request, block.end(), harmless, sign_up=True)
         elif code[at : at + 1] == "{":
             names.add(word[1])
@@ -240,6 +247,16 @@ def _check_piece(
     for match in _SET_LATER.finditer(code, start, end):
         if match[1] in names and _ROLE.match(match[2]) and request.has(match.end()):
             yield match.start(), "role-from-request"
+
+
+def _limited_sign_up(repo: Repo, rules: Rules) -> bool:
+    """Can a sign-up form only choose between harmless roles?
+
+    Not if the app itself looks at user_metadata.role: people can change that after they signed up.
+    """
+    return rules.sign_up_role() == "limited" and not any(
+        _ROLE_IN_METADATA.search(text) for path, text in repo.files.items() if is_code(path)
+    )
 
 
 def _check_browser(
@@ -270,6 +287,8 @@ def _check_browser(
                 certain = who in (Who.OWNER, Who.OPEN)
                 label = Label.DETECT_ONLY if certain else Label.MANUAL_CHECK
                 yield role, "role-set-in-browser", label
+    if _limited_sign_up(repo, rules):
+        return
     database = rules.sign_up_role()
     for call in _SIGN_UP.finditer(source.bare, start, end) if database != "ignored" else ():
         label = Label.DETECT_ONLY if database == "copied" else Label.MANUAL_CHECK
@@ -334,6 +353,7 @@ def check(repo: Repo) -> list[Finding]:
     access = routes.access
     findings = {}
     rules: dict[str, Rules] = {}  # app folder -> what its database allows
+    limited: dict[str, bool] = {}  # app folder -> does it accept only harmless roles?
     known: dict[str, set[str]] = {}  # app folder -> the kinds of mistakes in its code
     for path in filter(is_code, repo.files):
         folder, kind = app_of(repo, path)
@@ -341,19 +361,23 @@ def check(repo: Repo) -> list[Finding]:
         known.setdefault(folder, set())
         for piece, handles in routes.pieces(path):
             place = path, piece.start, piece.end
+            if folder not in rules:
+                rules[folder] = rules_for(repo, folder)
+                limited[folder] = _limited_sign_up(repo, rules[folder])
             if handles:
                 if _is_guarded(routes, handles):
                     continue
-                bugs = _check_piece(access, *place, is_route=True)
+                bugs = _check_piece(access, *place, True, limited[folder])
                 found = ((*bug, Label.DETECT_ONLY) for bug in bugs)
             elif runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
-                if folder not in rules:
-                    rules[folder] = rules_for(repo, folder)
                 found = _check_browser(repo, rules[folder], *place)
             elif is_admin_file(path, kind):  # threat 1 looks at /admin
                 continue
             else:
-                found = ((*bug, Label.DETECT_ONLY) for bug in _check_piece(access, *place))
+                found = (
+                    (*bug, Label.DETECT_ONLY)
+                    for bug in _check_piece(access, *place, False, limited[folder])
+                )
             in_browser = source.is_client or runs_in_browser(
                 kind, path, source.bare[piece.start : piece.end]
             )

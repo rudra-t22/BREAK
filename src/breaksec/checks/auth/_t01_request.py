@@ -47,6 +47,9 @@ _PARAMS_PATTERN = re.compile(r"\b(?:params|searchParams)\s*:\s*\{([^{}]{0,300})\
 # TanStack Start: createServerFn().validator(Schema).handler(async ({ data, context }) => ...)
 _HANDLER = re.compile(r"\.handler\(\s*(?:async\s*)?\(\s*\{([^()]{0,300})\}")
 _VALIDATOR = re.compile(r"\.(?:inputValidator|validator)\(\s*(?:zodValidator\(\s*)?(z\.|\w{1,80})")
+# Hono: app.put("/", zValidator("json", Schema), (c) => ... c.req.valid("json"))
+_CHECKED_BY = re.compile(r"Validator\(\s*[\"'](\w{1,20})[\"']\s*,\s*(z\.|\w{1,80})")
+_VALID = re.compile(r"\s*(?:\(\s*)?(?:await\s+)?\w{1,10}\.req\.valid\(\s*[\"'](\w{1,20})[\"']")
 _FROM_SERVER = {"context", "signal", "method", "serverFnMeta"}
 
 
@@ -108,6 +111,8 @@ class Request:
             if not self._keeps_input(schema[1]):
                 return False
             position = schema.end()
+        if (valid := _VALID.match(self.source.code, position)) and self._checked(valid):
+            return False
         value = _VALUE.match(self.source.code, position)
         compared = value and _COMPARED.match(self.source.code, value.end())
         return not compared and self.follows(position)
@@ -123,3 +128,14 @@ class Request:
         # body.id and formData.get("id"), but not some other function: lookup(id).
         is_call = path.endswith("(") and not path.endswith(_READS)
         return path.rstrip("(").split(".")[0] in self.names and not is_call
+
+    def _checked(self, valid: re.Match[str]) -> bool:
+        """Did a schema in front of this Hono handler leave out what the app doesn't expect?"""
+        code = self.source.code
+        before = _CHECKED_BY.finditer(code, max(valid.start() - 5_000, 0), valid.start())
+        schemas = [m for m in before if m[1] == valid[1]]
+        if not schemas:
+            return False
+        last = schemas[-1]
+        closer = self.source.pairs.get(code.index("(", last.start()), last.end())
+        return not self._keeps_input(code[last.start(2) : closer] if last[2] == "z." else last[2])

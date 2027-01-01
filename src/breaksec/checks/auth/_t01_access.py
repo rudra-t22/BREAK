@@ -63,6 +63,15 @@ _ROLE_FILTER = re.compile(
 )
 # `const ok = user.role === "admin"` or `const s = await getAdminSession()`
 _COMPARES = re.compile(r"[!=]==|\.includes\(|\bhas\(|\b(?!create)\w{0,30}Admin\w{0,30}\(")
+# The database answers: supabase.rpc("is_admin"), rpc("has_role", { _role: "admin" })
+_ASKS_DATABASE = re.compile(
+    r"\.rpc\(\s*[\"'](?=(\w+))(?:(?:is|am_?i|check)_?\w{0,20}(?:admin|staff|owner|moderator)"
+    r"|(?:has|is|check)_\w{0,20}(?:role|permission)[\"'][^;]{0,200}[\"'](?:\w{1,20}_)?(?:admin|staff|owner|moderator))"
+)
+# const owners = process.env.OWNER_EMAILS.split(","), email === process.env.ADMIN_EMAIL
+_OWN_SETTING = re.compile(
+    r"process\.env\.\w{0,30}(?:OWNER|ADMIN|STAFF)\w{0,10}_(?:EMAIL|ID|USER)S?\b"
+)
 _SIGN_IN = re.compile(
     r"\bauth\.getUser\s?\(|\bgetUser\(\s?\)"
     r"|\b(?:getSession|getServerSession|currentUser|getCurrentUser|getToken|getClaims"
@@ -642,6 +651,10 @@ class _Judge:
         for name, at in ours if steps < 5 else ():
             if at and _ADMIN_WORD.search(text) and self._chosen_by_caller(at):
                 level = Level.FAKEABLE
+            elif at and name != "error" and self._asks_database(at):
+                level = Level.ADMIN
+            elif at and ".includes(" in text and _OWN_SETTING.search(self._statement(at)):
+                level = Level.ADMIN
             elif at:
                 level = self.condition(at, self.source.statement_end(at), steps + 1)
             else:
@@ -658,6 +671,24 @@ class _Judge:
         if Level.UNCLEAR <= found <= Level.SIGNED_IN and _asks_for_more(text):
             return Level.ADMIN
         return found
+
+    def _statement(self, at: int) -> str:
+        return self.source.code[at : self.source.statement_end(at)]
+
+    def _asks_database(self, at: int) -> bool:
+        """supabase.rpc("is_admin"). If its SQL is in the repo, it has to look at the visitor."""
+        from breaksec.checks.auth._policies import databases
+
+        asked = _ASKS_DATABASE.search(self._statement(at))
+        if not asked:
+            return False
+        name = asked[1].lower()
+        written = [
+            rules.functions[name]
+            for rules in databases(self.access.repo)
+            if name in rules.functions
+        ]
+        return all(re.search(r"auth\s?\.\s?(?:uid|jwt)|user_?id", text) for text in written)
 
     def _chosen_by_caller(self, at: int) -> bool:
         """Does the request choose which row of the database is read here?"""
