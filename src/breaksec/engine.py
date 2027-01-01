@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pkgutil
 import threading
-from collections import Counter
-from collections.abc import Callable, Iterator
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 from importlib import import_module
 from types import ModuleType
@@ -13,14 +13,17 @@ from types import ModuleType
 from breaksec import checks, fixers
 from breaksec.app_code import test_files
 from breaksec.check_runner import run_checks
+from breaksec.checks import open_doors
 from breaksec.coverage import not_covered
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
+from breaksec.priority import threat
 from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 
 PAID = "breaksec.t06.paid-without-proof"
 OWNER = "breaksec.t02.object-by-request-id"
 KEY_IN_CODE = "breaksec.t03.secret-key-in-code"
 KEYS = {KEY_IN_CODE, "breaksec.t03.python-secret-key-in-code", "breaksec.t13.env-file-tracked"}
+ABOUT_ACCESS = {"t01", "t02", "t08"}  # who may use a page, a route or a row
 MAX_FINDINGS = 1_000  # more than anyone reads; a hostile file can hold many thousands
 
 
@@ -51,6 +54,8 @@ Checked = tuple[list[Finding], list[str]]
 def _start_checks(repo: Repo) -> Callable[[], Checked]:
     """Start the repo checks. Gives a function that waits for them and returns their results."""
     names = [module.__name__ for module in _modules(checks)]
+    # It reads the most code. As the last one it can't take the time that the others need.
+    names.sort(key=open_doors.__name__.__eq__)
     answers: list[Checked | Exception] = []
 
     def work() -> None:
@@ -76,7 +81,7 @@ def _start_checks(repo: Repo) -> Callable[[], Checked]:
 def _add_checks(repo: Repo, code: ScanResult, checked: Checked) -> ScanResult:
     found, problems = checked
     warnings = [*not_covered(repo), *repo.warnings, *code.warnings, *problems]
-    findings = _one_per_mistake([*code.code_findings, *found])
+    findings = _one_per_mistake([*code.code_findings, *found], repo.files)
     tests = test_files(repo)
     findings = _without_tests(findings, tests)
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id, f.start))
@@ -108,11 +113,28 @@ def _without_tests(findings: list[Finding], tests: frozenset[str]) -> list[Findi
     return kept
 
 
-def _one_per_mistake(findings: list[Finding]) -> list[Finding]:
+def _one_per_mistake(findings: list[Finding], files: Mapping[str, str] = {}) -> list[Finding]:
     """Drop a finding if a clearer one already covers the same mistake."""
     # Marking any order as paid is the bigger problem than whose order it is.
     paid = {(f.path, f.line) for f in findings if f.rule_id == PAID}
-    return [f for f in findings if not (f.rule_id == OWNER and (f.path, f.line) in paid)]
+    findings = [f for f in findings if not (f.rule_id == OWNER and (f.path, f.line) in paid)]
+    # A rule saw the mistake itself. A finding about the door around it adds nothing to that.
+    seen = defaultdict(list)
+    for f in findings:
+        if f.rule_id not in open_doors.RULES and threat(f) in ABOUT_ACCESS:
+            seen[f.path].append(f.line)
+    return [
+        f for f in findings if f.rule_id not in open_doors.RULES or not _covered(f, seen, files)
+    ]
+
+
+def _covered(door: Finding, seen: Mapping[str, list[int]], files: Mapping[str, str]) -> bool:
+    """Is one of these lines in the code of this door?"""
+    lines = seen.get(door.path)
+    if not lines:
+        return False
+    first, last = (files.get(door.path, "").count("\n", 0, at) + 1 for at in (door.start, door.end))
+    return any(first <= line <= last for line in lines)
 
 
 def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:

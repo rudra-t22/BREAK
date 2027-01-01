@@ -87,12 +87,16 @@ class Door:
         return self.otherwise if sure else self.opens
 
     @property
+    def is_ordinary(self) -> bool:
+        """Does the name say that it is for everyone, such as a login or a contact form?"""
+        return bool(_ORDINARY.search(self.name) or _SIGN_IN.search(self.name))
+
+    @property
     def look(self) -> str:
         """Why the owner should look at this door, or "" if it is ordinary."""
         writes = self.does in (Does.CHANGES, Does.DELETES)
-        ordinary = _ORDINARY.search(self.name) or _SIGN_IN.search(self.name)
         # Everyone may add a contact message, but nobody should read or delete them all.
-        if ordinary and (self.kind != "table" or self.name.startswith("add to ")):
+        if self.is_ordinary and (self.kind != "table" or self.name.startswith("add to ")):
             return ""
         if self.kind == "table" and self.opens is Opens.EVERYONE and self.does is Does.READS:
             return "reads what looks like private data" if _PRIVATE.search(self.name) else ""

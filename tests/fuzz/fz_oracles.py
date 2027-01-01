@@ -381,7 +381,9 @@ def scan_together(job: Job, repos: dict[str, Repo]):
         unparsed[names[int(number[1:])]].add(path)
     modules = [m.__name__ for m in engine._modules(checks)]
     for name, repo in repos.items():
-        found[name] = engine._one_per_mistake(found[name] + engine.run_checks(repo, modules)[0])
+        found[name] = engine._one_per_mistake(
+            found[name] + engine.run_checks(repo, modules)[0], repo.files
+        )
     complete = not any("NOT CHECKED" in line for line in code.warnings)
     return found, unparsed, complete
 

@@ -72,5 +72,5 @@ def scan_cases(cases: list[Case]) -> dict[tuple[Path, str], list[Finding]]:
         for kind, repo in case.repos.items():
             for module in _modules(checks):
                 found[case.folder, kind] += module.check(repo)
-            found[case.folder, kind] = _one_per_mistake(found[case.folder, kind])
+            found[case.folder, kind] = _one_per_mistake(found[case.folder, kind], repo.files)
     return found

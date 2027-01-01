@@ -83,9 +83,9 @@ def apply(name: str | None, job: Job):
         change(engine, "run_semgrep", broken)
     elif name == "finds-nothing":
         change(engine, "run_semgrep", lambda repo, tell=None, tests=None: ScanResult([], []))
-        change(engine, "_one_per_mistake", lambda findings: [])
+        change(engine, "_one_per_mistake", lambda *given: [])
     elif name == "missed":
-        change(engine, "_one_per_mistake", lambda findings: [])
+        change(engine, "_one_per_mistake", lambda *given: [])
     elif name in {"fix-syntax", "fix-nothing", "fix-crlf", "fix-finding"}:
 
         def propose(repo, finding):

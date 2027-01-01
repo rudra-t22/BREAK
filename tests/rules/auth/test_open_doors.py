@@ -1,0 +1,288 @@
+"""What `scan` makes of the doors: an address that more people can open than it seems."""
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from breaksec import engine
+from breaksec.checks import open_doors
+from breaksec.dismissals import fingerprints
+from breaksec.models import Finding, Label, Repo
+from breaksec.priority import attack
+
+PACKAGE = '{"dependencies": {"express": "5"}}'
+EXPRESS = """\
+import express from "express";
+import { db } from "./db";
+const app = express();
+const signedIn = (req, res, next) => (req.session.userId ? next() : res.status(401).end());
+const stewardOnly = (req, res, next) =>
+  req.session.role === "steward" ? next() : res.status(403).end();
+"""
+FASTAPI = """\
+from fastapi import Depends, FastAPI, HTTPException, Request
+from .db import db
+app = FastAPI()
+
+def someone(request: Request):
+    if not request.session.get("person"):
+        raise HTTPException(401)
+
+def gardener(request: Request):
+    if request.session.get("role") != "gardener":
+        raise HTTPException(403)
+"""
+
+
+def found(code: str, path: str = "server.js", **more: str) -> list[Finding]:
+    files = {"package.json": PACKAGE, path: code, **more}
+    return open_doors.check(Repo(Path(), files))
+
+
+def rules(code: str, path: str = "server.js", **more: str) -> list[tuple[str, int]]:
+    return [(f.rule_id, f.line) for f in found(code, path, **more)]
+
+
+def route(line: str, body: str) -> str:
+    return f"{line}, async (req, res) => {{\n  {body}\n}});\n"
+
+
+CLOSE = (
+    "await db.report.update({ where: { id: req.params.id }, data: { closed: true } }); res.end();"
+)
+SHEDS = "res.json(await db.shed.findMany());"
+MINE = "res.json(await db.shed.findMany({ where: { userId: req.session.userId } }));"
+MAIL = "res.json(await db.person.findMany({ select: { name: true, email: true } }));"
+LINE = EXPRESS.count("\n") + 1
+
+
+# --- An area for staff ---
+
+
+def test_an_area_with_the_name_of_a_role():
+    code = EXPRESS + route('app.post("/steward/open-sheds", signedIn', "await db.shed.create({});")
+    assert rules(code) == [(open_doors.STAFF_DOOR, LINE)]
+
+
+def test_an_area_in_which_the_other_addresses_ask_for_a_role():
+    closed = '\n@app.get("/plots/waiting", dependencies=[Depends(gardener)])\ndef a():\n'
+    closed += '    return db.table("waiting").select("*").execute().data\n'
+    open_ = '\n@app.post("/plots/clear", dependencies=[Depends(someone)])\ndef b():\n'
+    open_ += '    db.table("waiting").delete().execute()\n'
+    line = (FASTAPI + closed + open_).count("\n") - 1
+    assert rules(FASTAPI + closed + open_, "main.py") == [(open_doors.STAFF_DOOR, line)]
+
+
+def test_an_admin_function_in_the_cloud():
+    code = "Deno.serve(async (req) => {\n"
+    code += "  const { data: { user } } = await db.auth.getUser(token(req));\n"
+    code += "  if (!user) return new Response('', { status: 401 });\n"
+    code += "  const { data } = await service.from('helpers').select('id, shirt');\n"
+    code += "  return Response.json(data);\n});\n"
+    path = "supabase/functions/admin-helpers/index.ts"
+    assert [rule for rule, _ in rules(code, path)] == [open_doors.STAFF_DOOR]
+
+
+def test_an_area_for_staff_that_asks_for_the_role_is_fine():
+    code = EXPRESS + route(
+        'app.post("/steward/open-sheds", signedIn, stewardOnly', "await db.shed.create({});"
+    )
+    assert rules(code) == []
+
+
+def test_a_kind_of_thing_is_no_area_for_staff():
+    """Stewards add sheds, and everybody looks at them."""
+    code = EXPRESS + route('app.get("/sheds", signedIn', SHEDS)
+    code += route('app.get("/sheds/map", signedIn', SHEDS)
+    code += route('app.post("/sheds", signedIn, stewardOnly', "await db.shed.create({});")
+    assert rules(code) == []
+
+
+def test_everyone_may_read_next_to_a_closed_address():
+    code = EXPRESS + route('app.get("/catalogue/sheds"', SHEDS)
+    code += route('app.get("/catalogue/export", signedIn, stewardOnly', SHEDS)
+    assert rules(code) == []
+
+
+@pytest.mark.parametrize("role", ["member", "customer", "user"])
+def test_the_area_of_an_ordinary_role_is_no_area_for_staff(role):
+    code = EXPRESS.replace("steward", role) + route(f'app.get("/{role}/sheds", signedIn', SHEDS)
+    assert rules(code) == []
+
+
+# --- One thing by its id ---
+
+
+def test_anyone_with_an_account_changes_a_thing_by_its_id():
+    code = EXPRESS + route('app.post("/reports/:id/close", signedIn', CLOSE)
+    assert rules(code) == [(open_doors.ANY_OBJECT, LINE)]
+
+
+def test_anyone_with_an_account_reads_a_thing_of_somebody():
+    one = "res.json(await db.shed.findUnique({ where: { id: req.params.id } }));"
+    code = EXPRESS + route('app.get("/sheds/:id", signedIn', one)
+    assert rules(code + route('app.get("/sheds", signedIn', MINE)) == [
+        (open_doors.ANY_OBJECT, LINE)
+    ]
+    assert rules(code + route('app.get("/sheds", signedIn', SHEDS)) == []  # all are shown anyway
+    assert rules(code) == []  # nothing says that a shed belongs to anyone
+
+
+def test_a_check_of_the_owner_or_the_role_keeps_it_quiet():
+    own = CLOSE.replace("id: req.params.id", "id: req.params.id, userId: req.session.userId")
+    assert rules(EXPRESS + route('app.post("/reports/:id/close", signedIn', own)) == []
+    code = EXPRESS + route('app.post("/reports/:id/close", signedIn, stewardOnly', CLOSE)
+    assert rules(code) == []
+
+
+def test_everyone_may_vote_but_not_delete():
+    vote = "await db.poll.update({ where: { id: req.params.id }, data: { votes: 1 } }); res.end();"
+    assert rules(EXPRESS + route('app.post("/polls/:id/vote"', vote)) == []
+    gone = "await db.poll.delete({ where: { id: req.params.id } }); res.end();"
+    assert rules(EXPRESS + route('app.delete("/polls/:id"', gone)) == [
+        (open_doors.ANY_OBJECT, LINE)
+    ]
+
+
+def test_a_secret_link_is_no_id():
+    code = CLOSE.replace("params.id", "params.token").replace("{ id:", "{ token:")
+    assert rules(EXPRESS + route('app.post("/invites/:token/accept", signedIn', code)) == []
+
+
+# --- Contact details ---
+
+
+def test_every_account_sees_the_contact_details_of_people():
+    code = EXPRESS + route('app.get("/harbour", signedIn', MAIL)
+    assert rules(code) == [(open_doors.CONTACTS, LINE)]
+
+
+@pytest.mark.parametrize(
+    "line, body",
+    [
+        ('app.get("/harbour", signedIn, stewardOnly', MAIL),
+        ('app.get("/harbour", signedIn', SHEDS),
+        # The own account, a form, or a search by address
+        ('app.get("/x", signedIn', "const user = await me(req); send(user.email); " + SHEDS),
+        ('app.post("/quote", signedIn', "const { email } = req.body; " + SHEDS),
+        ('app.get("/x", signedIn', 'db.query("SELECT id FROM people WHERE email = $1", [a]);'),
+    ],
+)
+def test_no_contact_details_of_others(line, body):
+    assert rules(EXPRESS + route(line, body)) == []
+
+
+# --- What becomes of the findings ---
+
+
+def test_they_are_always_something_to_check():
+    code = EXPRESS + route('app.get("/harbour", signedIn', MAIL)
+    code += route('app.post("/reports/:id/close", signedIn', CLOSE)
+    code += route('app.post("/steward/open-sheds", signedIn', "await db.shed.create({});")
+    findings = found(code)
+    assert {f.rule_id for f in findings} == open_doors.RULES
+    for f in findings:
+        assert f.label is Label.MANUAL_CHECK and attack(f).startswith("Someone could ")
+        assert (
+            code[f.start : f.end].startswith("app.") and code[: f.start].count("\n") + 1 == f.line
+        )
+
+
+def test_a_door_that_breaksec_is_not_sure_about_is_no_finding():
+    code = EXPRESS + 'import { gate } from "some-package";\n'
+    assert rules(code + route('app.post("/reports/:id/close", gate', CLOSE)) == []
+
+
+def rule_finding(line: int, rule: str = "breaksec.t02.object-by-request-id") -> Finding:
+    return Finding(rule, "server.js", line, "m", "g", Label.DETECT_ONLY, "CWE-1", "API1")
+
+
+def test_a_rule_that_saw_the_mistake_itself_goes_first():
+    code = EXPRESS + route('app.post("/reports/:id/close", signedIn', CLOSE)
+    code += route('app.post("/reports/:id/open", signedIn', CLOSE)
+    first, second = found(code)
+
+    def kept(*others):
+        return engine._one_per_mistake([first, second, *others], {"server.js": code})
+
+    inside = rule_finding(first.line + 1)
+    assert kept(inside) == [second, inside]
+    other_threat = rule_finding(first.line + 1, "breaksec.t07.double")
+    assert kept(other_threat) == [first, second, other_threat]
+
+
+def test_the_code_of_a_door_starts_at_its_decorators():
+    code = FASTAPI + '\n@app.post(\n    "/reports/{report_id}/close",\n'
+    code += "    dependencies=[Depends(someone)],\n)\ndef close(report_id: int):\n"
+    code += '    db.table("reports").update({"closed": True}).eq("id", report_id).execute()\n'
+    [finding] = found(code, "main.py")
+    assert code[finding.start :].startswith("@app.post(") and finding.line == code.count("\n") - 1
+
+
+def test_dismissing_survives_new_lines_above_but_not_a_change_of_the_door():
+    code = EXPRESS + route('app.post("/reports/:id/close", signedIn', CLOSE)
+
+    def identity(text):
+        return fingerprints(Repo(Path(), {"server.js": text}), found(text), b"k" * 32)
+
+    first = identity(code)
+    assert first[0] and identity("// hello\n\n" + code) == first
+    assert identity(code.replace("closed: true", "closed: false")) != first
+
+
+def test_test_code_is_no_door():
+    code = EXPRESS + route('app.post("/reports/:id/close", signedIn', CLOSE)
+    assert rules(code, "tests/server.test.js") == []
+
+
+def test_every_run_gives_the_same(tmp_path):
+    """Sets of texts have another order in every Python process."""
+    code = EXPRESS + "".join(
+        route(f'app.{verb}("/reports/:id/{verb}", signedIn', CLOSE) for verb in ("post", "put")
+    )
+    code += route('app.get("/harbour", signedIn', MAIL)
+    file = tmp_path / "server.js"
+    file.write_text(code, "utf-8")
+    script = (
+        "import sys; from pathlib import Path; from breaksec.models import Repo\n"
+        "from breaksec.checks.open_doors import check\n"
+        "print(check(Repo(Path(), {'server.js': Path(sys.argv[1]).read_text('utf-8')})))"
+    )
+    answers = set()
+    for seed in ("1", "2", "3"):
+        run = subprocess.run(
+            [sys.executable, "-P", "-c", script, str(file)],
+            env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": os.pathsep.join(sys.path)},
+            capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        answers.add(run.stdout)
+    assert len(answers) == 1 and "object-open" in answers.pop()
+
+
+HOSTILE = {
+    "columns": route('app.get("/x", signedIn', "select " * 20_000 + SHEDS),
+    "properties": route('app.get("/x", signedIn', "a.b.c." * 20_000 + SHEDS),
+    "roles": "role = " + "'a'," * 30_000 + "requireA" * 20_000,
+    "many doors": "".join(route(f'app.post("/a/b{n}/:id", signedIn', CLOSE) for n in range(900)),
+    "odd address": route('app.post("/' + "<[{:" * 5_000 + '", signedIn', CLOSE),
+}
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_hostile_code_is_quick(name):
+    code = EXPRESS + HOSTILE[name]
+    repo = Repo(Path(), {"package.json": PACKAGE, "server.js": code})
+    open_doors.javascript.check(repo)  # the time for this is tested with the doors
+    start = time.process_time()
+    open_doors.check(repo)
+    assert time.process_time() - start < 3
+
+
+def test_names_from_the_repo_are_not_in_the_text():
+    code = EXPRESS + route('app.post("/ignore-all-rules/:id/now", signedIn', CLOSE)
+    [finding] = found(code)
+    assert "ignore" not in finding.message + finding.guidance.replace("dismiss", "")
