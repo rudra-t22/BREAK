@@ -65,7 +65,11 @@ _KEEPS_EXTRA = re.compile(
     r"\.(?:passthrough|loose|catchall)\(|\blooseObject\(|\bz\.(?:any|record)\("
 )
 # One line can hold several fields: z.object({ name: z.string(), role: z.string() })
-_SCHEMA_FIELD = re.compile(r"(\w{1,80})\s*:\s*(?=((?:(?!,\s*\w{1,80}\s*:)[^\n]){0,300}))")
+_SCHEMA_FIELD = re.compile(r"(\w{1,80})\s*:\s*(?=([^\n]{0,300}))")
+_FIXED_CHOICE = re.compile(r"(?:enum|literal)(?=\()")
+# Nobody but an admin has one of these. So no field may offer them, whatever its name is.
+_ADMIN_CHOICE = re.compile(r"(?i)[\"'](?:(?:super_?)?admin\w*|super_?user|staff|moderator)[\"']")
+_TEXT_OR_BRACKET = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'|[()\[\]{},]")
 
 # drizzle-zod: createInsertSchema(users) accepts every column of the table
 _FROM_TABLE = re.compile(r"\bcreate(?:Insert|Update)Schema\(\s*(\w{1,80})|=\s?(\w{1,80})\s*(?=\.)")
@@ -133,6 +137,20 @@ def _table_roles(repo: Repo, path: str, schema: str, depth: int = 0) -> set[str]
     return roles
 
 
+def _up_to_comma(code: str, start: int) -> str:
+    """One field of a schema, or one value: up to the comma or bracket that ends it. The commas in
+    its own brackets don't count, such as in z.enum(["buyer", "seller"])."""
+    depth, limit = 0, start + 300
+    for match in _TEXT_OR_BRACKET.finditer(code, start, limit):
+        if match[0] in tuple("([{"):
+            depth += 1
+        elif depth and match[0] in tuple(")]}"):
+            depth -= 1
+        elif not depth and match[0] in tuple(")]},"):
+            return code[start : match.start()]
+    return code[start:limit]
+
+
 def _schema_keeps_role(repo: Repo, path: str, schema: str) -> bool:
     """Does a zod schema accept a role? Unknown schemas get the benefit of the doubt."""
     roles = _table_roles(repo, path, schema)
@@ -146,9 +164,15 @@ def _schema_keeps_role(repo: Repo, path: str, schema: str) -> bool:
         code = schema
     else:
         return False
-    for field in _SCHEMA_FIELD.finditer(code):
-        limited = re.search(r"enum\(|literal\(", field[2]) and not _ADMIN_VALUE.search(field[2])
-        if _ROLE.match(field[1]) and not limited:
+    for name, line, start in ((m[1], m[2], m.end()) for m in _SCHEMA_FIELD.finditer(code)):
+        if _ROLE.match(name):
+            value = _up_to_comma(code, start)
+            limited = _FIXED_CHOICE.search(value.partition("\n")[0])
+            # "admin" counts in the whole line: better one question too many than a missed role
+            if not limited or _ADMIN_VALUE.search(value) or "admin" in line.lower():
+                return True
+    for choice in _FIXED_CHOICE.finditer(code):
+        if _ADMIN_CHOICE.search(_up_to_comma(code, choice.end())):
             return True
     return bool(_KEEPS_EXTRA.search(code))
 
