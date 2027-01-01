@@ -41,6 +41,11 @@ def reported(body: str) -> list[Finding]:
         f"{CHARGE}\nif (!taken.count) {{\n  {STOP}\n}}\n{PAID}",
         f"{CHARGE}\nif (taken.count !== 1) {STOP}\n{PAID}",
         f"if (me.credits < cost) {STOP}\n{TAKE}\n{PAID}",
+        f"if (cost > me.credits) {{ {STOP} }}\n{TAKE}\n{PAID}",
+        f"if (me.credits < 1) {STOP}\n{TAKE}\n{PAID}",
+        f"if (me.credits >= cost) {{\n  {TAKE}\n  {PAID}\n}}",
+        f"if (order.total > 0) {{\n  return pay(order);\n}}\n{PAID}",
+        f"if (order.total > 0) redirect('/pay');\n{PAID}",
     ],
 )
 def test_free_or_paid_with_credits(body: str) -> None:
@@ -59,6 +64,22 @@ def test_free_or_paid_with_credits(body: str) -> None:
         f"if (order.amountPaid > 0) {STOP}\n{PAID}",
         f"if (order.discountTotal > 0) {STOP}\n{PAID}",
         f"{PAID}\nif (order.total > 0) {STOP}",
+        # A look at the total that has nothing to do with paying
+        f"if (order.total < 5) {STOP}\n{PAID}",
+        f"if (order.total <= 0.5) {STOP}\n{PAID}",
+        f"if (order.total >= 50) order.freeShipping = true;\n{PAID}",
+        f"if (order.total > 100) console.log('big');\n{PAID}",
+        f"if (order.total > 0) console.log('return');\n{PAID}",
+        f"if (order.total > 0) {{\n  items.map((i) => {{ return i; }});\n}}\n{PAID}",
+        f"if (order.total > 0) {{\n  if (strict) return;\n}}\n{PAID}",
+        f"if (order.total > 0) {{\n  {PAID}\n}}",
+        f"if (order.total === 0) {STOP}\n{PAID}",
+        f"if (order.total > 5) {{\n  {PAID}\n}}",
+        f"if (me.credits < cost) console.log('few');\n{PAID}",
+        f"if (me.credits > cost) {STOP}\n{PAID}",
+        f"{CHARGE}\n{PAID}",  # nobody looks whether it worked
+        f"{CHARGE}\nif (taken.count === 0) log('odd');\n{PAID}",
+        f"{TAKE}\n{PAID}",
     ],
 )
 def test_without_a_look_at_the_price_it_stays_sure(body: str) -> None:

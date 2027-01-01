@@ -157,6 +157,7 @@ _LEAVES = re.compile(
 )
 
 
+@lru_cache(maxsize=5_000)
 def leaves(source: Source, body: Span) -> bool:
     """Does this code, which belongs to an `if`, always end the function? A `return` in an `if` or a
     function of its own says nothing about that."""

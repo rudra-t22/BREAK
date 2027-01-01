@@ -32,7 +32,7 @@ from breaksec.checks.commerce._code import (
     root,
 )
 from breaksec.checks.commerce.t06_webhooks import is_webhook
-from breaksec.doors._js_code import ifs
+from breaksec.doors._js_code import ifs, leaves
 from breaksec.models import Finding, Label, Repo
 
 # Columns that say "this one has paid", whatever the table is.
@@ -74,14 +74,24 @@ _PROVIDERS = re.compile(
 _CODE_TABLE = re.compile(
     r"""["'`.](?:coupon|voucher|promo|gift|invite|invitation|trial_?code|referral)\w{0,20}""", re.I
 )
-# if (order.total !== 0) ..., if (me.credits < cost) ...: a look at the price or the credits
-_PRICE_ASKED = re.compile(
-    r"(?i)(?<![\w$.])((?:\w{1,40}[?!]?\.){0,4}(?!\w{0,40}(?:paid|refund|discount|deposit|tax))"
-    r"\w{0,40}(?:total|amount|price|cost|credit|token|coin|balance)\w{0,40})"
-    r"\s?(?:[<>]|[!=]==?\s?0)"
+_PATH = r"(?<![\w$.])(?:\w{1,40}[?!]?\.){0,4}"
+_PRICE = (
+    _PATH + r"(?!\w{0,40}(?i:paid|refund|discount|deposit|tax))"
+    r"\w{0,40}(?i:total|amount|price|cost)\w{0,40}\s?"
 )
+_CREDITS = _PATH + r"\w{0,40}(?i:credit|token|coin|balance)\w{0,40}\s?"
+_COST = r"\s?[\w.?!]{1,80}"
+# if (order.total > 0) return, if (me.credits < cost) return: who hasn't paid has to go
+_NOT_PAID = re.compile(
+    rf"{_PRICE}(?:>|!==?)\s?0(?![.\w])|{_CREDITS}<=?{_COST}|{_COST}\s?>=?\s?{_CREDITS}"
+)
+# if (me.credits >= cost) { ... }: only who has enough. For `total === 0` see Proofs.
+_ENOUGH = re.compile(rf"{_CREDITS}>=?{_COST}|{_COST}\s?<=?\s?{_CREDITS}")
+_NAMES = re.compile(r"[A-Za-z_$][\w$.?!]*")
 # { credits: { decrement: cost } }
 _CREDITS_TAKEN = re.compile(r"(?i)(?:credit|token|coin|balance)s?\s?:\s?\{\s{0,9}decrement\b")
+# if (taken.count === 0) return: the database took nothing, because there were too few credits
+_NONE_TAKEN = re.compile(r"!\s?\w{1,40}\.count\b|\.count\s?(?:===?\s?0|!==?\s?1|<\s?1)\b")
 _STILL_ACTIVE = re.compile(r"""\.status\s?[!=]==?\s?["']active["']""")
 MAX_BEFORE = 20_000  # characters of a function that are read before each write
 
@@ -147,16 +157,21 @@ def check(repo: Repo) -> list[Finding]:
 
 
 def _asks_price(function: Function, write: Write, theirs: set[str]) -> bool:
-    """Is there something before this write that can mean: it is free, or paid with credits?
+    """Is there an `if` that can mean: it is free, or paid with credits? It has to stop everybody
+    else before this write, or has the write in it. Any other look at a price says nothing.
 
     This can't tell whether it is right, so it only makes the finding a question.
     """
     source, start = function.source, max(function.piece.start, write.start - MAX_BEFORE)
-    if _CREDITS_TAKEN.search(source.bare, start, write.start):
-        return True
-    for (begin, end), _, _ in ifs(source, start, write.start):
-        for asked in _PRICE_ASKED.finditer(source.bare, begin, min(end, begin + 500)):
-            if root(asked[1]) not in theirs:
+    for (begin, end), body, at in ifs(source, start, write.start):
+        end, holds = min(end, begin + 500), body[0] <= write.start <= body[1]
+        if not holds and not leaves(source, body):
+            continue
+        for asked in (_ENOUGH if holds else _NOT_PAID).finditer(source.bare, begin, end):
+            if not theirs & {root(name) for name in _NAMES.findall(asked[0])}:
+                return True
+        if not holds and _NONE_TAKEN.search(source.bare, begin, end):
+            if _CREDITS_TAKEN.search(source.bare, start, at):
                 return True
     return False
 
