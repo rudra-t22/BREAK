@@ -32,7 +32,7 @@ _DASHBOARD = re.compile(r"(?i)(^|/)dashboards?(/|\.py$)")
 # Who offers something for sale: Honey(price=price, seller_id=current_user.id)
 _SELLER = re.compile(r"(?i)(seller|vendor|merchant|owner|host|landlord|maker|creator)(_?id)?$")
 # What a buyer makes, whoever it belongs to
-_PAYS = re.compile(r"(?i)subscri|payment|invoice|charge|transaction|sale|bid|plan|checkout|session")
+_PAYS = re.compile(r"(?i)subscri|payment|invoice|charge|transaction|sale|bid|plan|checkout|stripe")
 _SEEN = (
     "BREAK saw that something is stored here together with who offers it, so this may be fine: in "
     "an advert, a seller sets their own price. Check that it is the visitor's own thing, and that "
@@ -277,16 +277,13 @@ def _compared(function: t.Function, client: _Client) -> set[str]:
 def _own_offer(function: t.Function) -> bool:
     """Does it look as if the visitor sells something of their own, such as in an advert?
 
-    Honey(price=price, seller_id=current_user.id), but not Order(price=price, owner=request.user)
+    Honey(price=price, seller_id=current_user.id), but not Order(price=price, owner=request.user),
+    and not if it also calls something that takes money.
     """
-    for node in t.walk(function):
-        if isinstance(node, ast.Call) and any(
-            k.arg and _SELLER.match(k.arg) for k in node.keywords
-        ):
-            called = t.dotted(node.func)
-            if not _BOUGHT.search(called) and not _PAYS.search(called):
-                return True
-    return False
+    calls = [node for node in t.walk(function) if isinstance(node, ast.Call)]
+    offers = [c for c in calls if any(k.arg and _SELLER.match(k.arg) for k in c.keywords)]
+    names = [t.dotted(call.func) for call in calls]
+    return bool(offers) and not any(_BOUGHT.search(n) or _PAYS.search(n) for n in names)
 
 
 def _is_gift(function: t.Function) -> bool:

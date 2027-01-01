@@ -82,8 +82,8 @@ _PRICE_ASKED = re.compile(
 )
 # { credits: { decrement: cost } }
 _CREDITS_TAKEN = re.compile(r"(?i)(?:credit|token|coin|balance)s?\s?:\s?\{\s{0,9}decrement\b")
-# const subscription = (await stripe...).subscription; if (subscription.status !== "active")
-_ACTIVE_AT_STRIPE = re.compile(r"""(?s)\bstripe\..{0,2000}?\.status\s?[!=]==?\s?["']active["']""")
+_ACTIVE = re.compile(r"""\.status\s?[!=]==?\s?["']active["']""")
+MAX_BEFORE = 20_000  # characters of a function that are read before each write
 
 _SEEN = (
     "BREAK saw a look at a price, at credits or at a subscription before it, so this may be fine. "
@@ -121,6 +121,7 @@ def check(repo: Repo) -> list[Finding]:
             continue  # nobody we know of can start it
         found = all_writes(repo, function)
         names = request_names(function) if found else set()
+        ours: list[tuple[Write, Finding]] = []
         for write in found:
             theirs = set(names)
             if len(callers) > 1 or callers[0].key != function.key:
@@ -137,28 +138,33 @@ def check(repo: Repo) -> list[Finding]:
             line = function.source.line(write.start)
             if (path, line) not in lines:
                 lines.add((path, line))
-                finding = _finding(path, line, browser)
-                if not browser and _asks_price(repo, function, write, names):
-                    finding = as_question(finding, _SEEN)
-                findings.append(finding)
+                ours.append((write, _finding(path, line, browser)))
+        active = bool(ours) and not browser and _asks_subscription(repo, function)
+        for write, finding in ours:
+            asks = active or not browser and _asks_price(function, write, names)
+            findings.append(as_question(finding, _SEEN) if asks else finding)
     return findings
 
 
-def _asks_price(repo: Repo, function: Function, write: Write, theirs: set[str]) -> bool:
-    """Is there something before this write that can mean: it is free, or paid in another way?
+def _asks_price(function: Function, write: Write, theirs: set[str]) -> bool:
+    """Is there something before this write that can mean: it is free, or paid with credits?
 
     This can't tell whether it is right, so it only makes the finding a question.
     """
-    source, start = function.source, function.piece.start
-    conditions = [
-        source.bare[slice(*condition)] for condition, _, _ in ifs(source, start, write.start)
-    ]
-    asked = [match[1] for text in conditions for match in _PRICE_ASKED.finditer(text[:500])]
-    if any(root(name) not in theirs for name in asked):
-        return True
+    source, start = function.source, max(function.piece.start, write.start - MAX_BEFORE)
     if _CREDITS_TAKEN.search(source.bare, start, write.start):
         return True
-    return any(_ACTIVE_AT_STRIPE.search(f.text) for f in (function, *called(repo, function)))
+    for (begin, end), _, _ in ifs(source, start, write.start):
+        for asked in _PRICE_ASKED.finditer(source.bare, begin, min(end, begin + 500)):
+            if root(asked[1]) not in theirs:
+                return True
+    return False
+
+
+def _asks_subscription(repo: Repo, function: Function) -> bool:
+    """Does it, or a function that it calls, ask Stripe and look for an active subscription?"""
+    texts = (one.text for one in (function, *called(repo, function)))
+    return any("stripe." in text and bool(_ACTIVE.search(text)) for text in texts)
 
 
 def _gives(write: Write, theirs: set[str], takes_money: bool) -> str:

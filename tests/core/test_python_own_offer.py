@@ -57,6 +57,13 @@ def test_a_buyer_does_not(body: str) -> None:
     assert prices(body)
 
 
+def test_a_price_that_is_also_charged_stays_a_mistake() -> None:
+    sells = "db.session.add(Honey(price=price, seller_id=current_user.id))\n"
+    for body in ("stripe.PaymentIntent.create(amount=price)", "add(Order(price=price))"):
+        [found] = prices(sells + body)
+        assert found.label is Label.DETECT_ONLY
+
+
 def stored(check: str, before: str = "") -> list[Finding]:
     lines = "".join(f"    {line}\n" for line in check.split("\n"))
     code = (

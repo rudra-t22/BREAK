@@ -66,8 +66,19 @@ def test_without_a_look_at_the_price_it_stays_sure(body: str) -> None:
     assert found.label is Label.DETECT_ONLY
 
 
+def test_many_writes_and_helpers_are_quick() -> None:
+    helpers = "".join(f"function h{n}() {{ {'stripe.x(); ' * 300}}}\n" for n in range(60))
+    calls = "".join(f"  h{n}();\n" for n in range(60))
+    for before in ("", "  if (order.x) y();\n"):
+        body = calls + f"{before}  {PAID}\n" * 3_000
+        code = f'"use server";\n{helpers}export async function buy(id) {{\n{body}}}\n'
+        start = time.perf_counter()
+        assert t06_paid.check(Repo(Path(), {"app/actions.ts": code}))
+        assert time.perf_counter() - start < 10
+
+
 @pytest.mark.parametrize(
-    "code", ["if (" + "a." * 100_000, "if (total" * 20_000, "stripe." * 30_000]
+    "code", ["if (" + "a." * 100_000, "if (total" * 20_000, "stripe.status " * 30_000]
 )
 def test_hostile_code_is_quick(code: str) -> None:
     start = time.perf_counter()

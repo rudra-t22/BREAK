@@ -216,8 +216,8 @@ class Scan:
         # A server action can also be called without the code that calls it in this repo.
         result = (rule, flow.depth > 0 or flow.is_action)
         self.results.setdefault((flow.path, sink), []).append(result)
-        before = flow.source.bare[flow.piece.start : sink.at]
-        if rule in _MISSING and all(_ASKS[flag].search(before) for flag in _MISSING[rule]):
+        before = (flow.source.bare, max(flow.piece.start, sink.at - 20_000), sink.at)
+        if rule in _MISSING and all(_ASKS[flag].search(*before) for flag in _MISSING[rule]):
             self.questions.add((flow.path, sink))
 
     def findings(self) -> list[Finding]:
