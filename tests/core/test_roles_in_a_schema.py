@@ -1,4 +1,4 @@
-"""Threat 8: a zod schema that lets a visitor choose "admin" is no protection, however it is written.
+"""Threat 8: a zod schema that lets a visitor choose "admin" protects nothing, in any form.
 
 One line can hold several fields, and one field can have commas and colons of its own. A line with
 "admin" in it was reported before several fields were read, so it always has to be.
@@ -67,7 +67,9 @@ def test_harmless_roles_and_other_fields_are_fine(fields: str) -> None:
     assert not reported(fields)
 
 
-@pytest.mark.parametrize("text", ["role: z.enum([", "role: z.enum(['a']), ", "a: z.enum((", "enum("])
+@pytest.mark.parametrize(
+    "text", ["role: z.enum([", "role: z.enum(['a']), ", "a: z.enum((", "enum("]
+)
 def test_hostile_schemas_are_quick(text: str) -> None:
     start = time.perf_counter()
     reported(text * (200_000 // len(text)))

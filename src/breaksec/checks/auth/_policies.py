@@ -51,7 +51,9 @@ _AFTER_ROLE = r"'?[\s)]{0,5}(?:::\s?\w{1,40}[\s)]{0,5})?"
 # ... ->> 'role' = 'seller', case ... ->> 'role' when 'seller'
 _COMPARES_ROLE = re.compile(rf"{_COPIES_ROLE.pattern}{_AFTER_ROLE}(?:=|when)\s?'")
 # wanted text := new.raw_user_meta_data ->> 'role'
-_KEEPS_ROLE = re.compile(rf"\b(\w{{1,60}})(?:\s\w{{1,60}})?\s?:?=[^;=]{{0,60}}?{_COPIES_ROLE.pattern}")
+_KEEPS_ROLE = re.compile(
+    rf"\b(\w{{1,60}})(?:\s\w{{1,60}})?\s?:?=[^;=]{{0,60}}?{_COPIES_ROLE.pattern}"
+)
 _IN_LIST = r"\s?(?:not\s)?in\s?\(\s?'"
 _ADMIN_TEXT = re.compile(r"'\w{0,30}(?:admin|super|staff|owner|moderator|root)\w{0,30}'")
 _ROLE_COLUMN = re.compile(r"\b(?:\w{1,30}_)?(?:role|admin)\b")

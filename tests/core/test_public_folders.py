@@ -34,7 +34,13 @@ PRIVATE += ["private_photos", "patient_photos", "staff_media"]
 
 @pytest.mark.parametrize(
     "folder",
-    ["avatars/{uid}/{file}", "covers/{file}", "photos/{file=**}", "product_images/{file}", "logo/{f}"],
+    [
+        "avatars/{uid}/{file}",
+        "covers/{file}",
+        "photos/{file=**}",
+        "product_images/{file}",
+        "logo/{f}",
+    ],
 )
 def test_a_folder_that_is_clearly_for_everyone_is_a_question(folder):
     assert labels(folder, "read") == [Label.MANUAL_CHECK]

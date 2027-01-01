@@ -76,7 +76,11 @@ def test_a_role_from_the_form_as_it_is() -> None:
     [
         (f"case when {SENT} = 'admin' then 'admin' else 'user' end", "", ""),
         (f"case when {SENT} in ('user', 'admin') then {SENT} else 'user' end", "", ""),
-        (f"case when {SENT} = 'pal' then 'pal' when {SENT} = 'x' then 'owner' else 'a' end", "", ""),
+        (
+            f"case when {SENT} = 'pal' then 'pal' when {SENT} = 'x' then 'owner' else 'a' end",
+            "",
+            "",
+        ),
         ("wanted", "if wanted not in ('a', 'superadmin') then wanted := 'a'; end if;", WANTED),
         (SENT, "if country in ('nl', 'be') then vat := 21; end if;", ""),
         (SENT, "vat := case when country = 'nl' then '21' else '0' end;", ""),

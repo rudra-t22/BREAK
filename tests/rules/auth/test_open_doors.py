@@ -348,7 +348,9 @@ def test_of_several_doors_on_one_line_the_one_without_a_login_counts():
         doors = f"""app.route("/reports/:id").put({first}async (req, res) => {{ {CLOSE} }})"""
         doors += f""".delete({second}async (req, res) => {{ {DROP} }});\n"""
         other = route('app.post("/reports/:id/close", stewardOnly', CLOSE)
-        assert rules(EXPRESS + doors + other) == [(open_doors.ANY_OBJECT + open_doors.NO_LOGIN, LINE)]
+        assert rules(EXPRESS + doors + other) == [
+            (open_doors.ANY_OBJECT + open_doors.NO_LOGIN, LINE)
+        ]
 
 
 def test_the_id_changes_if_the_door_does_something_else():
@@ -366,7 +368,9 @@ def test_the_id_changes_if_the_door_does_something_else():
 def test_other_findings_keep_the_id_that_they_had():
     repo = Repo(Path(), {"server.js": "bad();\n"})
     finding = replace(rule_finding(1), start=0, end=6)
-    assert fingerprints(repo, [finding], b"k" * 32) == ["5ca5be7f56cee87eabeb93cac48de1614e1fe6cd203ea645cc891e11644d4488"]
+    assert fingerprints(repo, [finding], b"k" * 32) == [
+        "5ca5be7f56cee87eabeb93cac48de1614e1fe6cd203ea645cc891e11644d4488"
+    ]
 
 
 def test_the_same_in_python():

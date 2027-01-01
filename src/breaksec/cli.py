@@ -22,6 +22,7 @@ from breaksec.diff import unified_diff
 from breaksec.dismissals import (
     count,
     fingerprints,
+    is_hidden,
     only_new,
     read_scan,
     read_state,
@@ -31,7 +32,7 @@ from breaksec.dismissals import (
 )
 from breaksec.doors import find_doors
 from breaksec.engine import propose, scan, verify
-from breaksec.models import Finding, Repo, ScanResult
+from breaksec.models import Finding, Label, Repo, ScanResult
 from breaksec.priority import most_urgent
 from breaksec.prompt import as_prompt
 from breaksec.report import as_json, doors_as_json
@@ -289,7 +290,8 @@ def _manage(args: argparse.Namespace) -> int:
             codes = fingerprints(repo, result.findings, state.key)
             for f, code in zip(result.findings, codes, strict=True):
                 locations[code] = f"{printable_name(f.path)}:{f.line}  {f.rule_id}"
-        for code, reason in records.items():
+        for code, record in records.items():
+            reason = local_state.reason_of(record)
             place = locations.get(code, "(no current match)")
             print(f"[{ids[code]}] {place}  {printable_name(reason) or '(no reason)'}")
         print(f"{len(records)} dismissed (saved, including earlier findings).")
@@ -310,7 +312,11 @@ def _manage(args: argparse.Namespace) -> int:
     ids = short_ids([*codes, *records])
     for warning in result.warnings:
         print(f"warning: {printable_name(warning)}", file=sys.stderr)
-    matches = [code for code in codes if code and ids[code] == args.id and code not in records]
+    matches = [
+        (f, code)
+        for f, code in zip(result.findings, codes, strict=True)
+        if code and ids[code] == args.id and not is_hidden(f, code, state)
+    ]
     if len(matches) != 1:
         print("No unique current finding with that ID. Run breaksec scan again.")
         return 2
@@ -318,7 +324,8 @@ def _manage(args: argparse.Namespace) -> int:
     if len(reason) > 240:
         print("Use at most 240 characters for the reason.")
         return 2
-    records[matches[0]] = reason
+    [(finding, code)] = matches
+    records[code] = {"question": reason} if finding.label is Label.MANUAL_CHECK else reason
     state.save(root)
     print(f"Dismissed {args.id}. {len(records)} dismissed. Undo with breaksec restore {args.id}.")
     return 0

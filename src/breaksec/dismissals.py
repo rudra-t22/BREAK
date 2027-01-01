@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, fields, replace
 
 from breaksec import local_state
 from breaksec.local_state import SavedScan, State, digest
-from breaksec.models import Finding, Repo, ScanResult
+from breaksec.models import Finding, Label, Repo, ScanResult
 
 WHOLE_FILE = {"breaksec.t14.firebase-rules-not-checked", "breaksec.t14.sql-not-checked"}
 
@@ -123,6 +123,19 @@ class View(ScanResult):
     older: int = 0  # not dismissed, but already there in that scan
 
 
+def is_hidden(finding: Finding, code: str, state: State) -> bool:
+    """Is it dismissed? A question that was dismissed comes back when BREAK is sure about it: then
+    something else has changed, such as the check in another file that made it a question."""
+    record = state.records.get(code)
+    return isinstance(record, str) or bool(record) and finding.label is Label.MANUAL_CHECK
+
+
+def _in_scan(finding: Finding, code: str, key: bytes) -> str:
+    """The ID for a saved scan. A question has another one than the same finding when it is sure,
+    so that `scan --changed` shows it as new when that happens."""
+    return digest(key, "question", code) if finding.label is Label.MANUAL_CHECK else code
+
+
 def visible(repo: Repo, result: ScanResult, state: State | None) -> View:
     """Without the dismissed findings."""
     everything = {f.name: getattr(result, f.name) for f in fields(ScanResult)}
@@ -135,7 +148,7 @@ def visible(repo: Repo, result: ScanResult, state: State | None) -> View:
     kept = [
         Tagged(**asdict(f), id=ids.get(code, ""))
         for f, code in zip(result.findings, codes, strict=True)
-        if code not in state.records
+        if not is_hidden(f, code, state)
     ]
     return View(**everything | {"findings": kept}, dismissed=len(result.findings) - len(kept))
 
@@ -145,9 +158,14 @@ def only_new(repo: Repo, result: ScanResult, state: State | None, earlier: Saved
     shown = visible(repo, result, state)
     if state is None or earlier is None:
         return replace(shown, changed=True)
-    codes = fingerprints(repo, result.findings, state.key)
-    kept = [code for code in codes if code not in state.records]
-    new = [f for f, code in zip(shown.findings, kept, strict=True) if code not in earlier.codes]
+    found = zip(result.findings, fingerprints(repo, result.findings, state.key), strict=True)
+    kept = [code for f, code in found if not is_hidden(f, code, state)]
+    # The plain ID too: a finding that was sure is not new as a question.
+    new = [
+        f
+        for f, code in zip(shown.findings, kept, strict=True)
+        if not {code, _in_scan(f, code, state.key)} & earlier.codes
+    ]
     older = len(shown.findings) - len(new)
     return replace(shown, findings=new, changed=True, since=earlier.when, older=older)
 
@@ -176,7 +194,8 @@ def remember(repo: Repo, result: ScanResult, state: State | None, when: int) -> 
     so an incomplete scan never takes the place of a complete one."""
     if state is None:
         return False
-    codes = frozenset(fingerprints(repo, result.findings, state.key)) - {""}
+    found = zip(result.findings, fingerprints(repo, result.findings, state.key), strict=True)
+    codes = frozenset(_in_scan(f, code, state.key) for f, code in found if code)
     scan = SavedScan(when, codes, _unchecked(result, state))
     others = [old for old in _saved_scans(repo, state) if old.unchecked != scan.unchecked]
     # Never drop the most complete one, however many others there are.

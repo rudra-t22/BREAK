@@ -101,15 +101,31 @@ def _write(home: Path, target: Path, data: bytes) -> None:
         Path(stream.name).replace(target)
 
 
-def _parse(key: bytes, data: bytes) -> dict[str, dict[str, str]]:
+# What is saved with a dismissal: the reason. If BREAK only asked ("please check") at the time, it
+# is {"question": reason}, because such a dismissal ends when BREAK is sure. Older versions always
+# saved the reason alone, so what was dismissed with them stays hidden, as it did then.
+Record = str | dict[str, str]
+
+
+def reason_of(record: Record) -> str:
+    return record if isinstance(record, str) else record["question"]
+
+
+def _is_record(record: object) -> bool:
+    if isinstance(record, dict) and set(record) == {"question"}:
+        record = record["question"]
+    return isinstance(record, str) and len(record) <= 240
+
+
+def _parse(key: bytes, data: bytes) -> dict[str, dict[str, Record]]:
     projects = _verify(key, data)
     if not isinstance(projects, dict):
         raise ValueError("Invalid data")
     for project, records in projects.items():
         if not HEX.fullmatch(project) or not isinstance(records, dict):
             raise ValueError("Invalid project")
-        for code, reason in records.items():
-            if not HEX.fullmatch(code) or not isinstance(reason, str) or len(reason) > 240:
+        for code, record in records.items():
+            if not HEX.fullmatch(code) or not _is_record(record):
                 raise ValueError("Invalid dismissal")
     return projects
 
@@ -118,11 +134,11 @@ def _parse(key: bytes, data: bytes) -> dict[str, dict[str, str]]:
 class State:
     key: bytes
     project: str
-    projects: dict[str, dict[str, str]]
+    projects: dict[str, dict[str, Record]]
     original: bytes | None
 
     @property
-    def records(self) -> dict[str, str]:
+    def records(self) -> dict[str, Record]:
         return self.projects.setdefault(self.project, {})
 
     def save(self, *roots: Path) -> None:
