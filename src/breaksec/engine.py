@@ -13,7 +13,7 @@ from types import ModuleType
 from breaksec import checks, fixers
 from breaksec.app_code import test_files
 from breaksec.check_runner import run_checks
-from breaksec.checks import open_doors
+from breaksec.checks import closed_doors, open_doors
 from breaksec.checks._harmless import without_harmless
 from breaksec.coverage import not_covered
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
@@ -55,8 +55,8 @@ Checked = tuple[list[Finding], list[str]]
 def _start_checks(repo: Repo) -> Callable[[], Checked]:
     """Start the repo checks. Gives a function that waits for them and returns their results."""
     names = [module.__name__ for module in _modules(checks)]
-    # It reads the most code. As the last one it can't take the time that the others need.
-    names.sort(key=open_doors.__name__.__eq__)
+    # They read the most code. As the last ones they can't take the time that the others need.
+    names.sort(key=[closed_doors.__name__, open_doors.__name__].__contains__)
     answers: list[Checked | Exception] = []
 
     def work() -> None:

@@ -1141,6 +1141,11 @@ class Scope:
             return min(level, Pass.WEAK)
         if any(map(_EVERYONES_ROLE.fullmatch, roles)):
             return max(level, Pass.WEAK)
+        # row.role, where row says who is in which team: a role there says nothing about other teams
+        root = re.match(r"\W*(\w+)", holder)
+        row = self.value(root[1]) if root else None
+        if row and (in_team := self._membership(*row)):
+            return in_team
         is_somebody = level >= Pass.ACCOUNT or self._own_row(holder)
         return Pass.CERTAIN if is_somebody else Pass.UNKNOWN
 

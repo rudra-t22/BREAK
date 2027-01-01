@@ -147,7 +147,17 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+_last: list[tuple[Repo, list[_Door]]] = []
+
+
 def _doors_of(repo: Repo) -> list[_Door]:
+    """All doors of the server code. closed_doors.py needs them too, so they are found only once."""
+    if not _last or _last[0][0] is not repo:
+        _last[:] = [(repo, _find_doors(repo))]
+    return _last[0][1]
+
+
+def _find_doors(repo: Repo) -> list[_Door]:
     tests = test_files(repo)
     doors = [*python.check(repo), *javascript.check(repo)]
     by_file: dict[str, list[Door]] = defaultdict(list)

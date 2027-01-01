@@ -18,6 +18,9 @@ from collections.abc import Mapping
 from breaksec.models import Finding, Label
 
 _MARK = "breaksec.harmless."
+_DOOR = _MARK + "door"
+# Threat 2, where it says that nothing asks whose object this is
+_WHOSE = {"breaksec.t02.object-by-request-id", "breaksec.t02.python-object-owner"}
 
 
 def harmless(rules: str, path: str, start: int, end: int) -> Finding:
@@ -26,6 +29,11 @@ def harmless(rules: str, path: str, start: int, end: int) -> Finding:
     Code that starts with "." also stands for the object in front of it: `.innerHTML = name`.
     """
     return Finding(_MARK + rules, path, 0, "", "", Label.MANUAL_CHECK, "", "", start, end)
+
+
+def harmless_door(path: str, start: int, end: int) -> Finding:
+    """A mark: only certain people can come to this code, see closed_doors.py."""
+    return Finding(_DOOR, path, 0, "", "", Label.MANUAL_CHECK, "", "", start, end)
 
 
 def without_harmless(findings: list[Finding], files: Mapping[str, str]) -> list[Finding]:
@@ -40,11 +48,22 @@ def without_harmless(findings: list[Finding], files: Mapping[str, str]) -> list[
     for f in findings:
         rule = f.rule_id.removeprefix("breaksec.")
         about = [*marks.get((f.path, rule), ()), *marks.get((f.path, rule.partition(".")[0]), ())]
-        if not f.rule_id.startswith(_MARK) and not any(
-            _same_code(f, mark, files.get(f.path, "")) for mark in about
+        text = files.get(f.path, "")
+        closed = marks.get((f.path, "door"), ()) if f.rule_id in _WHOSE else ()
+        if (
+            not f.rule_id.startswith(_MARK)
+            and not any(_same_code(f, mark, text) for mark in about)
+            and not any(_has_line(mark, f.line, text) for mark in closed)
         ):
             kept.append(f)
     return kept
+
+
+def _has_line(door: Finding, line: int, text: str) -> bool:
+    """Is this line in the code of the door? A line that it shares with other code is not."""
+    first = text.count("\n", 0, door.start) + 1
+    whole_lines = text.count("\n", door.start, door.end) + (text[door.end : door.end + 1] in "\r\n")
+    return first <= line < first + whole_lines
 
 
 def _same_code(finding: Finding, mark: Finding, text: str) -> bool:
