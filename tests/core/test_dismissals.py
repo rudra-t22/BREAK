@@ -271,7 +271,7 @@ def test_fix_with_everything_dismissed_gives_1_as_scan_does(app, capsys):
 
 def test_a_key_left_empty_by_a_killed_run_is_made_again(app):
     home = local_state.folder()
-    home.mkdir(parents=True)
+    home.mkdir(mode=0o700, parents=True)  # private, as BREAK makes it
     (home / "key").write_bytes(b"")
     state = local_state.load(app.root)
     assert len(state.key) == 32
