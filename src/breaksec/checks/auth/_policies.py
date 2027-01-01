@@ -47,7 +47,13 @@ _COPIES_ROLE = re.compile(
 _TESTS_ROLE = re.compile(r"'admin'|\bin\s?\(")
 # case when ... then 'seller' else 'buyer' end
 _ROLE_ANSWER = re.compile(r"\b(?:then|else)\s+(\S)")
-_IN_LIST = re.compile(r"\bin\s?\(\s?'")
+_AFTER_ROLE = r"'?[\s)]{0,5}(?:::\s?\w{1,40}[\s)]{0,5})?"
+# ... ->> 'role' = 'seller', case ... ->> 'role' when 'seller'
+_COMPARES_ROLE = re.compile(rf"{_COPIES_ROLE.pattern}{_AFTER_ROLE}(?:=|when)\s?'")
+# wanted text := new.raw_user_meta_data ->> 'role'
+_KEEPS_ROLE = re.compile(rf"\b(\w{{1,60}})(?:\s\w{{1,60}})?\s?:?=[^;=]{{0,60}}?{_COPIES_ROLE.pattern}")
+_IN_LIST = r"\s?(?:not\s)?in\s?\(\s?'"
+_ADMIN_TEXT = re.compile(r"'\w{0,30}(?:admin|super|staff|owner|moderator|root)\w{0,30}'")
 _ROLE_COLUMN = re.compile(r"\b(?:\w{1,30}_)?(?:role|admin)\b")
 _GUARDS_ROLE = re.compile(r"\b(?:new|old)\s?\.\s?(?:\w{1,30}_)?(?:role|admin)\b")
 
@@ -206,9 +212,20 @@ class Rules:
         """Does every function that reads a role from the sign-up form seem to choose one of a few
         fixed texts? That proves nothing, but a person should look before they worry."""
         texts = [text for text in self.functions.values() if _COPIES_ROLE.search(text)]
-        return bool(texts) and all(
-            _IN_LIST.search(text) or set(_ROLE_ANSWER.findall(text)) == {"'"} for text in texts
-        )
+        return bool(texts) and all(map(_picks_fixed_role, texts))
+
+
+def _picks_fixed_role(text: str) -> bool:
+    """The same for one function. If one of the texts is 'admin', the choice is no help."""
+    names = set(_KEEPS_ROLE.findall(text))
+    if _ADMIN_TEXT.search(text) or len(names) > 20:  # so many only in a hostile file
+        return False
+    role = "|".join([_COPIES_ROLE.pattern + _AFTER_ROLE, *(rf"\b{name}" for name in sorted(names))])
+    if re.search(rf"(?:{role}){_IN_LIST}", text):
+        return True
+    # Or the role is only compared, and never saved itself.
+    compared, read = (len(p.findall(text)) for p in (_COMPARES_ROLE, _COPIES_ROLE))
+    return compared == read and set(_ROLE_ANSWER.findall(text)) == {"'"}
 
 
 def _name(words: list[str], position: int) -> str:

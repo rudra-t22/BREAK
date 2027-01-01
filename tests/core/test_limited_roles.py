@@ -71,6 +71,23 @@ def test_a_role_from_the_form_as_it_is() -> None:
     assert finding.label is Label.DETECT_ONLY
 
 
+@pytest.mark.parametrize(
+    ("value", "before", "declared"),
+    [
+        (f"case when {SENT} = 'admin' then 'admin' else 'user' end", "", ""),
+        (f"case when {SENT} in ('user', 'admin') then {SENT} else 'user' end", "", ""),
+        (f"case when {SENT} = 'pal' then 'pal' when {SENT} = 'x' then 'owner' else 'a' end", "", ""),
+        ("wanted", "if wanted not in ('a', 'superadmin') then wanted := 'a'; end if;", WANTED),
+        (SENT, "if country in ('nl', 'be') then vat := 21; end if;", ""),
+        (SENT, "vat := case when country = 'nl' then '21' else '0' end;", ""),
+        ("wanted", "if country not in ('nl') then raise exception 'no'; end if;", WANTED),
+    ],
+)
+def test_an_admin_or_a_choice_about_something_else_stays_sure(value, before, declared) -> None:
+    [finding] = reported(value, before, declared)
+    assert finding.label is Label.DETECT_ONLY
+
+
 @pytest.mark.parametrize("call", ["auth.signUp", "auth.admin.createUser"])
 @pytest.mark.parametrize("value", ["case when {} = 'hr' then 'hr' else 'pal' end", "{}"])
 def test_a_sign_up_on_the_server(call: str, value: str) -> None:
