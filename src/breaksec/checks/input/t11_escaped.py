@@ -17,7 +17,13 @@ from typing import NamedTuple
 
 from breaksec.checks._harmless import harmless
 from breaksec.checks.auth._t01_code import Source, find_declaration, is_code, parse
-from breaksec.doors._js_code import expression_end, split_on
+from breaksec.doors._js_code import (
+    block_around,
+    expression_end,
+    returned,
+    split_on,
+    trimmed,
+)
 from breaksec.models import Finding, Repo
 
 MAX_PLACES = 200  # per file
@@ -101,7 +107,7 @@ def _places(source: Source) -> Iterator[tuple[int, int, tuple[int, int]]]:
     bare = source.bare
     for match in _ASSIGNED.finditer(bare):
         end = expression_end(source, match.end(), len(bare))
-        yield match.start(), _trim(source, match.end(), end)[1], (match.end(), end)
+        yield match.start(), trimmed(source, match.end(), end)[1], (match.end(), end)
     for match in _HANDED_OVER.finditer(bare):
         opener = match.start(1) if match[1] else match.start(2)
         closer = source.pairs.get(opener)
@@ -116,20 +122,6 @@ def _places(source: Source) -> Iterator[tuple[int, int, tuple[int, int]]]:
             value = split_on(source, match.end(), closer, ",")
             if len([part for part in value if bare[slice(*part)].strip()]) == 1:
                 yield match.start(), closer + 1, value[0]
-
-
-def _trim(source: Source, start: int, end: int) -> tuple[int, int]:
-    """Without the spaces around it, and without brackets around all of it."""
-    bare = source.bare
-    while True:
-        while start < end and bare[start].isspace():
-            start += 1
-        while end > start and (bare[end - 1].isspace() or bare[end - 1] == ";"):
-            end -= 1
-        if bare[start : start + 1] == "(" and source.pairs.get(start) == end - 1:
-            start, end = start + 1, end - 1
-        else:
-            return start, end
 
 
 class _Code(NamedTuple):
@@ -177,7 +169,7 @@ class _Reader:
         if self.steps > MAX_STEPS or depth > MAX_DEPTH:
             raise _TooMuch
         source = code.source
-        start, end = _trim(source, start, end)
+        start, end = trimmed(source, start, end)
         bare, text = source.bare[start:end], source.code[start:end]
         if cast := re.search(r"(?:\s+as\s+[\w\[\]]+|!)$", bare):
             return self._value(code, start, start + cast.start(), where, depth + 1)
@@ -222,7 +214,7 @@ class _Reader:
             place = max(where, _where(before))
             if not self._value(code, start, end, place, depth + 1):
                 return False
-            text = code.source.code[slice(*_trim(code.source, start, end))]
+            text = code.source.code[slice(*trimmed(code.source, start, end))]
             before += text[1:-1] if text[:1] in ("'", '"', "`") else "x"
         return True
 
@@ -278,7 +270,7 @@ class _Reader:
         if self.steps > MAX_STEPS or depth > MAX_DEPTH:
             raise _TooMuch
         source = code.source
-        start, end = _trim(source, start, end)
+        start, end = trimmed(source, start, end)
         bare = source.bare[start:end]
         if bare.startswith("await "):
             return self._list(code, start + 6, end, where, depth + 1)
@@ -301,7 +293,7 @@ class _Reader:
             added = method != "concat" or self._list(code, *inside, where, depth + 1)
             return added and self._list(code, start, before, where, depth + 1)
         if method in ("map", "flatMap"):
-            name = source.bare[slice(*_trim(source, *inside))]
+            name = source.bare[slice(*trimmed(source, *inside))]
             if _NAME.fullmatch(name):
                 found = self._function(code, name, start)
                 return bool(found) and self._answers(*found, where, depth)
@@ -313,7 +305,7 @@ class _Reader:
 
     def _answers(self, code: _Code, start: int, end: int, where: int, depth: int) -> bool:
         """Is everything that this function returns harmless?"""
-        answers = _returned(code.source, start, end)
+        answers = returned(code.source, start, end)
         return bool(answers) and all(self._value(code, a, b, where, depth + 1) for a, b in answers)
 
     def _name(
@@ -422,7 +414,7 @@ class _Reader:
         text = code.source.code[start:end]
         if where == TEXT and _BY_BROWSER.search(text):
             return True
-        answers = _returned(code.source, start, end)
+        answers = returned(code.source, start, end)
         return bool(answers) and all(
             self._escaped(code, a, b, where, depth + 1) for a, b in answers
         )
@@ -490,33 +482,6 @@ def _outline(source: Source, start: int, end: int) -> str:
     return "".join([*parts, source.bare[at:end]]).strip().rstrip(";) \n")
 
 
-def _returned(source: Source, start: int, end: int) -> list[tuple[int, int]]:
-    """What a function gives back: after its `=>`, or after each `return`."""
-    bare = source.bare
-    arrow = re.compile(
-        r"\s*(?:export\s+)?(?:default\s+)?(?:const\s+\w+\s*=\s*)?(?:async\s*)?(?:<[^<>()]*>\s*)?"
-        r"(?:\w+|(\())"
-    ).match(bare, start, end)
-    after = None
-    if arrow:
-        at = source.pairs.get(arrow.start(1), arrow.end()) + 1 if arrow[1] else arrow.end()
-        after = re.compile(r"\s*(?::[^=;{}]{1,80})?=>\s*").match(bare, at, end)
-    if after and bare[after.end() : after.end() + 1] != "{":
-        return [(after.end(), expression_end(source, after.end(), end))]
-    brace = bare.find("{", after.end() if after else _after_parameters(source, start, end), end)
-    closer = source.pairs.get(brace, brace)
-    found = [
-        (match.end(), expression_end(source, match.end(), closer))
-        for match in islice(re.compile(r"\breturn\b").finditer(bare, brace, closer), 50)
-    ]
-    return found if brace >= 0 else []
-
-
-def _after_parameters(source: Source, start: int, end: int) -> int:
-    opener = source.bare.find("(", start, end)
-    return source.pairs.get(opener, start) if opener >= 0 else start
-
-
 def _declared(code: _Code, name: str, at: int) -> tuple[_Code, tuple[int, int], int] | None:
     """Where a variable gets its first value: (the code, the block it lives in, the position).
 
@@ -530,7 +495,7 @@ def _declared(code: _Code, name: str, at: int) -> tuple[_Code, tuple[int, int], 
         )
         best = None
         for match in islice(declaration.finditer(source.bare), 200):
-            block = _block(source, match.start())
+            block = block_around(source, match.start())
             if block[0] <= at < block[1] and (not best or block[0] > best[0][0]):
                 best = block, match.end()
         # Between the two, a function can have a parameter with the same name.
@@ -547,15 +512,6 @@ def _declared(code: _Code, name: str, at: int) -> tuple[_Code, tuple[int, int], 
         if not code.outer:
             return None
         code, at = code.outer, code.at
-
-
-def _block(source: Source, at: int) -> tuple[int, int]:
-    """The innermost { } around a position, or the whole file."""
-    opener = at
-    while (opener := source.bare.rfind("{", 0, opener)) >= 0:
-        if source.pairs.get(opener, 0) > at:
-            return opener, source.pairs[opener]
-    return 0, len(source.bare)
 
 
 def _still_open(source: Source, parameters: int, at: int) -> bool:
