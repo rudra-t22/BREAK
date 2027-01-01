@@ -40,6 +40,11 @@ def asks(code: str, **others: str) -> bool:
         "  return `<p>${text}</p>`;\n}).join('');",
         "const color = /^#[0-9a-f]{6}$/.test(posts.color) ? posts.color : '#000';\n"
         "box.innerHTML = `<b style='color: ${color}'>Hi</b>`;",
+        "box.innerHTML = `<p class=\"${posts.ok ? 'on' : 'off'}\">${esc(posts.text)}</p>`;",
+        "const size = 12;\nconst end = '</p>';\n"
+        "box.innerHTML = `<p style='top: ${size + 2}px'>${esc(posts.a)} (${posts.length})${end}`;",
+        "box.innerHTML = `<ul>${posts.map((p) => `<li>${esc(p.a)}</li>`).join('')}</ul>`;",
+        "box.innerHTML = `<p>${esc(posts.a || '')} ${posts.b ? `<b>${esc(posts.b)}</b>` : ''}`;",
     ],
 )
 def test_escaped_html_is_a_question(body: str) -> None:
@@ -57,6 +62,32 @@ def test_escaped_html_is_a_question(body: str) -> None:
         "const rows = [esc(posts.a)];\nrows.push(posts.b);\nbox.innerHTML = rows.join('');",
         "box.innerHTML = posts.map(({ a, b }) => `<p>${esc(a)} ${b}</p>`).join('');",
         "box.innerHTML = `\n<p>\n  ${posts.text}\n</p>`;",
+        # R9-26: one value is escaped, and the one next to it is not, or nobody knows
+        *(
+            f"box.innerHTML = `<p>${{esc(posts.a)}} ${{{raw}}}</p>`;"
+            for raw in (
+                'posts.body || ""',
+                "posts.body.trim()",
+                'posts["body"]',
+                "marked.parse(posts.body)",
+                'params.get("q")',
+                "posts.ok ? posts.body : ''",
+                "`<b>${posts.body}</b>`",
+                "posts.list.map((p) => `<b>${p.name}</b>`).join('')",
+                "posts.list.join('')",
+                "posts.body?.length ? posts.body : ''",
+                "title",
+                "String(posts.body)",
+                "{ a: posts.body }.a",
+                "/x/.test(posts.a) ? posts.b : ''",
+            )
+        ),
+        "box.innerHTML = '<p>' + esc(posts.a) + (posts.body || '') + '</p>';",
+        "box.innerHTML = '<p>' + esc(posts.a) + posts['body'];",
+        "box.innerHTML = esc(posts.a) + render(posts);",
+        "let html = esc(posts.a);\nhtml += posts.body.trim();\nbox.innerHTML = html;",
+        "let html = esc(posts.a);\nhtml += `${\n  posts.body ?? ''\n}`;\nbox.innerHTML = html;",
+        "box.innerHTML = `" + "${esc(posts.a)} " * 400 + "${posts.b}`;",
     ],
 )
 def test_a_value_as_it_is_stays_a_mistake(body: str) -> None:
@@ -77,6 +108,13 @@ def test_a_value_as_it_is_stays_a_mistake(body: str) -> None:
 def test_a_function_that_does_not_escape_changes_nothing(function: str) -> None:
     show = SHOW.format("box.innerHTML = `<p>${esc(posts.text)}</p>`;")
     assert not asks(f"{function}\n{show}")
+
+
+def test_a_variable_of_another_function_is_another_one() -> None:
+    other = "function other() {\n  const title = '<b>';\n  return title;\n}\n"
+    show = "function show(box, title, text) {\n  box.innerHTML = esc(text) + title;\n}\n"
+    assert not asks(ESC + other + show)
+    assert asks(ESC + "const title = '<b>';\n" + show.replace("title, ", ""))
 
 
 def test_a_function_from_another_file_is_read_too() -> None:

@@ -2,8 +2,9 @@
 
 The Semgrep rules trust a few function names, such as escapeHtml. Many apps have a function of
 their own, with any name. This check looks for one: it starts at a place that shows HTML, collects
-what the value is made of, and sees whether a function that replaces "<" is used in there, and
-whether no value stands in it as it is. Then the finding says "please check" (see _seen.py).
+what the value is made of, and sees whether a function that replaces "<" is used in there. If
+everything else is a fixed text, a number or a variable made in the same way, the finding says
+"please check" (see _seen.py). If anything unknown is left, it stays a certain mistake.
 
 It doesn't try to prove that the code is fine. That depends on the place in the HTML (no escaping
 helps in a link or a script), on the exact function, and on what happens after it. An earlier
@@ -13,9 +14,10 @@ version did try, and hid real mistakes.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterator
-from itertools import islice
+from itertools import accumulate, islice
 
 from breaksec.checks._seen import seen
 from breaksec.checks.auth._t01_code import Source, find_declaration, is_code, parse
@@ -44,17 +46,24 @@ _PUT_IN = re.compile(
     r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})"
     r"(?:\s?(?::[^=;,(){}\n]{1,60})?\+?=(?![=>])|\.(?:push|unshift)(\())"
 )
-# The names whose value is shown: `html` or `rows.join("")`, but not `posts.map(...)`.
-_SHOWN = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})(?![\w$(:]|\s?\??\.(?!join\b))")
 _CALLED = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]{0,60})(?:\.([\w$]{1,60}))?(\()")
-# A value that is shown as it is: ${post.title}, "<b>" + post.title, or nothing else than that
-_PATH = r"[A-Za-z_$][\w$]{0,60}(?:[?!]?\.[\w$]{1,60}){1,6}(?<!\.length)"
-_AS_IT_IS = re.compile(
-    rf"\$\{{\s?{_PATH}\s?\}}|(?<!\+)\+\s{{0,20}}{_PATH}\s{{0,20}}(?=[+;,)]|\Z)|\A\s{{0,20}}{_PATH}\s{{0,20}}\Z"
+# HEX.test(color) ? color, and then : "#000"
+_TESTED = re.compile(
+    r"(?:/[^/\n]{1,200}/\w{0,5}|\b[\w$]{1,60})\.test\(\s?([\w$.]{1,80})\s?\)\s?\?\s?\1(?![\w$.(\[])"
 )
-# ${title}: as it is too, if the name is a parameter and not a variable that we can look at
-_NAME_ALONE = re.compile(r"\$\{\s?([A-Za-z_$][\w$]{0,60})\s?\}")
-_TESTED = re.compile(r"\.test\([\w$.]{1,60}\)\s?\?")  # HEX.test(color) ? color : "#000"
+_IN_TEXT = re.compile(r"\\.|`|\$\{", re.DOTALL)
+_IN_CODE = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|[`{}]")
+# Code around the values that is not shown itself
+_NOT_SHOWN = [
+    (re.compile(r"(?<![\w$.?!])[\w$.?!]{1,200}\.length\b"), "0"),  # a number
+    (re.compile(r"(?:\([\w$\s,:{}]{0,100}\)|(?<![\w$.])[\w$]{1,60})\s?=>"), " "),  # (post) =>
+    # posts.map(...).join("")
+    (re.compile(r"(?<![\w$.?!])[\w$.?!]{1,200}\s{0,50}\.map(?=\()|\.join(?=\()"), " "),
+    (re.compile(r"(?<![\w$.!=<>&| ])[\w$.!=<>&| ]{1,200}\?(?![.?])"), " "),  # post.open ?
+    (re.compile(r"\b(?:return|const|let|var|null|undefined|true|false)\b"), " "),
+]
+_NAME = re.compile(r"(?<![\w$])[A-Za-z_$][\w$]*")
+_PROPERTY = re.compile(r"\.\s*[A-Za-z_$]")
 
 # The code of a function that escapes: it writes &lt; or &#60; or lets the browser do it.
 _ESCAPES = re.compile(r"&lt;|&#\$\{|&#60;|\.(?:textContent|innerText)\s?=|\bcreateTextNode\(")
@@ -105,23 +114,34 @@ class _Reader:
             if len(self.values[match[1]]) < MAX_PARTS:
                 self.values[match[1]].append(match.end())
         self.known: dict[str, bool] = {}
+        pieces = sorted((piece.start, piece.end) for piece in source.pieces)
+        self.starts = [start for start, _ in pieces]
+        self.ends = list(accumulate((end for _, end in pieces), max))  # the last end so far
 
     def seems_escaped(self, start: int, end: int) -> bool:
-        """Is a function that escapes used in this value, and is nothing shown as it is?"""
+        """Is a function that escapes used in this value, and do we know everything next to it?"""
         piece = next((p for p in self.source.pieces if p.start <= start < p.end), None)
         todo, names, escaped = [(start, end)], set(), False
         for start, end in todo:  # it grows while we read it
-            text, calls = self._without_escaped(start, min(end, start + MAX_LENGTH))
-            alone = set(_NAME_ALONE.findall(text))
-            if _AS_IT_IS.search(text) or alone - self.values.keys() - self.source.imports.keys():
+            text, calls = self._without_escaped(start, end)
+            escaped = escaped or calls
+            unknown = _values(text)
+            if end - start > MAX_LENGTH or unknown is None:
                 return False
-            escaped = escaped or calls or bool(_TESTED.search(text))
-            for name in set(_SHOWN.findall(text)) - names:
+            for name in unknown - names:
                 names.add(name)
-                for at in self.values.get(name, ()):
-                    if piece and piece.start <= at < piece.end and len(todo) < MAX_PARTS:
-                        todo.append((at, self._end(at)))
+                places = self.values.get(name, [])
+                inside = [at for at in places if piece and piece.start <= at < piece.end]
+                found = inside or [at for at in places if not self._in_function(at)]
+                todo += [(at, self._end(at)) for at in found]
+                if not found or len(todo) > MAX_PARTS:
+                    return False
         return escaped
+
+    def _in_function(self, at: int) -> bool:
+        """A variable of another function is not the one that is used here."""
+        before = bisect_right(self.starts, at)
+        return before > 0 and at < self.ends[before - 1]
 
     def _end(self, start: int) -> int:
         """Where the value ends that is put into a variable here."""
@@ -131,13 +151,15 @@ class _Reader:
 
     def _without_escaped(self, start: int, end: int) -> tuple[str, bool]:
         """This code without what it gives to functions that escape, and whether there is one."""
-        code, parts, at = self.source.code, [], start
-        for call in _CALLED.finditer(code, start, end):
+        end = min(end, start + MAX_LENGTH + 1)
+        code, tested = _TESTED.subn("0", self.source.code[start:end])
+        parts, at, end = [], 0, len(code)
+        for call in _CALLED.finditer(code):
             if call.start() >= at and self._escapes(call[1], call[2] or ""):
                 closer = _closer(code, call.start(3), end)
-                parts.append(code[at : call.start()])
+                parts += [code[at : call.start()], "0"]
                 at = closer + 1
-        return "".join([*parts, code[at:end]]), bool(parts)
+        return "".join([*parts, code[at:]]), bool(parts or tested)
 
     def _escapes(self, name: str, method: str) -> bool:
         """Does this function of the repo, or of a library, look like one that escapes?"""
@@ -151,6 +173,38 @@ class _Reader:
             code = parse(self.repo.files[path]).code[piece.start : piece.end] if piece else ""
             self.known[name] = len(code) < MAX_LENGTH and bool(_ESCAPES.search(code))
         return self.known[name]
+
+
+def _values(code: str) -> set[str] | None:
+    """The variables whose values are shown, or None if there is anything else, such as
+    `post.title` or `render(post)`. Fixed texts, numbers and conditions don't matter."""
+    code = _without_texts(code)
+    for pattern, other in _NOT_SHOWN:
+        code = pattern.sub(other, code)
+    return None if _PROPERTY.search(code) else set(_NAME.findall(code))
+
+
+def _without_texts(code: str) -> str:
+    """`<b>${name}</b>` + "!" becomes 0+(name) + 0: the same code without the fixed texts."""
+    parts, around, at = [], [], 0  # around: the "`", "${" and "{" that we are in
+    while True:
+        in_text = around[-1:] == ["`"]
+        mark = (_IN_TEXT if in_text else _IN_CODE).search(code, at)
+        if not in_text:
+            parts.append(code[at : mark.start() if mark else len(code)])
+        if not mark:
+            return "".join(parts) + ("?.unclosed" if around else "")
+        at = mark.end()
+        if mark[0] == "`" and in_text:
+            around.pop()
+        elif mark[0] in ("`", "${", "{"):
+            around.append(mark[0])
+            parts.append({"`": "0", "${": "+(", "{": "{"}[mark[0]])
+        elif mark[0] == "}":
+            parts.append(")" if around[-1:] == ["${"] else "}")
+            around = around[:-1]
+        elif not in_text:
+            parts.append("0")
 
 
 def _closer(code: str, opener: int, end: int) -> int:
