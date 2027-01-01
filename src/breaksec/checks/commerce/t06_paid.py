@@ -16,6 +16,7 @@ from breaksec.checks.auth._app_kind import app_of
 from breaksec.checks.auth._firestore import firestore_rules
 from breaksec.checks.auth._policies import Who
 from breaksec.checks.commerce._code import (
+    Function,
     Proofs,
     Write,
     all_writes,
@@ -29,6 +30,7 @@ from breaksec.checks.commerce._code import (
     root,
 )
 from breaksec.checks.commerce.t06_webhooks import is_webhook
+from breaksec.doors._js_code import always_leaves, block_around, ifs, split_on, trimmed
 from breaksec.models import Finding, Label, Repo
 
 # Columns that say "this one has paid", whatever the table is.
@@ -70,6 +72,13 @@ _PROVIDERS = re.compile(
 _CODE_TABLE = re.compile(
     r"""["'`.](?:coupon|voucher|promo|gift|invite|invitation|trial_?code|referral)\w{0,20}""", re.I
 )
+# if (order.total !== 0) refuse: what comes after it is free
+_COSTS = re.compile(r"([\w$.?!]*(?i:total|amount|price|cost)\w*)(?:\s*(?:!==?|>)\s*0)?", re.ASCII)
+# The visitor's own credits, and taking some: { credits: { decrement: cost } }, credits - cost
+_OWN_MONEY = re.compile(r"(?i)credit|token|coin|balance|point|gem")
+_TAKEN = re.compile(r"\bdecrement\b|\s-\s")
+_AT_LEAST = re.compile(r"\bgte\b|>=")
+_STORED = re.compile(r"\b(?:const|let)\s+[\[{]?\s*([\w$]+)\s*[\]}]?\s*=\s*(?:\(\s*)?(?:await\s+)?$")
 
 _GUIDANCE = (
     "Mark orders as paid only in a webhook that checks Stripe's signature "
@@ -114,11 +123,58 @@ def check(repo: Repo) -> list[Finding]:
                     continue
             if not browser and (proofs.has(function) or all(map(proofs.has, callers))):
                 continue
+            if not browser and _settled(function, write, found, names):
+                continue
             line = function.source.line(write.start)
             if (path, line) not in lines:
                 lines.add((path, line))
                 findings.append(_finding(path, line, browser))
     return findings
+
+
+def _settled(function: Function, write: Write, every: list[Write], theirs: set[str]) -> bool:
+    """Is it free, or paid with the visitor's own credits? If not, an `if` refused it before."""
+    source = function.source
+    charges = [
+        other
+        for other in every
+        if other.op == "update"
+        and other.start < write.start
+        and any(_OWN_MONEY.search(name) and _TAKEN.search(value) for name, value in other.fields)
+    ]
+    # Took nothing? const charged = await ...updateMany({ where: { credits: { gte: cost } } ...
+    stored = [
+        name[1]
+        for other in charges
+        if _AT_LEAST.search(other.condition)
+        and (name := _STORED.search(source.bare, max(other.start - 200, 0), other.start))
+    ]
+    for condition, body, at in ifs(source, function.piece.start, write.start):
+        block = block_around(source, at)
+        if not block[0] <= write.start < block[1] or not always_leaves(source, body):
+            continue
+        for part in split_on(source, *condition, "||"):
+            text = source.bare[slice(*trimmed(source, *part))]
+            costs = _COSTS.fullmatch(text)
+            if costs and root(costs[1]) not in theirs:
+                return True
+            if any(
+                re.fullmatch(
+                    rf"!\s?{name}(?:\.\w+)?|{name}(?:\.\w+)?\s*(?:===?\s*0|!==?\s*1|<\s*1)", text
+                )
+                for name in map(re.escape, stored)
+            ):
+                return True
+            # if (me.credits < cost) refuse
+            little = re.fullmatch(r"([\w$.?!]+)\s*<\s*[\w$.]+", text)
+            if (
+                charges
+                and little
+                and _OWN_MONEY.search(little[1])
+                and root(little[1]) not in theirs
+            ):
+                return True
+    return False
 
 
 def _gives(write: Write, theirs: set[str], takes_money: bool) -> str:

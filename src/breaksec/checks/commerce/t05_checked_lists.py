@@ -20,10 +20,10 @@ from typing import NamedTuple
 from breaksec.checks._harmless import harmless
 from breaksec.checks.auth._t01_code import Source, is_code, parse
 from breaksec.doors._js_code import (
+    always_leaves,
     block_around,
     expression_end,
     ifs,
-    own_text,
     returned,
     split_on,
     trimmed,
@@ -37,8 +37,6 @@ _ASKED = re.compile(_LIST + r"\??\.\s*(?P<how>some|every|find|findIndex|filter)(
 _LOOP = re.compile(rf"\bfor\s*\(\s*(?:const|let)\s+(?P<item>[^()=;]{{1,100}}?)\s+of\s+{_LIST}\)\s*")
 _ITEM = re.compile(r"\s*(?:async\s*)?\(?\s*(\{[^{}]{1,200}\}|[\w$]+)")
 _KEPT = re.compile(r"\b(?:const|let)\s+([\w$]+)\s*(?::[^=;]{1,60})?=\s*(?:\(\s*)?$")
-_ENDS = re.compile(r"(?:^|[{;}\n])\s*(?:return|throw|(?:permanentRedirect|redirect|notFound)\s?\()")
-_ONLY_INSIDE = re.compile(r"=>|\b(?:function|for|while|catch|switch)\b")
 _VALUE = r"(?:(?:Number|parseInt)\(\s?)?([\w$.\[\]]+?)(?:,\s?10)?\)?"
 _LOW = r"(?:[\w.]*(?:\b|_)(?:min|MIN)\w*)"
 # A test that is true for every quantity that is too low...
@@ -98,7 +96,7 @@ def _checked_lists(source: Source) -> Iterator[_Checked]:
         if bare[opener : opener + 1] != "{" or not closer:
             continue
         for condition, body, at in ifs(source, opener, closer):
-            if block_around(source, at)[0] != opener or not _ends(source, body):
+            if block_around(source, at)[0] != opener or not always_leaves(source, body):
                 continue
             if re.search(r"\bcontinue\b", bare[opener:at]):
                 continue  # not every item comes this far
@@ -125,7 +123,7 @@ def _stops(
         kept = found if asked in parts else None
     block = block_around(source, asked[0])
     for condition, body, at in ifs(source, block[0], block[1]):
-        if block_around(source, at) != block or not _ends(source, body):
+        if block_around(source, at) != block or not always_leaves(source, body):
             continue
         for part in split_on(source, *condition, "||"):
             start, end = trimmed(source, *part)
@@ -165,13 +163,6 @@ def _field(name: str, parameters: str) -> str | None:
         return name if name in names else None
     first, _, rest = name.partition(".")
     return rest if first == item[1] else None
-
-
-def _ends(source: Source, body: tuple[int, int]) -> bool:
-    """Does this part of an `if` always leave the function?"""
-    text = own_text(source, body, strings=False)
-    found = _ENDS.search(text)
-    return bool(found) and not _ONLY_INSIDE.search(text[: found.end()])
 
 
 def _statement_start(source: Source, at: int) -> int:

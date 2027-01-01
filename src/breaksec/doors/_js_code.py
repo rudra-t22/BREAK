@@ -273,3 +273,16 @@ def block_around(source: Source, at: int) -> tuple[int, int]:
         if source.pairs.get(opener, 0) > at:
             return opener, source.pairs[opener]
     return 0, len(source.bare)
+
+
+_LEAVES = re.compile(
+    r"(?:^|[{;}\n])\s*(?:return|throw|(?:permanentRedirect|redirect|notFound)\s?\()"
+)
+_ONLY_INSIDE = re.compile(r"=>|\b(?:function|for|while|catch|switch)\b")
+
+
+def always_leaves(source: Source, body: Span) -> bool:
+    """Does this part of an `if` leave the function, whatever happens in it?"""
+    text = own_text(source, body, strings=False)
+    found = _LEAVES.search(text)
+    return bool(found) and not _ONLY_INSIDE.search(text[: found.end()])
