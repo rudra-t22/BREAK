@@ -14,6 +14,7 @@ from breaksec.checks.auth._routes import HelperCall, Route, helper_calls
 from breaksec.checks.auth._t01_code import Piece, Source, find_declaration, parse
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_database import Query, queries
+from breaksec.checks.auth._t02_owner import owners_of
 from breaksec.checks.auth._t02_sql import sql_queries
 from breaksec.models import Repo
 
@@ -108,6 +109,7 @@ def risky_calls(
     visitors = _visitors(request)
     calls = queries(source, piece.start, piece.end) + sql_queries(source, piece.start, piece.end)
     risky = [q for q in calls if is_risky(q, request) and not _nobodys(repo, path, q.table)]
+    risky = [q for q in risky if not owners_of(repo).asked(path, piece, q, calls)]
     for call in helper_calls(repo, path, piece.start, piece.end):
         query = _risky_helper(repo, call, request, is_risky, is_tied)
         asked = any(request.has(start) for start, _ in call.arguments.values())

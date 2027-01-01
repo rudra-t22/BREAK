@@ -12,7 +12,8 @@ from typing import NamedTuple
 
 from breaksec.checks.auth import _firestore
 from breaksec.checks.auth._routes import split
-from breaksec.checks.auth._t01_code import Source
+from breaksec.checks.auth._t01_code import Source, imported_file, parse
+from breaksec.models import Repo
 
 # supabase.from("orders"), (await createClient()).from("orders")
 _SUPABASE = re.compile(
@@ -54,6 +55,7 @@ PUBLIC = re.compile(
     r"|restaurant|service|image|photo|video|song|album|game|quiz|question|answer|job|countr|cit"
     r"|template|feature|testimonial|setting|public)\w{0,6}$"
 )
+_SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
 
 MAX_CHAIN = 40  # calls in one chain; only matters in hostile files
 
@@ -159,3 +161,10 @@ def queries(source: Source, start: int, end: int) -> list[Query]:
             query = Query(begin, name, supabase, writes, filters, stored, first, (), columns)
             found.append(query)
     return sorted(found, key=lambda q: q.start)
+
+
+def _skips_rls(repo: Repo, path: str, source: Source) -> bool:
+    """Does this file, or one it imports, use Supabase's secret key, which ignores RLS?"""
+    origins = {origin for _, origin in source.imports.values()}
+    files = [path, *(imported_file(repo, path, origin) for origin in origins)]
+    return any(file and _SKIPS_RLS.search(parse(repo.files[file]).code) for file in files)

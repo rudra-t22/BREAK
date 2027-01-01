@@ -15,9 +15,8 @@ from breaksec.checks.auth._app_kind import app_of
 from breaksec.checks.auth._policies import Who, rules_for
 from breaksec.checks.auth._routes import split
 from breaksec.checks.auth._t01_code import INLINE_ACTION, parse
-from breaksec.checks.auth._t02_database import queries
+from breaksec.checks.auth._t02_database import _skips_rls, queries
 from breaksec.checks.auth._t02_sql import sql_queries
-from breaksec.checks.auth.t02_object_owner import _skips_rls
 from breaksec.doors._door import Does
 from breaksec.doors._js_checks import Checks, Place, Scope
 from breaksec.doors._js_code import Span, expression_end

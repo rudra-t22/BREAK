@@ -44,6 +44,8 @@ _HANDLER = re.compile(
 )
 # What only a payment webhook mentions: Stripe's events and signature header, and events of
 # Lemon Squeezy, Razorpay, Paddle, PayPal and Polar.
+# event.type === "invoice.paid", case "invoice.paid":
+_ASKS_TYPE = re.compile(r"\b(?:\w{0,30}[tT]ype|event|topic)\s?===?\s?|\bcase\s")
 _PAYMENT_EVENT = re.compile(
     r"""["'`](?:(?:checkout\.session|payment_intent|invoice|charge|customer\.subscription)\.\w
       | stripe-signature | order_created | payment\.captured | transaction\.completed
@@ -203,6 +205,15 @@ def is_webhook(function: Function) -> bool:
     if function.piece.name in OTHER_METHODS:
         return False
     return is_webhook_file(function.path, function.source.code)
+
+
+def reads_payment_event(path: str, routes: tuple[Route, ...], file: str, code: str) -> bool:
+    """Is this the part of a webhook that reads the provider's message? Then it has no visitor whose
+    object it could be, and this check asks who sent the message. `code`: without comments."""
+    if not any(_PAYMENT_EVENT.match(code, m.end()) for m in _ASKS_TYPE.finditer(code)):
+        return False
+    posts = any(route.method in ("POST", "ALL") for route in routes)
+    return posts if routes else is_webhook_file(path, file)
 
 
 def _webhook_routes(function: Function) -> tuple[Route, ...]:
