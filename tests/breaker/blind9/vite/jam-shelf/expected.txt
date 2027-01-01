@@ -1,0 +1,4 @@
+src/components/GameCard.tsx:14 t11
+supabase/functions/publish-results/index.ts:8 t01
+supabase/migrations/300_voting.sql:15 t07
+supabase/migrations/400_jury.sql:1 t14

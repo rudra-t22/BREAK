@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PawStay</title>
+</head>
+<body>
+  <nav><a href="{{ url_for('pets.index') }}">My pets</a> <a href="{{ url_for('stays.mine') }}">Stays</a></nav>
+  {% for message in get_flashed_messages() %}<p>{{ message }}</p>{% endfor %}
+  {% block body %}{% endblock %}
+</body>
+</html>

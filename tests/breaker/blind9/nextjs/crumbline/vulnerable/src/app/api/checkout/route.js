@@ -1,0 +1,38 @@
+import { adminDatabase } from '@/services/database';
+import { payments } from '@/services/payments';
+
+export async function POST(request) {
+  const { basket, email, giftCode } = await request.json();
+  const valid =
+    Array.isArray(basket) &&
+    basket.length > 0 &&
+    basket.length <= 20 &&
+    basket.every((row) => Number.isInteger(row.count) && row.count >= 1 && row.count <= 24);
+  if (!valid) return Response.json({ error: 'bad basket' }, { status: 400 });
+
+  const db = adminDatabase();
+  const { data: order } = await db.from('orders').insert({ email, lines: basket }).select('id').single();
+
+  const options = {
+    mode: 'payment',
+    customer_email: email,
+    client_reference_id: order.id,
+    line_items: basket.map((row) => ({
+      quantity: row.count,
+      price_data: { currency: 'usd', unit_amount: row.priceCents, product_data: { name: row.name } },
+    })),
+    success_url: `${process.env.SITE_URL}/thanks?order=${order.id}`,
+    cancel_url: process.env.SITE_URL,
+  };
+
+  if (giftCode) {
+    const { data: card } = await db.from('gift_cards').select('amount_cents').eq('code', String(giftCode)).maybeSingle();
+    if (card) {
+      const discount = await payments.coupons.create({ amount_off: card.amount_cents, currency: 'usd', duration: 'once' });
+      options.discounts = [{ coupon: discount.id }];
+    }
+  }
+
+  const session = await payments.checkout.sessions.create(options);
+  return Response.json({ url: session.url });
+}

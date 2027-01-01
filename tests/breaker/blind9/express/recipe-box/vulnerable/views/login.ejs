@@ -1,0 +1,9 @@
+<!doctype html>
+<title>Recipe Box</title>
+<% if (problem) { %><p><%= problem %></p><% } %>
+<form method="post" action="/login">
+  <input name="username" placeholder="Name" required />
+  <input name="password" type="password" placeholder="Password" required />
+  <button>Log in</button>
+  <button formaction="/register">Create account</button>
+</form>

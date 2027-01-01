@@ -1,0 +1,10 @@
+{% extends "layout.html" %}
+{% block content %}
+{% if error %}<p>{{ error }}</p>{% endif %}
+<form method="post" action="/login">
+  <input type="email" name="email" required>
+  <input type="password" name="password" required>
+  <button>Sign in</button>
+  <button formaction="/signup">Create account</button>
+</form>
+{% endblock %}

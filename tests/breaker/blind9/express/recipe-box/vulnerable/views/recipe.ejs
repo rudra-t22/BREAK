@@ -1,0 +1,9 @@
+<!doctype html>
+<title><%= recipe.title %></title>
+<h1><%= recipe.title %></h1>
+<p>by <%= recipe.owner.username %></p>
+<% if (recipe.photo) { %><img src="/uploads/<%= recipe.photo %>" width="480" /><% } %>
+<h2>Ingredients</h2>
+<pre><%= recipe.ingredients %></pre>
+<h2>Method</h2>
+<div><%- recipe.steps.replace(/\n/g, "<br>") %></div>

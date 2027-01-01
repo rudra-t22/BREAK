@@ -1,0 +1,6 @@
+{% extends "courses/base.html" %}
+{% block body %}
+<h1>{{ work.course.title }}</h1>
+<pre>{{ work.answer }}</pre>
+<p>{{ work.feedback|default:"No feedback yet." }}</p>
+{% endblock %}

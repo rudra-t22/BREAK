@@ -1,0 +1,12 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>Office</h1>
+{% for stay in stays %}
+<form method="post" action="{{ url_for('office.decide', stay_id=stay.id) }}">
+  <span>{{ stay.pet_name }} ({{ stay.email }}) {{ stay.arrive }} - {{ stay.state }}</span>
+  <div>{{ stay.care_notes }}</div>
+  <button name="state" value="confirmed">Confirm</button>
+  <button name="state" value="declined">Decline</button>
+</form>
+{% endfor %}
+{% endblock %}

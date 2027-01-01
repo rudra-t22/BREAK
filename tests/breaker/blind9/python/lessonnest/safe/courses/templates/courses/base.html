@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>LessonNest</title></head>
+<body>
+  <a href="{% url 'catalogue' %}">LessonNest</a>
+  {% for message in messages %}<p>{{ message }}</p>{% endfor %}
+  {% block body %}{% endblock %}
+</body>
+</html>

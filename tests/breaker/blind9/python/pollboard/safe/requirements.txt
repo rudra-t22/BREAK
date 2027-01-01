@@ -1,0 +1,6 @@
+Flask==3.1.0
+Flask-Login==0.6.3
+psycopg[binary]==3.2.3
+markupsafe==3.0.2
+markdown==3.7
+nh3==0.2.19

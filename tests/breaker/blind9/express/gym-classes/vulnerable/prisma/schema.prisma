@@ -1,0 +1,45 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Member {
+  id           Int       @id @default(autoincrement())
+  email        String    @unique
+  passwordHash String
+  displayName  String
+  role         String    @default("MEMBER")
+  credits      Int       @default(0)
+  bookings     Booking[]
+}
+
+model GymClass {
+  id        Int       @id @default(autoincrement())
+  title     String
+  coach     String
+  startsAt  DateTime
+  capacity  Int
+  seatsLeft Int
+  bookings  Booking[]
+}
+
+model Booking {
+  id        Int      @id @default(autoincrement())
+  memberId  Int
+  classId   Int
+  note      String   @default("")
+  createdAt DateTime @default(now())
+  member    Member   @relation(fields: [memberId], references: [id])
+  gymClass  GymClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+}
+
+model PassCode {
+  code       String    @id
+  credits    Int
+  redeemedBy Int?
+  redeemedAt DateTime?
+}

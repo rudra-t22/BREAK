@@ -1,0 +1,12 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>My pets</h1>
+<ul>
+  {% for pet in pets %}<li><a href="{{ url_for('pets.pet_page', pet_id=pet.id) }}">{{ pet.name }}</a></li>{% endfor %}
+</ul>
+<form method="post" action="{{ url_for('pets.add_pet') }}">
+  <input name="name" required>
+  <textarea name="care_notes"></textarea>
+  <button>Add pet</button>
+</form>
+{% endblock %}

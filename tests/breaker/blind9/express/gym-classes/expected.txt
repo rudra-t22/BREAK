@@ -1,0 +1,5 @@
+src/routes/auth.ts:22 t08
+src/routes/bookings.ts:54 t02
+src/routes/classes.ts:29 t01
+src/routes/wallet.ts:28 t07
+src/routes/wallet.ts:40 t05

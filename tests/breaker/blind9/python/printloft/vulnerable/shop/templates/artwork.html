@@ -1,0 +1,8 @@
+{% extends "layout.html" %}
+{% block content %}
+{% if error %}<p>{{ error }}</p>{% endif %}
+<form method="post" action="/artwork" enctype="multipart/form-data">
+  <input type="file" name="image" required>
+  <button>Upload</button>
+</form>
+{% endblock %}

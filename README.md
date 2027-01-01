@@ -33,7 +33,7 @@ This is real output from one computer, shortened: the logo, the line about the s
 list are left out. The IDs are different on every computer.
 
 - [How it works](https://github.com/rudra-t22/BREAK/blob/main/docs/HOW-IT-WORKS.md): what each problem means, and what BREAK does and can't do
-- [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md): in 35 test apps that it had never seen, it found 64% of 168 mistakes
+- [Results](https://github.com/rudra-t22/BREAK/blob/main/docs/RESULTS.md): in 35 test apps that it had never seen, it found 65% of 170 mistakes
 
 > **Status: early.** BREAK knows 14 kinds of mistakes and misses some of those too. A clean result does not
 > mean that your app is secure.

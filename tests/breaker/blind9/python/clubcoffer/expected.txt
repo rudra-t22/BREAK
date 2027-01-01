@@ -1,0 +1,4 @@
+coffer/assistant.py:12 t10
+coffer/passcode.py:14 t09
+coffer/signin.py:30 t08
+coffer/views.py:35 t01

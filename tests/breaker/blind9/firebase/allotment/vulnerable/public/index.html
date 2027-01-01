@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Allotment Hub</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Allotment Hub</h1>
+      <button id="login-button">Sign in</button>
+    </header>
+    <section>
+      <h2>Notices</h2>
+      <div id="notices"></div>
+    </section>
+    <section>
+      <h2>Seed and produce swaps</h2>
+      <form id="swap-form">
+        <input id="swap-offer" placeholder="What are you offering?" required />
+        <textarea id="swap-details" placeholder="Details"></textarea>
+        <button>Post swap</button>
+      </form>
+      <div id="swaps"></div>
+    </section>
+    <section>
+      <h2>My contact card</h2>
+      <form id="contact-form">
+        <input id="contact-phone" placeholder="Phone" />
+        <input id="contact-hours" placeholder="Best time to call" />
+        <button>Save</button>
+      </form>
+    </section>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "pawsit",
+  "private": true,
+  "scripts": { "dev": "next dev", "build": "next build", "start": "next start" },
+  "dependencies": {
+    "better-auth": "0.8.0",
+    "better-sqlite3": "11.3.0",
+    "drizzle-orm": "0.33.0",
+    "next": "14.2.15",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": { "typescript": "5.6.3", "@types/react": "18.3.11" }
+}

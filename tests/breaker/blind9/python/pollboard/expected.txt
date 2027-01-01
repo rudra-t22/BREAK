@@ -1,0 +1,5 @@
+board/codes.py:10 t09
+board/views/account.py:17 t08
+board/views/moderation.py:16 t01
+board/views/polls.py:33 t07
+board/views/threads.py:12 t11

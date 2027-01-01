@@ -1,0 +1,5 @@
+shop/settings.py:5 t03
+shop/web/artwork.py:23 t12
+shop/web/checkout.py:27 t05
+shop/web/checkout.py:28 t04
+shop/web/checkout.py:54 t06

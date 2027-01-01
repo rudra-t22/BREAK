@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>{{ poll.question }}</h1>
+<form method="post" action="{{ url_for('polls.vote', poll_id=poll.id) }}">
+  {% for o in options %}<label><input type="radio" name="option" value="{{ o.id }}"> {{ o.label }} ({{ o.votes }})</label>{% endfor %}
+  <button>Vote</button>
+</form>
+{% endblock %}

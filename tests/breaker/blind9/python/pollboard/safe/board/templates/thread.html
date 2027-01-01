@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>{{ thread.title }}</h1>
+<article>{{ body }}</article>
+{% if current_user.is_authenticated and current_user.id == thread.author_id %}
+<form method="post" action="{{ url_for('threads.edit', thread_id=thread.id) }}">
+  <textarea name="body">{{ thread.body }}</textarea>
+  <button>Save</button>
+</form>
+{% endif %}
+{% if current_user.is_authenticated and current_user.rank == "warden" %}
+<form method="post" action="{{ url_for('moderation.remove_thread', thread_id=thread.id) }}"><button>Remove</button></form>
+{% endif %}
+{% endblock %}

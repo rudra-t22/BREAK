@@ -1,0 +1,3 @@
+vulnerable/public/uploads/.gitkeep
+safe/.env
+safe/public/uploads/.gitkeep

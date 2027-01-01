@@ -1,0 +1,15 @@
+CREATE TABLE gym_members (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  email VARCHAR(190) NOT NULL UNIQUE,
+  full_name VARCHAR(120) NOT NULL,
+  member_role VARCHAR(20) NOT NULL DEFAULT 'member',
+  balance_cents INT NOT NULL DEFAULT 0,
+  guest_passes INT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE login_codes (
+  email VARCHAR(190) NOT NULL PRIMARY KEY,
+  code CHAR(6) NOT NULL,
+  tries INT NOT NULL DEFAULT 0,
+  expires_at DATETIME NOT NULL
+);

@@ -1,0 +1,52 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function loggedIn() {
+      return request.auth != null;
+    }
+
+    function isCoordinator() {
+      return loggedIn()
+        && get(/databases/$(db)/documents/growers/$(request.auth.uid)).data.standing == 'coordinator';
+    }
+
+    function ownsIt() {
+      return loggedIn() && resource.data.growerUid == request.auth.uid;
+    }
+
+    match /growers/{uid} {
+      allow read: if loggedIn() && (request.auth.uid == uid || isCoordinator());
+      allow create: if loggedIn() && request.auth.uid == uid;
+      allow update: if loggedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'favouriteCrop']);
+    }
+
+    match /contactCards/{uid} {
+      allow read, write: if true;
+    }
+
+    match /noticeboard/{noticeId} {
+      allow read: if true;
+      allow write: if loggedIn();
+    }
+
+    match /swaps/{swapId} {
+      allow read: if true;
+      allow create: if loggedIn() && request.resource.data.growerUid == request.auth.uid;
+      allow update, delete: if ownsIt() || isCoordinator();
+    }
+
+    match /journal/{entryId} {
+      allow read: if ownsIt();
+      allow create: if loggedIn() && request.resource.data.growerUid == request.auth.uid;
+      allow update, delete: if loggedIn();
+    }
+
+    match /plots/{plotId} {
+      allow read: if true;
+      allow write: if isCoordinator();
+    }
+  }
+}

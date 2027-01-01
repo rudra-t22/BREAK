@@ -1,0 +1,12 @@
+{% extends "layout.html" %}
+{% block content %}
+{% for p in prints %}
+<form method="post" action="/checkout">
+  <h2>{{ p.title }}</h2>
+  <p>{{ "%.2f"|format(p.price_pence / 100) }}</p>
+  <input type="hidden" name="print_id" value="{{ p.id }}">
+  <input type="number" name="copies" value="1" min="1" max="20">
+  <button>Buy</button>
+</form>
+{% endfor %}
+{% endblock %}

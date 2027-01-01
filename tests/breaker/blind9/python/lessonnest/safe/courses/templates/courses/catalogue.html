@@ -1,0 +1,10 @@
+{% extends "courses/base.html" %}
+{% block body %}
+{% for notice in notices %}<p>{{ notice.headline }}</p>{% endfor %}
+<ul>{% for course in courses %}<li><a href="{% url 'course' course.pk %}">{{ course.title }}</a> ({{ course.cost }})</li>{% endfor %}</ul>
+{% if user.is_authenticated %}
+<form method="post" action="{% url 'redeem' %}">{% csrf_token %}<input name="code"><button>Redeem gift code</button></form>
+{% else %}
+<a href="{% url 'signup' %}">Sign up</a>
+{% endif %}
+{% endblock %}

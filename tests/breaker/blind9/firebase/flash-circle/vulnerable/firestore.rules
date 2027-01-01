@@ -1,0 +1,36 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function mine(data) {
+      return signedIn() && data.ownerId == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create, update: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /decks/{deckId} {
+      allow read: if resource.data.isPublic == true || mine(resource.data);
+      allow create: if mine(request.resource.data) && request.resource.data.votes == 0;
+      allow update: if signedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'subject', 'isPublic']);
+      allow delete: if mine(resource.data);
+
+      match /cards/{cardId} {
+        function deck() {
+          return get(/databases/$(database)/documents/decks/$(deckId)).data;
+        }
+        allow read: if deck().isPublic == true || mine(deck());
+        allow write: if mine(deck());
+      }
+    }
+
+    match /deckVotes/{voteId} {
+      allow read, write: if false;
+    }
+  }
+}

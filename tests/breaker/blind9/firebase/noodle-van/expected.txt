@@ -1,0 +1,5 @@
+firestore.rules:10 t14
+functions/src/kitchen.ts:10 t01
+functions/src/orders.ts:28 t04
+functions/src/orders.ts:29 t05
+functions/src/orders.ts:33 t06

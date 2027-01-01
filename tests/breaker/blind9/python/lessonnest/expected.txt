@@ -1,0 +1,5 @@
+courses/forms.py:12 t08
+courses/templates/courses/course.html:8 t11
+courses/views.py:80 t07
+courses/views.py:97 t02
+courses/views.py:101 t01

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block main %}
+{% if error %}<p>{{ error }}</p>{% endif %}
+<form method="post">
+  <input name="code" inputmode="numeric" required>
+  <button>Sign in</button>
+</form>
+{% endblock %}

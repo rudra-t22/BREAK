@@ -1,0 +1,88 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String       @id @default(cuid())
+  name          String?
+  email         String?      @unique
+  emailVerified DateTime?
+  image         String?
+  bio           String       @default("")
+  kind          String       @default("learner")
+  accounts      Account[]
+  sessions      Session[]
+  enrollments   Enrollment[]
+}
+
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+}
+
+model Session {
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Course {
+  id          String       @id @default(cuid())
+  slug        String       @unique
+  title       String
+  summary     String
+  priceCents  Int
+  enrollments Enrollment[]
+  comments    Comment[]
+}
+
+model Enrollment {
+  userId     String
+  courseId   String
+  couponCode String?
+  user       User    @relation(fields: [userId], references: [id])
+  course     Course  @relation(fields: [courseId], references: [id])
+
+  @@id([userId, courseId])
+}
+
+model Coupon {
+  code     String @id
+  courseId String
+  maxUses  Int
+  uses     Int    @default(0)
+}
+
+model Comment {
+  id         String   @id @default(cuid())
+  courseId   String
+  authorName String
+  markdown   String
+  postedAt   DateTime @default(now())
+  course     Course   @relation(fields: [courseId], references: [id])
+}
+
+model Submission {
+  id         String @id @default(cuid())
+  userId     String
+  courseId   String
+  storedName String
+}

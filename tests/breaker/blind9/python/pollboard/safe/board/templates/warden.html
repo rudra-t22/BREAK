@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block main %}
+<ul>{% for m in members %}<li>{{ m.handle }} {{ m.email }} {{ m.rank }}</li>{% endfor %}</ul>
+<form method="post" action="{{ url_for('moderation.open_poll') }}">
+  <input name="question" required>
+  <input name="option" required>
+  <input name="option" required>
+  <input name="option">
+  <button>Open poll</button>
+</form>
+{% endblock %}

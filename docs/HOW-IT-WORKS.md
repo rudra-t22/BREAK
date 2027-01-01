@@ -231,6 +231,7 @@ code itself, together with a random key that stays on your computer. The line nu
 - **Dismissed problems** stay hidden when you add lines above them. They come back when the code itself
   changes, or when the file gets another name. For a function, "the code" includes its whole body. A problem
   with a whole file, such as `.env` being saved in Git, comes back after any change to that file.
+  If you dismissed a "please check", it comes back once BREAK is sure that it is a mistake.
   A dismissed problem stays hidden if only the code around the reported part changes, for example your own filter
   function.
 - **Exit code:** a dismissed problem is hidden, but `scan`, `prompt` and `fix` still end with 1.

@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Writer {
+  id       String  @id
+  nickname String  @default("")
+  school   String  @default("")
+  goal     String  @default("")
+  role     String  @default("student")
+  credits  Int     @default(3)
+  essays   Essay[]
+  redeemed Redemption[]
+}
+
+model Essay {
+  id        String   @id @default(cuid())
+  writerId  String
+  title     String
+  text      String
+  feedback  String?
+  createdAt DateTime @default(now())
+  writer    Writer   @relation(fields: [writerId], references: [id])
+}
+
+model PromoCode {
+  code    String @id
+  credits Int
+}
+
+model Redemption {
+  writerId String
+  code     String
+  writer   Writer @relation(fields: [writerId], references: [id])
+
+  @@id([writerId, code])
+}

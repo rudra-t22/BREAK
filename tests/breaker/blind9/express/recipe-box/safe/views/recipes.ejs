@@ -1,0 +1,15 @@
+<!doctype html>
+<title>Recipes</title>
+<h1>Recipes</h1>
+<ul>
+  <% recipes.forEach((r) => { %>
+    <li><a href="/recipes/<%= r.id %>"><%= r.title %></a></li>
+  <% }) %>
+</ul>
+<form method="post" action="/recipes" enctype="multipart/form-data">
+  <input name="title" required />
+  <textarea name="ingredients" required></textarea>
+  <textarea name="steps" required></textarea>
+  <input type="file" name="photo" accept="image/*" />
+  <button>Share recipe</button>
+</form>

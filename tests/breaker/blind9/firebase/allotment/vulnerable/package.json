@@ -1,0 +1,13 @@
+{
+  "name": "allotment-hub",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "serve": "firebase emulators:start",
+    "deploy": "firebase deploy --only hosting,firestore"
+  },
+  "devDependencies": {
+    "firebase-tools": "13.22.0"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "noodle-van",
+  "private": true,
+  "workspaces": ["web", "functions"],
+  "scripts": {
+    "dev": "npm run dev -w web",
+    "deploy": "firebase deploy"
+  }
+}

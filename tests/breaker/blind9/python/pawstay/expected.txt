@@ -1,0 +1,5 @@
+.env:1 t13
+kennel/office.py:19 t01
+kennel/pets.py:50 t02
+kennel/pets.py:64 t12
+kennel/templates/office.html:7 t11

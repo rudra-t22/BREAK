@@ -1,0 +1,5 @@
+firestore.rules:14 t08
+firestore.rules:20 t02
+functions/ai.js:13 t03
+functions/ai.js:19 t10
+functions/voting.js:11 t07

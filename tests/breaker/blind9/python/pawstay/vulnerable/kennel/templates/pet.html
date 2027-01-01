@@ -1,0 +1,11 @@
+{% extends "layout.html" %}
+{% block body %}
+<h1>{{ pet.name }}</h1>
+<div class="notes" style="white-space: pre-wrap">{{ pet.care_notes }}</div>
+<form method="post" enctype="multipart/form-data" action="{{ url_for('pets.upload_certificate', pet_id=pet.id) }}">
+  <input type="file" name="certificate">
+  <button>Upload vaccination certificate</button>
+</form>
+{% if pet.certificate %}<a href="{{ url_for('pets.view_certificate', pet_id=pet.id) }}">View certificate</a>{% endif %}
+<form method="post" action="{{ url_for('pets.remove_pet', pet_id=pet.id) }}"><button>Remove pet</button></form>
+{% endblock %}

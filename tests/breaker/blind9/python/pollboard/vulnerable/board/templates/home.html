@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block main %}
+<ul>
+{% for t in threads %}<li><a href="{{ url_for('threads.read', thread_id=t.id) }}">{{ t.title }}</a> by {{ t.handle }}</li>{% endfor %}
+</ul>
+{% if current_user.is_authenticated %}
+<form method="post" action="{{ url_for('threads.start') }}">
+  <input name="title" required>
+  <textarea name="body" required></textarea>
+  <button>Post</button>
+</form>
+{% endif %}
+{% endblock %}

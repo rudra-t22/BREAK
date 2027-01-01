@@ -1,0 +1,5 @@
+src/app/api/checkout/route.js:22 t04
+src/app/api/checkout/route.js:29 t07
+src/app/thanks/page.js:3 t06
+src/services/payments.js:3 t03
+supabase/schema.sql:23 t14

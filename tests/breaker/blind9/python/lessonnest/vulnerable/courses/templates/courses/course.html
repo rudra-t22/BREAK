@@ -1,0 +1,11 @@
+{% extends "courses/base.html" %}
+{% block body %}
+<h1>{{ course.title }}</h1>
+<p>{{ course.summary|linebreaks }}</p>
+<form method="post" action="{% url 'enrol' course.pk %}">{% csrf_token %}<button>Enrol</button></form>
+<a href="{% url 'hand_in' course.pk %}">Hand in homework</a>
+{% for remark in remarks %}
+  <div><strong>{{ remark.author.username }}</strong> {{ remark.text|safe }}</div>
+{% endfor %}
+<form method="post" action="{% url 'add_remark' course.pk %}">{% csrf_token %}<textarea name="text"></textarea><button>Comment</button></form>
+{% endblock %}

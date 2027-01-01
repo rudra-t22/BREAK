@@ -1,0 +1,10 @@
+<!doctype html>
+<title>Moderation</title>
+<ul>
+  <% recipes.forEach((r) => { %>
+    <li>
+      <%= r.title %>
+      <form method="post" action="/moderation/hide/<%= r.id %>"><button>Hide</button></form>
+    </li>
+  <% }) %>
+</ul>

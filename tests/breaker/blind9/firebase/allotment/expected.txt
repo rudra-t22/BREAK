@@ -1,0 +1,5 @@
+firestore.rules:21 t08
+firestore.rules:27 t14
+firestore.rules:32 t01
+firestore.rules:44 t02
+public/swaps.js:28 t11
