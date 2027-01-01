@@ -16,7 +16,7 @@ _LIST_METHOD = re.compile(
 )
 _NAMED = re.compile(r"(?:\bfunction\s+(\w+)\s*|\b(\w+)\s*=\s*(?:async\s*)?(?:function\s*)?)$")
 MAX_IFS = 400  # in one function; only matters in hostile files
-_STOP = re.compile(r"[(\[{}\]);,\n]")
+_STOP = re.compile(r"[(\[{}\]);,\n`]")
 
 
 @lru_cache(maxsize=5_000)
@@ -93,9 +93,14 @@ def expression_end(source: Source, start: int, limit: int) -> int:
             if at not in source.pairs:
                 return limit
             at = source.pairs[at] + 1
+        elif char == "`":  # a text in backticks can go over several lines
+            at = bare.find("`", at + 1, limit) + 1
+            if not at:
+                return limit
         elif char == "\n":
-            last, following = bare[start:at].rstrip()[-1:], bare[at : at + 200].lstrip()[:1]
-            if following not in (*".?:&|=+)", "") and last not in (*"=(&|?:+,", ""):
+            done, following = bare[start:at].rstrip(), bare[at : at + 200].lstrip()[:1]
+            more = not done or done.endswith((*"=(&|?:+,", "=>"))
+            if following not in (*".?:&|=+)", "") and not more:
                 return at
             at += 1
         else:

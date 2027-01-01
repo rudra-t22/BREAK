@@ -14,6 +14,7 @@ from breaksec import checks, fixers
 from breaksec.app_code import test_files
 from breaksec.check_runner import run_checks
 from breaksec.checks import open_doors
+from breaksec.checks._harmless import without_harmless
 from breaksec.coverage import not_covered
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
 from breaksec.priority import threat
@@ -114,7 +115,8 @@ def _without_tests(findings: list[Finding], tests: frozenset[str]) -> list[Findi
 
 
 def _one_per_mistake(findings: list[Finding], files: Mapping[str, str] = {}) -> list[Finding]:
-    """Drop a finding if a clearer one already covers the same mistake."""
+    """Drop a finding if a clearer one covers the same mistake, or if a check proved it wrong."""
+    findings = without_harmless(findings, files)
     # Marking any order as paid is the bigger problem than whose order it is.
     paid = {(f.path, f.line) for f in findings if f.rule_id == PAID}
     findings = [f for f in findings if not (f.rule_id == OWNER and (f.path, f.line) in paid)]
