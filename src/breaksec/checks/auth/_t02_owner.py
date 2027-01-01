@@ -13,16 +13,22 @@ For one database call it counts if
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from itertools import islice
 
 from breaksec.checks.auth._t01_code import Piece, bound_names
 from breaksec.checks.auth._t02_database import Query
 from breaksec.doors._js_checks import Checks, Scope
 from breaksec.doors._js_code import always_leaves, expression_end, ifs, split_on
-from breaksec.doors._js_data import _ACTED, _EITHER
 from breaksec.doors._js_pass import Pass
 from breaksec.models import Repo
 
+# Whose id is stored here is not the owner: approved_by, reviewerId
+_ACTED = re.compile(
+    r"(?i)(?!(?:created|posted|submitted|requested|owned|booked|used|uploaded|added|taken|claimed"
+    r"|redeemed|made)_?by)\w*(?:_by|[a-z]By(?:Id)?)$|(?:approver|reviewer|editor|admin|staff)_?(?:id)?$"
+)
+_EITHER = re.compile(r"\bOR\s*:|\bor\(|\.or(?:Where)?\(|\$or\b|(?i:\swhere\s[^\"'`]{0,500}\sor\s)")
 _OWN_ID = re.compile(r"(?i)_?id$|^uuid$")
 _NOT = re.compile(r"\bnot\(|\bNOT\b|\$(?:ne|nor|nin|not)\b|<>|!=")
 _INTO = re.compile(
@@ -42,20 +48,24 @@ _SHARED_IN_SQL = re.compile(
 _TRUE = re.compile(r"\s*(?:true|1)\s*(?=[,})\n])")
 _PUBLIC = re.compile(r"\s*[\"'`](?:public|published)[\"'`]\s*(?=[,})\n])")
 
+MAX_CALLS = 100  # in one function. With more, nothing is proven: only hostile files have them
+
 
 class Owners:
-    def __init__(self, repo: Repo) -> None:
-        self.checks = Checks(repo)
+    def __init__(self, checks: Checks) -> None:
+        self.checks = checks
 
     def asked(self, path: str, piece: Piece, query: Query, calls: list[Query]) -> bool:
         """Does this code only reach objects of the visitor with this database call?"""
+        if len(calls) > MAX_CALLS:
+            return False
         scope = self.checks.scope((path, piece.start, piece.end))
         if self._is_theirs(scope, query) or _is_shared(scope, query):
             return True
         row = _names(scope, query)
         if not query.writes and _others_leave(scope, query, row):
             return True
-        return self._asked_before(scope, query, calls)
+        return self.asked_before(scope, query, calls)
 
     def _is_theirs(self, scope: Scope, query: Query) -> bool:
         """where: { id, receiver: me.id }. Not `id: me.id`: that is their own account."""
@@ -70,9 +80,10 @@ class Owners:
             for column, at in query.filters
         )
 
-    def _asked_before(self, scope: Scope, query: Query, calls: list[Query]) -> bool:
+    def asked_before(self, scope: Scope, query: Query, calls: list[Query]) -> bool:
+        """Did this id, or the row that it comes from, go through such a check earlier on?"""
         wanted = [_text(scope, at) for column, at in query.filters if _OWN_ID.search(column)]
-        if not wanted:
+        if not wanted or len(calls) > MAX_CALLS:
             return False
         for first in calls:  # const mine = ...; if (!mine) return ...; update(... mine.id)
             if first.start >= query.start or first.writes:
@@ -85,11 +96,9 @@ class Owners:
                 return True
             if self._is_theirs(scope, first) and _nothing_leaves(scope, first, row, query.start):
                 return True
-        for name, at, stop in scope.calls():  # await needMine(id)
-            opener = scope.bare.find("(", at, stop)
-            given = [_text(scope, a) for a, _ in _parts(scope, opener)] if at < query.start else []
-            if given and all(w in given for w in wanted) and scope.runs(at):
-                if any(a <= at < b for condition, _, _ in scope.ifs for a, b in [condition]):
+        for name, at, stop, given in _handed_over(scope):  # await needMine(id)
+            if at < query.start and all(w in given for w in wanted) and scope.runs(at):
+                if any(a <= at < b for (a, b), _, _ in scope.ifs):
                     continue
                 if scope._stops(name, at, stop, "handler") is Pass.OWNER:
                     return True
@@ -103,6 +112,17 @@ def _end(scope: Scope, query: Query) -> int:
 def _parts(scope: Scope, opener: int) -> list[tuple[int, int]]:
     closer = scope.source.pairs.get(opener, opener)
     return split_on(scope.source, opener + 1, closer, ",") if opener >= 0 else []
+
+
+@lru_cache(maxsize=100)
+def _handed_over(scope: Scope) -> list[tuple[str, int, int, list[str]]]:
+    """(name, start, end, values) of the calls in this code that get values"""
+    found = []
+    for name, at, stop in scope.calls()[:1_000]:
+        opener = scope.bare.find("(", at, stop)
+        if given := [_text(scope, a) for a, _ in _parts(scope, opener)]:
+            found.append((name, at, stop, given))
+    return found
 
 
 def _text(scope: Scope, at: int) -> str:
@@ -179,5 +199,5 @@ _last: list[tuple[Repo, Owners]] = []
 
 def owners_of(repo: Repo) -> Owners:
     if not _last or _last[0][0] is not repo:
-        _last[:] = [(repo, Owners(repo))]
+        _last[:] = [(repo, Owners(Checks(repo)))]
     return _last[0][1]

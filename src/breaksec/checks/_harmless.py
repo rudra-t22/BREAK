@@ -19,8 +19,13 @@ from breaksec.models import Finding, Label
 
 _MARK = "breaksec.harmless."
 _DOOR = _MARK + "door"
-# Threat 2, where it says that nothing asks whose object this is
-_WHOSE = {"breaksec.t02.object-by-request-id", "breaksec.t02.python-object-owner"}
+# What a door for certain people only answers: whose object is this, and who may open this page?
+# The rule of threat 1 for JavaScript follows the checks itself.
+_ANSWERED = {
+    "breaksec.t01.python-unprotected-admin",
+    "breaksec.t02.object-by-request-id",
+    "breaksec.t02.python-object-owner",
+}
 
 
 def harmless(rules: str, path: str, start: int, end: int) -> Finding:
@@ -49,7 +54,7 @@ def without_harmless(findings: list[Finding], files: Mapping[str, str]) -> list[
         rule = f.rule_id.removeprefix("breaksec.")
         about = [*marks.get((f.path, rule), ()), *marks.get((f.path, rule.partition(".")[0]), ())]
         text = files.get(f.path, "")
-        closed = marks.get((f.path, "door"), ()) if f.rule_id in _WHOSE else ()
+        closed = marks.get((f.path, "door"), ()) if f.rule_id in _ANSWERED else ()
         if (
             not f.rule_id.startswith(_MARK)
             and not any(_same_code(f, mark, text) for mark in about)

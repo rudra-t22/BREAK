@@ -177,3 +177,59 @@ def test_only_certain_people_get_in(name):
 @pytest.mark.parametrize("name", TWINS)
 def test_the_twin_is_still_reported(name):
     assert scan(*TWINS[name])
+
+
+KEY = """
+import os
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from .db import db, Visit
+JOB_KEY = os.environ["JOB_KEY"]
+router = APIRouter(prefix="/admin")
+
+@router.post("/reminders")
+def reminders(x_job_key: str = Header()):
+    if x_job_key != JOB_KEY:
+        raise HTTPException(403, "Wrong key")
+    for visit in db.query(Visit).all():
+        visit.reminded = True
+    db.commit()
+"""
+ADMIN = "breaksec.t01.python-unprotected-admin"
+CHECKED = "x_job_key != JOB_KEY"
+
+
+def admin_findings(code):
+    repo = Repo(Path(), {"main.py": code})
+    found = cases.scan_cases([cases.Case(Path("x"), {"safe": repo}, {})])[Path("x"), "safe"]
+    return [f for f in found if f.rule_id == ADMIN]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        KEY,
+        KEY.replace(CHECKED, "not secrets.compare_digest(x_job_key, JOB_KEY)"),
+        KEY.replace("JOB_KEY = os.environ", "from .config import settings\nX = os.environ").replace(
+            CHECKED, "x_job_key != settings.job_key"
+        ),
+    ],
+)
+def test_a_secret_of_the_server_opens_an_admin_route(code):
+    assert admin_findings(code) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (CHECKED, "not x_job_key"),
+        (CHECKED, 'x_job_key != "x-job"'),
+        (f"    if {CHECKED}:", f"    # if {CHECKED}:\n    if False:"),
+        ('raise HTTPException(403, "Wrong key")', 'print("wrong key")'),
+        ("x_job_key: str = Header()", "x_job_key: str = Header(), ours: str = Header()"),
+    ],
+)
+def test_a_check_that_proves_nothing_does_not(old, new):
+    code = KEY.replace(old, new)
+    if "ours" in new:
+        code = code.replace(CHECKED, "x_job_key != ours")
+    assert code != KEY and admin_findings(code)

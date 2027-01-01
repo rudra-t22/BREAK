@@ -7,11 +7,13 @@ runs only sometimes, or that is only a comment.
 """
 
 import json
+import time
 from pathlib import Path
 
 import cases
 import pytest
 
+from breaksec.checks.auth import t02_object_owner
 from breaksec.models import Repo
 
 EXPRESS = """
@@ -211,3 +213,23 @@ def test_it_asks_whose_it_is(name):
 @pytest.mark.parametrize(("name", "number"), TWINS)
 def test_the_twin_is_reported(name, number):
     assert scan(*list(changed(name))[number])
+
+
+HOSTILE = {
+    "many reads": "  const a = await Sketch.findOne({ _id: req.params.id });\n" * 1_500,
+    "many checks": "  const a = await Sketch.findOne({ _id: req.params.id });\n"
+    + "  if (!a || a.maker !== req.maker.id) return;\n" * 1_500,
+    "many helpers": "  await needMine(req.params.id);\n" * 2_000
+    + "  await Sketch.updateOne({ _id: req.params.id }, { $set: { a: 1 } });\n" * 300,
+    "many names": "  const a = rows[0];\n" * 3_000
+    + "  const { rows } = await Sketch.findOne({ _id: req.params.id });\n" * 300,
+}
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_hostile_code_is_quick(name):
+    code = EXPRESS + ONE_SKETCH + HOSTILE[name] + "});\n"
+    repo = Repo(Path(), {"package.json": '{"dependencies": {"express": "4"}}', "a.js": code})
+    start = time.process_time()
+    t02_object_owner.check(repo)
+    assert time.process_time() - start < 5

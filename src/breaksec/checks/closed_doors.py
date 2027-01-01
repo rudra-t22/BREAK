@@ -5,10 +5,12 @@ It reads that code alone. `doors` also reads what runs before it:
 
     crews.get("/:crewId", crewRole("lead"), ...)   the guard looks the visitor up in this crew
     @roles_accepted("admin", "agent")              only for staff
+    if x_key != settings.job_key: raise ...        only for the app's own server (threat 1 too)
 
-If such a door is surely only for certain people, its code gets a mark (see _harmless.py), and the
-engine drops what threat 2 said about it. A door with an open question gets none. Nor does one for
-a role that many people have, such as sellers: each of them has things of their own.
+If such a door is surely only for certain people, its code gets a mark (see _harmless.py). The
+engine then drops what threat 2 said about it, and for Python what threat 1 said. A door with an
+open question gets none. Nor does one for a role that many people have, such as sellers: each of
+them has things of their own.
 """
 
 from __future__ import annotations

@@ -117,6 +117,7 @@ _OLD_DATA = re.compile(r"(?<!request\.)\bresource\.data|get\(|exists\(|auth\.tok
 _SOUNDS_PRIVATE = re.compile(
     r"private|secret|medical|patient|student|employee|staff|salar|payroll|invite|token|ticket"
     r"|contract|document|application|submission|report|log|transaction|wallet|note|journal"
+    r"|receipt|passport|identit|licen[cs]e|signature|backup|export|prescription"
 )
 
 
@@ -190,6 +191,16 @@ def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict, only_we_
                 PUBLIC,
                 f"Anyone on the internet can read {target}, without signing in. That is fine for "
                 "things that everyone may see. Check that nothing private is stored there.",
+                Label.MANUAL_CHECK,
+            )
+    # Pictures in an advert are for everyone, and scans of contracts are not. The rules can't say
+    # which of them are in this folder, so without a telling name it is a question.
+    if level == rules.EVERYONE and kind == "storage" and read and not write and name:
+        if name not in _PERSONAL_NAMES | _FORMS and not _SOUNDS_PRIVATE.search(name):
+            return (
+                PUBLIC,
+                f"Anyone on the internet can read {target}, without signing in. That is fine for "
+                "pictures that everyone may see. Check that no private files are stored there.",
                 Label.MANUAL_CHECK,
             )
     if level == rules.EVERYONE:
