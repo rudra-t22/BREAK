@@ -161,7 +161,7 @@ def _check_file(access: Access, path: str) -> Iterator[Finding]:
             inside = [] if source.is_client else [(path, *place) for place in places]
             seen = _seen(access.repo, level, inside + layouts, kind == "page")
             if not seen and kind != "server action" and level is not Level.FAKEABLE:
-                seen = maybe_checked(access, route[1])
+                seen = maybe_checked(access, route[1], route[3])
             yield _finding(rule, path, line, message.format(kind=kind), seen)
 
 

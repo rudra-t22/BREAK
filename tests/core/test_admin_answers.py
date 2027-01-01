@@ -143,6 +143,53 @@ def test_the_database_is_asked_something_else(check: str) -> None:
     assert exported(check) is SURE
 
 
+OWNERS = 'const owners = (process.env.ADMIN_EMAILS ?? "").split(",");\n'
+NOT_ONE = "if (!owners.includes(session.user.email))"
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        'await mail(process.env.ADMIN_EMAIL, "exported");',
+        "const to = process.env.ADMIN_EMAIL;\nawait mail(to);",
+        "log(process.env.GITHUB_OWNER_ID);",
+        f"if (!process.env.ADMIN_EMAIL) {STOP}",
+        f'const to = process.env.ADMIN_EMAIL;\nif (!to.includes("@")) {STOP}\nawait mail(to);',
+        f"await mail(process.env.ADMIN_EMAIL);\nif (!session) {STOP}",
+        f"{OWNERS}await mail(owners);",
+        f"{OWNERS}if (!owners) {STOP}",
+        f'{OWNERS}{NOT_ONE} console.log("return");',
+        f"{OWNERS}{NOT_ONE} {{\n  if (strict) {{ {STOP} }}\n}}",
+        f"{OWNERS}{NOT_ONE} {{\n  owners.map((o) => {{ return o; }});\n}}",
+        f"{OWNERS}if (owners.includes(session.user.email)) {STOP}",
+        f"{OWNERS}// {NOT_ONE} {STOP}",
+    ],
+)
+def test_a_setting_that_stops_nobody(check: str) -> None:
+    assert exported(check) is SURE
+
+
+@pytest.mark.parametrize(
+    "stop", [STOP, f"{{\n  log(1);\n  {STOP}\n}}", "throw new Error('no');", "{ redirect('/'); }"]
+)
+def test_a_list_that_stops_the_others(stop: str) -> None:
+    found = route(f"{OWNERS}{NOT_ONE} {stop}\nreturn Response.json(await payouts());")
+    assert label(found) is ASKS
+    [finding] = t01_admin.check(Repo(Path(), found))
+    assert "seems to let only people in whom your settings name" in finding.message
+
+
+def test_a_helper_that_sends_an_email_to_the_admin() -> None:
+    code = {
+        "app/api/admin/purge/route.ts": 'import { tell } from "@/lib/tell";\n'
+        "export async function POST() {\n  await prisma.user.deleteMany({});\n"
+        "  await tell();\n  return Response.json({});\n}\n",
+        "lib/tell.ts": "export async function tell() {\n"
+        '  await mail(process.env.ADMIN_EMAIL, "purged");\n}\n',
+    }
+    assert label(code) is SURE
+
+
 def owner_action(check: str) -> Label | None:
     return label(
         {
@@ -192,7 +239,13 @@ REFUSED = "return NextResponse.json({}, { status: 403 });"
             '  return NextResponse.redirect(new URL("/login", req.url));',
             ASKS,
         ),
-        (f'if (req.nextUrl.pathname.startsWith("/api/")) {REFUSED}', ASKS),
+        # Nobody is stopped at the other addresses.
+        (f'if (req.nextUrl.pathname.startsWith("/api/")) {REFUSED}', SURE),
+        (
+            f'if (req.nextUrl.pathname.startsWith("/api/")) {REFUSED}\n'
+            '  if (req.auth) return NextResponse.redirect(new URL("/login", req.url));',
+            SURE,
+        ),
         # The middleware checks another address, and lets everybody else go on.
         (f'if (req.nextUrl.pathname.startsWith("/api/reports")) {REFUSED}', SURE),
         (
@@ -206,3 +259,44 @@ def test_a_middleware_for_some_addresses(body: str, expected: Label) -> None:
     page = "export default async function Page() {\n  return <p>{await payouts()}</p>;\n}\n"
     middleware = MIDDLEWARE.replace("BODY", body)
     assert label({"app/backoffice/page.tsx": page, "middleware.ts": middleware}) is expected
+
+
+def guarded(check: str, matcher: str = '"/admin/:path*"', url: str = "admin/page") -> Label | None:
+    """A page or route without a check of its own, and this middleware"""
+    page = "export default async function Page() {\n  return <p>{await payouts()}</p>;\n}\n"
+    get = "export async function GET() {\n  return Response.json(await payouts());\n}\n"
+    middleware = (
+        "export async function middleware(req) {\n  const session = await auth();\n"
+        f"  {check}\n  return NextResponse.next();\n}}\n"
+        f"export const config = {{ matcher: [{matcher}] }};\n"
+    )
+    file = f"app/{url}.ts" + ("x" if url.endswith("page") else "")
+    return label({file: page if url.endswith("page") else get, "middleware.ts": middleware})
+
+
+ONLY_US = (
+    OWNERS
+    + "  if (!owners.includes(session.user.email)) return new Response(null, { status: 403 });"
+)
+ASKS_DB = 'const { data } = await supabase.rpc("is_admin");\n  if (!data) return redirect(req);'
+
+
+@pytest.mark.parametrize("check", [ONLY_US, ASKS_DB])
+def test_a_middleware_that_seems_to_ask(check: str) -> None:
+    assert guarded(check) is ASKS
+    assert guarded(f'if (req.nextUrl.pathname.startsWith("/admin")) {{\n  {check}\n  }}') is ASKS
+    assert guarded(check, '"/((?!_next|favicon).*)"', "api/admin/a/route") is ASKS
+
+
+@pytest.mark.parametrize("check", [ONLY_US, ASKS_DB])
+def test_a_middleware_for_other_addresses(check: str) -> None:
+    for matcher in ('"/shop/:path*"', '"/reports/:path*", "/shop"', "...PLACES"):
+        assert guarded(check, matcher) is SURE
+    everywhere = '"/((?!_next|favicon).*)"'
+    for asked in ('.startsWith("/shop")', ' === "/shop"', '.startsWith("/admin")'):
+        code = f"if (req.nextUrl.pathname{asked}) {{\n  {check}\n  }}"
+        assert guarded(code, everywhere, "api/admin/a/route") is SURE
+
+
+def test_a_middleware_that_sends_an_email_to_the_admin() -> None:
+    assert guarded('await mail(process.env.ADMIN_EMAIL, "a visitor");') is SURE

@@ -10,12 +10,14 @@ import re
 
 from breaksec.checks.auth._app_kind import WAY_IN
 from breaksec.checks.auth._t01_access import Access, Level
-from breaksec.checks.auth._t01_code import parse
+from breaksec.checks.auth._t01_code import Source, parse
 from breaksec.checks.auth._t01_seen import maybe_in_middleware
 
 _MATCHER = re.compile(r"\bmatcher\s*:")
 _TEXT = re.compile(r"[\"'`](/[^\"'`\n]{0,300})[\"'`]")
 _STARTS_WITH = re.compile(r"(?<!!)\b[\w.]{1,60}\.startsWith\(\s*[\"'`](/[^\"'`\n]{1,200})")
+# pathname.includes("/admin"), and not owners.includes(user.email)
+_INCLUDES = re.compile(r"(?:pathname|url)\.includes\(|\.includes\(\s*[\"'`]/")
 _LITERAL = re.compile(r"[^:(*?+{\\]*")
 
 
@@ -55,12 +57,51 @@ def _file(access: Access, project: str) -> str | None:
     return next((path for path in paths if path in access.repo.files), None)
 
 
-def maybe_checked(access: Access, project: str) -> str:
+def _urls(inside: str) -> set[str]:
+    url = _address(inside)
+    return {url, re.sub(r"^/\[[^/]*\]", "", url) or "/"}  # [locale]/admin is /en/admin
+
+
+def _matched(source: Source, urls: set[str]) -> tuple[list[bool | None], str]:
+    """Whether each address in the `matcher` includes one of these URLs, and the other code. Without
+    a matcher, the middleware runs everywhere."""
+    config, code = _MATCHER.search(source.code), source.code
+    if not config:
+        return [True], code
+    end = source.statement_end(config.end(), 5000)
+    texts = _TEXT.findall(code[config.end() : end])
+    return [matcher_covers(m, u) for m in texts for u in urls], code[: config.start()] + code[end:]
+
+
+def _asked(code: str, urls: set[str]) -> bool | None:
+    """Do the addresses in the middleware's code include one of these URLs? None if it has none.
+
+    The middleware runs, but `if (pathname.startsWith("/admin"))` leaves out /api/admin.
+    """
+    areas = [t for t in _TEXT.findall(code) if "admin" in t.lower() and not WAY_IN.search(t)]
+    areas = areas or _STARTS_WITH.findall(code)
+    starts = [_LITERAL.match(area)[0].rstrip("/") for area in areas]
+    if not starts:
+        return None
+    if _INCLUDES.search(code):
+        return any(start and start in u for start in starts for u in urls)
+    return any(u.startswith(start) for start in starts for u in urls)
+
+
+def maybe_checked(access: Access, project: str, inside: str) -> str:
     """A sentence for a finding of threat 1, if the middleware may do what BREAK missed."""
-    path = _file(access, project)
-    code = parse(access.repo.files[path]).code if path else ""
-    return (
-        maybe_in_middleware(code, access.level(path, 0, len(code)) is Level.ADMIN) if path else ""
+    path, urls = _file(access, project), _urls(inside)
+    if path is None:
+        return ""
+    source = parse(access.repo.files[path])
+    covers, code = _matched(source, urls)
+    if True not in covers:
+        return ""
+    asked = _asked(code, urls)
+    if asked is None:  # no address that we can read: does it look at one at all?
+        asked = not re.search(r"\bpathname\b", code)
+    return maybe_in_middleware(
+        source, access.level(path, 0, len(source.code)) is Level.ADMIN, asked
     )
 
 
@@ -71,24 +112,8 @@ def middleware_level(access: Access, project: str, inside: str) -> Level:
         return Level.NONE
     source = parse(access.repo.files[path])
     level = access.level(path, 0, len(source.code))
-    url = _address(inside)
-    urls = {url, re.sub(r"^/\[[^/]*\]", "", url) or "/"}  # [locale]/admin is /en/admin
-    config = _MATCHER.search(source.code)
-    code = source.code
-    if config:
-        end = source.statement_end(config.end(), 5000)
-        covers = [
-            matcher_covers(m, u) for m in _TEXT.findall(code[config.end() : end]) for u in urls
-        ]
-        if covers and True not in covers:
-            return Level.UNCLEAR if None in covers and level else Level.NONE
-        code = code[: config.start()] + code[end:]
-    # It runs, but `if (pathname.startsWith("/admin"))` leaves out /api/admin.
-    areas = [t for t in _TEXT.findall(code) if "admin" in t.lower() and not WAY_IN.search(t)]
-    areas = areas or _STARTS_WITH.findall(code)
-    starts = [_LITERAL.match(area)[0].rstrip("/") for area in areas]
-    if ".includes(" in code:  # pathname.includes("/admin")
-        covered = any(start and start in u for start in starts for u in urls)
-    else:
-        covered = any(u.startswith(start) for start in starts for u in urls)
-    return level if covered or not starts else Level.NONE
+    urls = _urls(inside)
+    covers, code = _matched(source, urls)
+    if covers and True not in covers:
+        return Level.UNCLEAR if None in covers and level else Level.NONE
+    return Level.NONE if _asked(code, urls) is False else level

@@ -152,6 +152,26 @@ def own_text(source: Source, body: Span) -> str:
     return text
 
 
+_LEAVES = re.compile(
+    r"[(\[{]|\b(?:return|throw)\b|\b(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)(?=\()"
+)
+
+
+def leaves(source: Source, body: Span) -> bool:
+    """Does this code, which belongs to an `if`, always end the function? A `return` in an `if` or a
+    function of its own says nothing about that."""
+    start, end = body
+    at = start + (source.bare[start : start + 1] == "{")
+    own = own_text(source, body)
+    while match := _LEAVES.search(source.bare, at, min(end, start + len(own))):
+        at = match.end()
+        if match[0] in tuple("([{"):
+            at = max(source.pairs.get(match.start(), 0), at)
+        elif own[match.start() - start] != " ":
+            return True
+    return False
+
+
 # After `else`, and before the statement that depends on it
 _ELSE = re.compile(r"[\s;]*else\b\s*")
 
