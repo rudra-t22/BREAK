@@ -242,7 +242,7 @@ class Data:
             for column, at in (*query.filters, *query.sets):
                 if scope.is_who(at, expression_end(source, at, min(stop + 400, len(scope.bare)))):
                     who = max(who, _kind(column, query.table))
-            if who == _NO and self.owners.asked_before(scope, query, calls):
+            if who != _MINE and self.owners.asked_before(scope, query, calls):
                 who = _MINE
             ruled = query.supabase and not self._skips_rules(scope, query.start)
             if ruled:
