@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from breaksec.checks._harmless import as_question
+from breaksec.checks._seen import as_question
 from breaksec.checks.auth._app_kind import app_of
 from breaksec.checks.auth._firestore import firestore_rules
 from breaksec.checks.auth._policies import Who

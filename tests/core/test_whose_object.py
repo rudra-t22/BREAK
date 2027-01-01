@@ -1,9 +1,9 @@
 # ruff: noqa: S608
-"""Threat 2 stays quiet if the code asks whose object it is, in whatever words the app uses.
+"""Threat 2 asks a person to check whose object it is, and never says that it is a mistake.
 
-Each pair is good code, and a change of one place that makes it a mistake again. The change must
-be found: a check of the wrong thing, of which nobody uses the answer, that comes too late, that
-runs only sometimes, or that is only a comment.
+Code can ask it in many words that BREAK doesn't know. It once tried to understand them, and the
+ninth review showed real mistakes that it then kept quiet about. So all of these are reported: good
+code in unusual words, and the same code with one change that makes it a mistake.
 """
 
 import json
@@ -14,7 +14,7 @@ import cases
 import pytest
 
 from breaksec.checks.auth import t02_object_owner
-from breaksec.models import Repo
+from breaksec.models import Label, Repo
 
 EXPRESS = """
 import express from "express";
@@ -206,13 +206,37 @@ TWINS = [(name, number) for name in PAIRS for number in range(len(PAIRS[name][3]
 
 
 @pytest.mark.parametrize("name", PAIRS)
-def test_it_asks_whose_it_is(name):
-    assert scan(*PAIRS[name][:3]) == []
+def test_a_check_in_other_words_is_a_question(name):
+    found = scan(*PAIRS[name][:3])
+    assert found and all(f.label is Label.MANUAL_CHECK for f in found)
 
 
 @pytest.mark.parametrize(("name", "number"), TWINS)
 def test_the_twin_is_reported(name, number):
     assert scan(*list(changed(name))[number])
+
+
+NEED_MINE = """async function needProject(projectId) {
+  const person = await currentPerson();
+  const found = await prisma.project.findUnique({ where: { id: projectId } });
+  if (!found || found.guest !== person.id) throw new Error("no");
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "  try { await needProject(id); } catch (e) { console.log(e); }\n"
+        "  await prisma.project.delete({ where: { id } });\n",
+        "  await needProject(id);\n  await prisma.note.delete({ where: { id } });\n",
+        "  return prisma.patient.findFirst({ where: { id, listed: true },"
+        " include: { records: true } });\n",
+    ],
+)
+def test_the_examples_of_the_ninth_review(body):
+    code = ACTIONS + NEED_MINE + "export async function act(id) {\n" + body + "}\n"
+    assert scan("next", "app/notes/actions.ts", code)
 
 
 HOSTILE = {

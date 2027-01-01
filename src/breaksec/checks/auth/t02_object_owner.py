@@ -30,16 +30,15 @@ from breaksec.checks.auth._t01_code import (
     Piece,
     Source,
     bound_names,
+    imported_file,
     is_code,
     parse,
 )
 from breaksec.checks.auth._t01_request import Request
 from breaksec.checks.auth._t02_catalogue import Catalogue
-from breaksec.checks.auth._t02_database import PUBLIC, Query, _skips_rls, queries
-from breaksec.checks.auth._t02_owner import owners_of
+from breaksec.checks.auth._t02_database import PUBLIC, Query, queries
 from breaksec.checks.auth._t02_routes import risky_calls
 from breaksec.checks.auth.t14_private_tables import private_and_open
-from breaksec.checks.commerce.t06_webhooks import reads_payment_event
 from breaksec.models import Finding, Label, Repo
 
 _ID = re.compile(r"(?:^|_)(?:id|uuid)$|[a-z]Id$")
@@ -82,6 +81,7 @@ _METHOD_IF = re.compile(r"\bif\s?\([\w.]{1,20}\.method\s?===?\s?[\"'][A-Z]{3,6}[
 _LOADED_INTO = re.compile(r"\b(?:const|let)\s+([\w\s{}\[\]:,]{1,80}?)\s*=\s*await\s+$")
 # In the address of a route, not in the name of the project around app/ or pages/.
 _WEBHOOK = re.compile(r"(?i)webhook(?!.*/(?:app|pages)/)")
+_SKIPS_RLS = re.compile(r"(?i)service_?(?:role|key)|supabase_?admin|admin_?client|SUPABASE_SECRET")
 # A policy asks who is signed in: itself, or through a helper such as is_team_member(team_id).
 _ASKS_WHO = re.compile(
     r"(?i)\bauth\.(?:uid|jwt)\(\)"
@@ -244,6 +244,13 @@ def _tables_with_policies(repo: Repo) -> set[str]:
     return {match[1].lower() for match in map(_POLICY.search, rules) if match}
 
 
+def _skips_rls(repo: Repo, path: str, source: Source) -> bool:
+    """Does this file, or one it imports, use Supabase's secret key, which ignores RLS?"""
+    origins = {origin for _, origin in source.imports.values()}
+    files = [path, *(imported_file(repo, path, origin) for origin in origins)]
+    return any(file and _SKIPS_RLS.search(parse(repo.files[file]).code) for file in files)
+
+
 def _check_file(
     routes: Routes, catalogue: Catalogue, path: str, protected: set[str]
 ) -> Iterator[Finding]:
@@ -256,9 +263,6 @@ def _check_file(
             continue
         if runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
             continue
-        code = source.code[piece.start : piece.end]
-        if reads_payment_event(path, (), source.code, code):
-            continue
         calls = queries(source, piece.start, piece.end)
         request = Request(source, piece.start, piece.end) if calls else None
         risky = [query for query in calls if _is_risky(query, request)]
@@ -268,8 +272,7 @@ def _check_file(
             skip = _other_methods(source, piece, query.start)
             if not _tied_to_visitor(source, piece, request, calls, skip):
                 if not _tied_by_helper(access, path, piece, request, calls, skip):
-                    if not owners_of(access.repo).asked(path, piece, query, calls):
-                        kept.append(query)
+                    kept.append(query)
         risky = kept
         if risky and access.level(path, piece.start, piece.end) is not Level.ADMIN:
             found += risky
@@ -298,8 +301,7 @@ def _check_routes(
         handles = tuple(
             r for r in handles if not (r.is_admin or r.for_staff or "webhook" in r.url.lower())
         )
-        code = source.code[piece.start : piece.end]
-        if not handles or reads_payment_event(path, handles, source.code, code):
+        if not handles:
             continue
         level = min(map(routes.guard_level, handles))
         if max(level, routes.access.level(path, piece.start, piece.end)) is Level.ADMIN:

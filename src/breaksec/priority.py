@@ -68,8 +68,14 @@ _RULE_ATTACKS = {
     "breaksec.t01.admin-data-open": "access admin data directly without opening the admin page",
     "breaksec.t01.admin-policies-not-seen": "access admin data if the database allows it",
     "breaksec.t01.staff-door-open": "use a part of your app that looks meant for staff",
+    "breaksec.t01.staff-door-open-without-login": (
+        "use a part of your app that looks meant for staff, without a login"
+    ),
     "breaksec.t01.contact-details-for-every-account": "see other people's contact details",
     "breaksec.t02.object-open-to-every-account": "read or change other people's things by their id",
+    "breaksec.t02.object-open-to-every-account-without-login": (
+        "read or change other people's things by their id, without a login"
+    ),
     "breaksec.t03.secret-in-response": "copy a key from a server response and use your account",
     "breaksec.t04.price-saved-by-browser": "save a lower price for an item from their browser",
     "breaksec.t06.webhook-not-verified": "send a fake payment message to get a free order",

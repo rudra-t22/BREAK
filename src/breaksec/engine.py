@@ -14,17 +14,18 @@ from breaksec import checks, fixers
 from breaksec.app_code import test_files
 from breaksec.check_runner import run_checks
 from breaksec.checks import closed_doors, open_doors
-from breaksec.checks._harmless import without_harmless
+from breaksec.checks._seen import with_what_was_seen
 from breaksec.coverage import not_covered
 from breaksec.models import Finding, Fix, Label, Repo, ScanResult
-from breaksec.priority import threat
 from breaksec.semgrep_runner import SemgrepError, parse_warnings, run_semgrep
 
 PAID = "breaksec.t06.paid-without-proof"
 OWNER = "breaksec.t02.object-by-request-id"
 KEY_IN_CODE = "breaksec.t03.secret-key-in-code"
 KEYS = {KEY_IN_CODE, "breaksec.t03.python-secret-key-in-code", "breaksec.t13.env-file-tracked"}
-ABOUT_ACCESS = {"t01", "t02", "t08"}  # who may use a page, a route or a row
+# These run after the others, in this order, so that they can't take the time that the others need.
+# The first ones only say that a finding may be wrong, and the doors read the most code.
+LAST = ["t05_checked_lists", "t11_escaped", "closed_doors", "open_doors"]
 MAX_FINDINGS = 1_000  # more than anyone reads; a hostile file can hold many thousands
 
 
@@ -36,6 +37,10 @@ def _modules(package: ModuleType) -> Iterator[ModuleType]:
     for info in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
         if not info.ispkg and "._" not in info.name:
             yield import_module(info.name)
+
+
+def _file_name(module: str) -> str:
+    return module.rpartition(".")[2]
 
 
 def scan(repo: Repo, tell: Callable[[str], None] = lambda text: None) -> ScanResult:
@@ -55,8 +60,7 @@ Checked = tuple[list[Finding], list[str]]
 def _start_checks(repo: Repo) -> Callable[[], Checked]:
     """Start the repo checks. Gives a function that waits for them and returns their results."""
     names = [module.__name__ for module in _modules(checks)]
-    # They read the most code. As the last ones they can't take the time that the others need.
-    names.sort(key=[closed_doors.__name__, open_doors.__name__].__contains__)
+    names.sort(key=lambda name: LAST.index(_file_name(name)) if _file_name(name) in LAST else -1)
     answers: list[Checked | Exception] = []
 
     def work() -> None:
@@ -115,28 +119,29 @@ def _without_tests(findings: list[Finding], tests: frozenset[str]) -> list[Findi
 
 
 def _one_per_mistake(findings: list[Finding], files: Mapping[str, str] = {}) -> list[Finding]:
-    """Drop a finding if a clearer one covers the same mistake, or if a check proved it wrong."""
-    findings = without_harmless(findings, files)
+    """Drop a finding if a clearer one already covers the same mistake."""
+    findings = with_what_was_seen(closed_doors.with_closed_doors(findings, files))
     # Marking any order as paid is the bigger problem than whose order it is.
     paid = {(f.path, f.line) for f in findings if f.rule_id == PAID}
     findings = [f for f in findings if not (f.rule_id == OWNER and (f.path, f.line) in paid)]
-    # A rule saw the mistake itself. A finding about the door around it adds nothing to that.
     seen = defaultdict(list)
     for f in findings:
-        if f.rule_id not in open_doors.RULES and threat(f) in ABOUT_ACCESS:
-            seen[f.path].append(f.line)
+        if f.rule_id not in open_doors.RULES:
+            seen[f.path, f.line].append(f)
     return [
         f for f in findings if f.rule_id not in open_doors.RULES or not _covered(f, seen, files)
     ]
 
 
-def _covered(door: Finding, seen: Mapping[str, list[int]], files: Mapping[str, str]) -> bool:
-    """Is one of these lines in the code of this door?"""
-    lines = seen.get(door.path)
-    if not lines:
-        return False
-    first, last = (files.get(door.path, "").count("\n", 0, at) + 1 for at in (door.start, door.end))
-    return any(first <= line <= last for line in lines)
+def _covered(
+    door: Finding, seen: Mapping[tuple[str, int], list[Finding]], files: Mapping[str, str]
+) -> bool:
+    """Did a rule already see the same mistake in the code of this door? Then that is enough."""
+    return any(
+        open_doors.covers(f, door)
+        for line in closed_doors.lines_of(door, files)
+        for f in seen.get((door.path, line), ())
+    )
 
 
 def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:

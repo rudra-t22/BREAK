@@ -7,7 +7,7 @@ gives the item another name than the calculation:
     const total = items.reduce((sum, item) => sum + price(item) * item.quantity, 0);
 
 This check looks for such a test of a list. What the rule reports after it, in the same function,
-becomes "please check" (see _harmless.py). It doesn't try to prove that the test protects every
+becomes "please check" (see _seen.py). It doesn't try to prove that the test protects every
 item: the loop can stop early, the list can change, or the answer can be the wrong way around.
 """
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from itertools import islice
 
-from breaksec.checks._harmless import seen
+from breaksec.checks._seen import seen
 from breaksec.checks.auth._t01_code import is_code, parse
 from breaksec.models import Finding, Repo
 

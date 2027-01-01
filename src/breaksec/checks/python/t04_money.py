@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 import re
 
-from breaksec.checks._harmless import as_question
+from breaksec.checks._seen import as_question
 from breaksec.checks.python import _tree as t
 from breaksec.models import Finding, Label, Repo
 

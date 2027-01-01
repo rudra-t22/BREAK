@@ -205,12 +205,6 @@ def is_webhook(function: Function) -> bool:
     return is_webhook_file(function.path, function.source.code)
 
 
-def reads_payment_event(path: str, routes: tuple[Route, ...], file: str, code: str) -> bool:
-    """Always False: the name of an event in the code doesn't show that the payment provider calls
-    it. So threat 2 asks its question too. Delete this with its last call in t02_object_owner.py."""
-    return False
-
-
 def _webhook_routes(function: Function) -> tuple[Route, ...]:
     """Every way for a POST to this function, if one of them is a payment webhook's address.
 

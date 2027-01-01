@@ -3,7 +3,7 @@
 The Semgrep rules trust a few function names, such as escapeHtml. Many apps have a function of
 their own, with any name. This check looks for one: it starts at a place that shows HTML, collects
 what the value is made of, and sees whether a function that replaces "<" is used in there, and
-whether no value stands in it as it is. Then the finding says "please check" (see _harmless.py).
+whether no value stands in it as it is. Then the finding says "please check" (see _seen.py).
 
 It doesn't try to prove that the code is fine. That depends on the place in the HTML (no escaping
 helps in a link or a script), on the exact function, and on what happens after it. An earlier
@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from itertools import islice
 
-from breaksec.checks._harmless import seen
+from breaksec.checks._seen import seen
 from breaksec.checks.auth._t01_code import Source, find_declaration, is_code, parse
 from breaksec.doors._js_code import expression_end, split_on
 from breaksec.models import Finding, Repo

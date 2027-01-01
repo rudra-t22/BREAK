@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from breaksec.checks._harmless import seen, without_harmless
+from breaksec.checks._seen import seen, with_what_was_seen
 from breaksec.checks.input import t11_escaped
 from breaksec.models import Finding, Label, Repo
 
@@ -97,7 +97,7 @@ def test_a_mark_only_changes_the_finding_about_the_same_code() -> None:
     def after(finding: Finding, marked: str, path: str = "a.js") -> Finding:
         start = text.index(marked)
         mark = seen("t11", path, start, start + len(marked), "BREAK saw it.")
-        [kept] = without_harmless([mark, finding], {"a.js": text})
+        [kept] = with_what_was_seen([mark, finding])
         return kept
 
     # Semgrep's finding can end before the last backtick.

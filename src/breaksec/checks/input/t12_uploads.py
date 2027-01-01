@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice
 
-from breaksec.checks._harmless import as_question
+from breaksec.checks._seen import as_question
 from breaksec.checks.auth._t01_code import Source, is_code, parse
 from breaksec.checks.input import _t12_code as js
 from breaksec.checks.input import _t12_limits as limits

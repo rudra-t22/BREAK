@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from functools import lru_cache
-from itertools import islice
 
 from breaksec.checks.auth._t01_access import if_end
 from breaksec.checks.auth._t01_code import Source
@@ -143,10 +142,10 @@ def ifs(source: Source, start: int, end: int) -> list[tuple[Span, Span, int]]:
     return found
 
 
-def own_text(source: Source, body: Span, strings: bool = True) -> str:
+def own_text(source: Source, body: Span) -> str:
     """The code in these braces, without what stands in an `if` of its own."""
     end = min(body[1], body[0] + 3000)
-    text = (source.code if strings else source.bare)[body[0] : end]
+    text = source.code[body[0] : end]
     for _, inner, at in ifs(source, body[0], end):
         a, b = at - body[0], min(inner[1], end) - body[0]
         text = text[:a] + " " * (b - a) + text[b:]
@@ -223,66 +222,3 @@ def _operand(source: Source, start: int, end: int) -> int:
 
 
 _OPERAND_EDGE = re.compile(r"[(\[,]|\breturn\b|(?<![=!<>])=(?![=>])")
-
-
-def trimmed(source: Source, start: int, end: int) -> tuple[int, int]:
-    """Without the spaces around it, and without brackets around all of it."""
-    bare = source.bare
-    while True:
-        while start < end and bare[start].isspace():
-            start += 1
-        while end > start and (bare[end - 1].isspace() or bare[end - 1] == ";"):
-            end -= 1
-        if bare[start : start + 1] == "(" and source.pairs.get(start) == end - 1:
-            start, end = start + 1, end - 1
-        else:
-            return start, end
-
-
-def returned(source: Source, start: int, end: int) -> list[tuple[int, int]]:
-    """What a function gives back: after its `=>`, or after each `return`."""
-    bare = source.bare
-    arrow = re.compile(
-        r"\s*(?:export\s+)?(?:default\s+)?(?:const\s+\w+\s*=\s*)?(?:async\s*)?(?:<[^<>()]*>\s*)?"
-        r"(?:\w+|(\())"
-    ).match(bare, start, end)
-    after = None
-    if arrow:
-        at = source.pairs.get(arrow.start(1), arrow.end()) + 1 if arrow[1] else arrow.end()
-        after = re.compile(r"\s*(?::[^=;{}]{1,80})?=>\s*").match(bare, at, end)
-    if after and bare[after.end() : after.end() + 1] != "{":
-        return [(after.end(), expression_end(source, after.end(), end))]
-    brace = bare.find("{", after.end() if after else _after_parameters(source, start, end), end)
-    closer = source.pairs.get(brace, brace)
-    found = [
-        (match.end(), expression_end(source, match.end(), closer))
-        for match in islice(re.compile(r"\breturn\b").finditer(bare, brace, closer), 50)
-    ]
-    return found if brace >= 0 else []
-
-
-def _after_parameters(source: Source, start: int, end: int) -> int:
-    opener = source.bare.find("(", start, end)
-    return source.pairs.get(opener, start) if opener >= 0 else start
-
-
-def block_around(source: Source, at: int) -> tuple[int, int]:
-    """The innermost { } around a position, or the whole file."""
-    opener = at
-    while (opener := source.bare.rfind("{", 0, opener)) >= 0:
-        if source.pairs.get(opener, 0) > at:
-            return opener, source.pairs[opener]
-    return 0, len(source.bare)
-
-
-_LEAVES = re.compile(
-    r"(?:^|[{;}\n])\s*(?:return|throw|(?:permanentRedirect|redirect|notFound)\s?\()"
-)
-_ONLY_INSIDE = re.compile(r"=>|\b(?:function|for|while|catch|switch)\b")
-
-
-def always_leaves(source: Source, body: Span) -> bool:
-    """Does this part of an `if` leave the function, whatever happens in it?"""
-    text = own_text(source, body, strings=False)
-    found = _LEAVES.search(text)
-    return bool(found) and not _ONLY_INSIDE.search(text[: found.end()])
