@@ -280,6 +280,15 @@ def _has_schema(repo: Repo, path: str, start: int, end: int) -> bool:
     return not _schema_keeps_role(repo, path, schema)
 
 
+def _seen(repo: Repo, folder: str, bug: str, place: tuple[str, int, int]) -> str:
+    """One more sentence, if BREAK saw something in this function that may make the bug harmless."""
+    if bug == "role-in-user-metadata" and _picks_fixed_role(repo, rules_for(repo, folder)):
+        return _FIXED_ROLES
+    if bug == "request-copied-into-user" and _has_schema(repo, *place):
+        return _HAS_SCHEMA
+    return ""
+
+
 def _check_browser(
     repo: Repo, rules: Rules, path: str, start: int, end: int
 ) -> Iterator[tuple[int, str, Label]]:
@@ -398,16 +407,14 @@ def check(repo: Repo) -> list[Finding]:
             )
             if in_browser and "firebase" in repo.files[path]:
                 found = chain(found, _check_firestore(repo, *place))
+            seen: dict[str, str] = {}
             for position, bug, label in found:
                 line = source.line(position)
-                seen = ""
                 near = source.code[max(position - 200, 0) : position]
-                if bug == "role-in-user-metadata" and "app_metadata" not in near:
-                    rules.setdefault(folder, rules_for(repo, folder))
-                    seen = _FIXED_ROLES if _picks_fixed_role(repo, rules[folder]) else ""
-                elif bug == "request-copied-into-user" and _has_schema(repo, *place):
-                    seen = _HAS_SCHEMA
-                findings[path, line] = _finding(path, line, bug, label, seen)
+                if bug not in seen:  # once per function: a hostile one can have thousands of bugs
+                    seen[bug] = _seen(repo, folder, bug, place)
+                sentence = "" if "app_metadata" in near else seen[bug]
+                findings[path, line] = _finding(path, line, bug, label, sentence)
                 known[folder].add(bug)
     if uses_supabase(repo):
         for folder, bugs in (known or {"": set()}).items():

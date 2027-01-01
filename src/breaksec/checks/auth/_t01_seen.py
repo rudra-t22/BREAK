@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from functools import lru_cache
 from itertools import islice
 
 from breaksec.checks.auth._t01_access import first_change
@@ -62,14 +63,23 @@ def _with_helpers(repo: Repo, places: list[Place]) -> Iterator[tuple[str, str]]:
                 yield other.code[span], other.bare[span]
 
 
+@lru_cache(maxsize=10_000)  # many routes can call the same function
+def _signs(code: str, bare: str) -> frozenset[str]:
+    signs = {
+        "asks": _ASKS.search(code),
+        "yes or no": _YES_OR_NO.search(code),
+        "about admins": _ABOUT_ADMINS.search(bare),
+        "list": _GIVES_A_LIST.search(bare),
+    }
+    return frozenset(name for name, found in signs.items() if found)
+
+
 def maybe_fine(repo: Repo, places: list[Place], is_page: bool) -> str:
     """One more sentence for the finding about this code, or ""."""
-    texts = list(_with_helpers(repo, places))
-    code, bare = ("\n".join(text[n] for text in texts) for n in (0, 1))
-    if _ASKS.search(code):
+    found: set[str] = set().union(*(_signs(*text) for text in _with_helpers(repo, places)))
+    if "asks" in found:
         return _ASKS_TEXT
-    answers = _ABOUT_ADMINS.search(bare) and _YES_OR_NO.search(code)
-    if is_page or not answers or _GIVES_A_LIST.search(bare):
+    if is_page or not {"about admins", "yes or no"} <= found or "list" in found:
         return ""
     changes = any(first_change(parse(repo.files[p]), a, b) != b for p, a, b in places)
     return "" if changes else _YES_OR_NO_TEXT
