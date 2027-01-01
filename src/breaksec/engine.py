@@ -124,22 +124,24 @@ def _one_per_mistake(findings: list[Finding], files: Mapping[str, str] = {}) -> 
     # Marking any order as paid is the bigger problem than whose order it is.
     paid = {(f.path, f.line) for f in findings if f.rule_id == PAID}
     findings = [f for f in findings if not (f.rule_id == OWNER and (f.path, f.line) in paid)]
-    by_file = defaultdict(list)
+    seen = defaultdict(list)
     for f in findings:
         if f.rule_id not in open_doors.RULES:
-            by_file[f.path].append(f)
+            seen[f.path, f.line].append(f)
     return [
-        f
-        for f in findings
-        if f.rule_id not in open_doors.RULES or not _covered(f, by_file[f.path], files)
+        f for f in findings if f.rule_id not in open_doors.RULES or not _covered(f, seen, files)
     ]
 
 
-def _covered(door: Finding, others: list[Finding], files: Mapping[str, str]) -> bool:
+def _covered(
+    door: Finding, seen: Mapping[tuple[str, int], list[Finding]], files: Mapping[str, str]
+) -> bool:
     """Did a rule already see the same mistake in the code of this door? Then that is enough."""
-    same = [f.line for f in others if open_doors.covers(f, door)]
-    lines = closed_doors.lines_of(door, files) if same else ()
-    return any(line in lines for line in same)
+    return any(
+        open_doors.covers(f, door)
+        for line in closed_doors.lines_of(door, files)
+        for f in seen.get((door.path, line), ())
+    )
 
 
 def _rescan(repo: Repo, before: ScanResult, path: str) -> ScanResult:

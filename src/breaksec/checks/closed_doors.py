@@ -12,9 +12,12 @@ says what BREAK saw.
 
 from __future__ import annotations
 
+import re
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import replace
+from functools import lru_cache
 
 from breaksec.checks.open_doors import _Door, _doors_of
 from breaksec.doors import Opens
@@ -62,6 +65,10 @@ def with_closed_doors(findings: list[Finding], files: Mapping[str, str]) -> list
 
 def lines_of(door: Finding, files: Mapping[str, str]) -> range:
     """The numbers of the lines with the code of this door"""
-    text = files.get(door.path, "")
-    first = text.count("\n", 0, door.start) + 1
-    return range(first, first + text.count("\n", door.start, door.end) + 1)
+    ends = _line_ends(files.get(door.path, ""))
+    return range(bisect_left(ends, door.start) + 1, bisect_left(ends, door.end) + 2)
+
+
+@lru_cache(maxsize=10)
+def _line_ends(text: str) -> list[int]:
+    return [match.start() for match in re.finditer("\n", text)]

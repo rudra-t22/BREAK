@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from breaksec.checks import closed_doors
+from breaksec import engine
+from breaksec.checks import closed_doors, open_doors
 from breaksec.checks.auth import t01_admin, t02_object_owner, t08_self_assigned_role
-from breaksec.models import Repo
+from breaksec.models import Finding, Label, Repo
 
 SIZE = 200_000
 PAGE = "export default async function Page() {\n  return <p>{await payouts()}</p>;\n}\n"
@@ -87,3 +88,20 @@ def test_hostile_code_is_quick(name):
         start = time.process_time()
         check.check(repo)
         assert time.process_time() - start < 2, check.__name__
+
+
+def test_many_doors_with_many_findings_are_quick():
+    lines = 12_000
+    text = "app.get(1);\n" * lines
+
+    def finding(rule: str, line: int) -> Finding:
+        start = line * 12
+        label = Label.MANUAL_CHECK
+        return Finding(rule, "a.js", line + 1, "", "", label, "", "", start, start + 11)
+
+    rules = (open_doors.ANY_OBJECT, "breaksec.closed-door", "breaksec.t02.object-by-request-id")
+    found = [finding(rule, line) for line in range(lines) for rule in rules]
+    start = time.process_time()
+    left = engine._one_per_mistake(found, {"a.js": text})
+    assert time.process_time() - start < 2
+    assert len(left) == lines and all(f.message for f in left)
