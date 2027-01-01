@@ -1,4 +1,4 @@
-"""More ways to check an upload, each with twins whose check proves nothing."""
+"""More ways to check an upload. They are questions; the twins without a check stay mistakes."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 import cases
 import pytest
 
-from breaksec.models import Repo
+from breaksec.models import Label, Repo
 
 SAVE = "  for (const file of files) await put(file.name, file, { access: 'public' });\n"
 START = """import { put } from "@vercel/blob";
@@ -63,12 +63,21 @@ def scan(code):
     manifest = json.dumps({"dependencies": {"next": "15.5.0"}})
     repo = Repo(Path(), {"package.json": manifest, "app/api/photos/route.js": code})
     found = cases.scan_cases([cases.Case(Path("x"), {"safe": repo}, {})])[Path("x"), "safe"]
-    return [f.rule_id for f in found if f.rule_id.startswith("breaksec.t12")]
+    return [f for f in found if f.rule_id.startswith("breaksec.t12")]
 
 
 @pytest.mark.parametrize("name", PAIRS)
-def test_the_check_counts(name):
-    assert scan(PAIRS[name][0]) == []
+def test_the_check_makes_it_a_question(name):
+    [found] = scan(PAIRS[name][0])
+    assert found.label is Label.MANUAL_CHECK and "BREAK saw" in found.message
+
+
+def test_without_a_check_it_is_a_mistake():
+    [found] = scan(FILES + SAVE + END)
+    assert found.label is Label.DETECT_ONLY
+    only_size = f"  if (files.some((file) => file.size > MAX)) {REFUSE}"
+    [found] = scan(FILES + only_size + SAVE + END)
+    assert found.label is Label.DETECT_ONLY
 
 
 @pytest.mark.parametrize(("name", "number"), TWINS)

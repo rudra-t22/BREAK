@@ -1,21 +1,24 @@
-"""Threats 4 and 12 in Python: a seller sets their own price, and a file is known by its content."""
+"""Threats 4 and 12 in Python: a seller who sets their own price, and a look into a file.
+
+Both are probably fine. BREAK asks then, and never says nothing.
+"""
 
 from pathlib import Path
 
 import pytest
 
 from breaksec.checks.python import t04_money, t06_t12
-from breaksec.models import Repo
+from breaksec.models import Finding, Label, Repo
 
 
-def prices(body: str) -> bool:
+def prices(body: str) -> list[Finding]:
     lines = "".join(f"    {line}\n" for line in body.split("\n"))
     code = (
         "from shop import app, db, checkout\n\n"
         '@app.post("/things")\n@login_required\ndef save(thing_id=None):\n'
         f'    price = int(request.form["price"])\n{lines}    db.session.commit()\n'
     )
-    return bool(t04_money.check(Repo(Path(), {"shop/things.py": code})))
+    return t04_money.check(Repo(Path(), {"shop/things.py": code}))
 
 
 @pytest.mark.parametrize(
@@ -28,7 +31,8 @@ def prices(body: str) -> bool:
     ],
 )
 def test_a_seller_sets_their_own_price(body: str) -> None:
-    assert not prices(body)
+    [found] = prices(body)
+    assert found.label is Label.MANUAL_CHECK and "BREAK saw" in found.message
 
 
 @pytest.mark.parametrize(
@@ -53,7 +57,7 @@ def test_a_buyer_does_not(body: str) -> None:
     assert prices(body)
 
 
-def stored(check: str, before: str = "") -> bool:
+def stored(check: str, before: str = "") -> list[Finding]:
     lines = "".join(f"    {line}\n" for line in check.split("\n"))
     code = (
         f"from flask import abort, request\n{before}\n"
@@ -61,7 +65,7 @@ def stored(check: str, before: str = "") -> bool:
         "    if len(data) > 5_000_000:\n        abort(413)\n"
         f'{lines}    with open("scans/1", "wb") as out:\n        out.write(data)\n'
     )
-    return bool(t06_t12.check(Repo(Path(), {"scans.py": code})))
+    return t06_t12.check(Repo(Path(), {"scans.py": code}))
 
 
 PNG = 'PNG = b"\\x89PNG"'
@@ -79,7 +83,8 @@ IS_PDF = 'def is_pdf(content):\n    return content[:5] == b"%PDF-"\n'
     ],
 )
 def test_the_start_of_a_file_shows_its_type(check: str, before: str) -> None:
-    assert not stored(check, before)
+    [found] = stored(check, before)
+    assert found.label is Label.MANUAL_CHECK and "BREAK saw" in found.message
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,5 @@
-"""A webhook without a signature check is one mistake, so threat 2 says nothing more about it."""
+"""A webhook without a signature check: threat 6 reports it. Threat 2 may ask its question too,
+because the name of an event in the code doesn't show who calls it."""
 
 import json
 from pathlib import Path
@@ -43,8 +44,8 @@ def scan(path, code):
     ("path", "code"),
     [("server.js", HOOK), ("server.js", SWITCH), ("app/api/stripe-webhook/route.js", NEXT)],
 )
-def test_only_the_missing_signature_is_reported(path, code):
-    assert scan(path, code) == ["t06"]
+def test_the_missing_signature_is_reported(path, code):
+    assert "t06" in scan(path, code)
 
 
 @pytest.mark.parametrize(

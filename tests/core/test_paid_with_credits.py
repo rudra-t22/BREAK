@@ -1,14 +1,15 @@
-"""Threat 6: an order that is free, or that is paid with the visitor's own credits, is fine.
+"""Threat 6: an order that is free, or that is paid with the visitor's own credits.
 
-But only if the code refuses everybody else before it marks the order as paid.
+BREAK can't tell whether the code refuses everybody else, so it asks. It never says nothing.
 """
 
+import time
 from pathlib import Path
 
 import pytest
 
 from breaksec.checks.commerce import t06_paid
-from breaksec.models import Repo
+from breaksec.models import Finding, Label, Repo
 
 CHARGE = (
     "const taken = await db.user.updateMany({ where: { id: me.id, credits: { gte: cost } }, "
@@ -19,7 +20,7 @@ PAID = "await db.order.create({ data: { userId: me.id, status: 'paid' } });"
 STOP = "throw new Error('Not paid');"
 
 
-def reported(body: str) -> bool:
+def reported(body: str) -> list[Finding]:
     lines = [
         "const me = await currentUser();",
         "const order = await db.order.findUnique({ where: { id } });",
@@ -28,7 +29,7 @@ def reported(body: str) -> bool:
     ]
     inside = "".join(f"  {line}\n" for line in lines)
     code = f'"use server";\nexport async function buy(id, chosenTotal) {{\n{inside}}}\n'
-    return bool(t06_paid.check(Repo(Path(), {"app/actions.ts": code})))
+    return t06_paid.check(Repo(Path(), {"app/actions.ts": code}))
 
 
 @pytest.mark.parametrize(
@@ -43,7 +44,35 @@ def reported(body: str) -> bool:
     ],
 )
 def test_free_or_paid_with_credits(body: str) -> None:
-    assert not reported(body)
+    [found] = reported(body)
+    assert found.label is Label.MANUAL_CHECK
+    assert "BREAK saw" in found.message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        PAID,
+        f"// if (order.total !== 0) {STOP}\n{PAID}",
+        f'log("if (order.total > 0)");\n{PAID}',
+        f"if (chosenTotal > 0) {STOP}\n{PAID}",  # the browser sends it
+        f"if (order.amountPaid > 0) {STOP}\n{PAID}",
+        f"if (order.discountTotal > 0) {STOP}\n{PAID}",
+        f"{PAID}\nif (order.total > 0) {STOP}",
+    ],
+)
+def test_without_a_look_at_the_price_it_stays_sure(body: str) -> None:
+    [found] = reported(body)
+    assert found.label is Label.DETECT_ONLY
+
+
+@pytest.mark.parametrize(
+    "code", ["if (" + "a." * 100_000, "if (total" * 20_000, "stripe." * 30_000]
+)
+def test_hostile_code_is_quick(code: str) -> None:
+    start = time.perf_counter()
+    reported(f"{code}\n{PAID}")
+    assert time.perf_counter() - start < 5
 
 
 @pytest.mark.parametrize(

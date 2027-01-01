@@ -60,9 +60,6 @@ _ASSIGNMENT = re.compile(
     re.M,
 )
 _EACH = re.compile(r"\.\s{0,9}(map|forEach)\(\s{0,9}(?:async\s{1,9})?\(?\s{0,9}(" + _NAME + ")")
-# files.some((file) => ...) asks the same about every file, and is often in the `if` itself
-_ASKED = re.compile(r"\.\s{0,9}(some|every|find|findIndex)\(\s{0,9}\(?\s{0,9}(" + _NAME + ")")
-_LOOP = re.compile(r"\bfor\s{0,9}\([^{};]{1,300}\)\s{0,9}\Z")
 _TYPED = re.compile(
     r"(?<![\w$])(" + _NAME + r")\??\s{0,9}:\s{0,9}"
     r"(?:(FormData)|(FileList|File\[\]|Array<File>)|(?:File|Blob))\b"
@@ -88,8 +85,6 @@ _GIVES_FILE = re.compile(r"\binstanceof\s(?:File|Blob)\b|\bas\s(?:File|Blob)\b|z
 _ATOM = re.compile(
     r"(?P<form>[\w$.]{1,60}\.(?:formData\(\)|parseBody\([^()]{0,60}\)))"  # parseBody: Hono
     r"|(?P<library>\b(?:req|request)\.(?:files?|parts|saveRequestFiles)\b|\bparse\(\s{0,9}(?:req|request)\b(?!\.))"
-    # what the browser says about a file that is the whole request
-    r"|(?P<header>\b(?:req|request)\.headers(?:\.get\(|\[)[\"'] {12}[\"'][)\]])"
     r"|(?P<list>\b(?:target|currentTarget|dataTransfer|current)[?!]?\.files\b)"
     r"|(?P<file>\b(?:req|request)\.(?:(?:arrayBuffer|blob)\(\)|body\b(?!\??\.))"
     r"|\buseState(?:<\s{0,9}(?:File|Blob)\b|\(null\)))"
@@ -125,10 +120,7 @@ _CHECKED = {
     ),
     "name": (_LOOKED_UP, r"[^;&|]{0,80}?\.(?:endsWith|match)\("),
     # The content itself: /^data:image/.test(text), or the first bytes: buffer[0] === 0x89
-    "": (
-        r"(?:test|exec)\((?:String\()?",
-        r"\s{0,9}[!=]==?\s{0,9}0x|\.(?:startsWith|match|subarray|slice|toString)\(",
-    ),
+    "": (r"test\(", r"\s{0,9}[!=]==?\s{0,9}0x|\.(?:startsWith|match|subarray|slice|toString)\("),
 }
 
 
@@ -169,7 +161,6 @@ class Flow:
         self.names = {"formData": Value("form"), "acceptedFiles": Value("list")}
         self.verdicts: dict[str, list[tuple[Value, str]]] = {}
         self.sources: dict[object, Value] = {}  # request.formData() is the same form each time
-        self.about_request: list[Check] = []  # checks of a file that is the whole request
         self.returned: set[str] = set()  # flags in what the function returns
         code = self.source.code[piece.start : piece.end]
         self.is_action = self.source.is_server_actions or "use server" in code
@@ -282,18 +273,13 @@ class Flow:
         body_end = body_end or js.expression_end(source, body)
         inside = source.bare[body : body_end + 1]
         has_else = re.compile(r"[;}]?\s{0,99}else\b").match(source.bare, body_end)
-        end, stops_all = body_end, re.search(r"\b(?:return|throw)\b", inside)
+        end = body_end
         if has_else:
             other = source.bare[has_else.end() : js.expression_end(source, has_else.end() + 1)]
         # `break` only ends a switch, and an `else` may store the other files too.
         stops = _STOPS if match[1] == "switch" else _LEAVES
         if stops.search(inside) or (has_else and _LEAVES.search(other)):
             end = js.block_end(source, position, self.piece.end)
-            opener = source.pairs.get(end, 0)
-            # for (const file of files) { if (bad(file)) return }: after it, every file is fine
-            if stops_all and _LOOP.search(source.bare[max(opener - 400, 0) : opener]):
-                if not re.search(r"\b(?:continue|break)\b", source.bare[opener:position]):
-                    end = js.block_end(source, opener, self.piece.end)
         for value, flag in found:
             value.checks.append(Check(flag, body, end, "throw" in inside))
 
@@ -320,14 +306,7 @@ class Flow:
                     known = self.scan.multipart | options
                 if atom["form"] and "bodyLimit(" in self.source.code:  # Hono's limit for a request
                     known = {SIZE}
-                value = Value(atom.lastgroup, known=frozenset(known))
-                if atom["header"]:
-                    if "content-type" not in source.code[atom.start() : atom.end()].lower():
-                        continue
-                    value = Value("file", part=TYPE, checks=self.about_request)
-                elif atom["file"]:
-                    value = replace(value, shared=self.about_request)
-                self.sources[atom[0]] = value
+                self.sources[atom[0]] = Value(atom.lastgroup, known=frozenset(known))
             value = self.names.get(atom[0]) if atom["name"] else self.sources[atom[0]]
             if not value:
                 continue
@@ -337,11 +316,6 @@ class Flow:
                 key = (id(value.checks), get[2])
                 value = self.sources.setdefault(key, Value(kind, known=value.known))
                 end = get.end()
-            if (
-                source.bare.endswith("String(", 0, atom.start())
-                and source.bare[end : end + 1] == ")"
-            ):
-                end += 1  # String(image).length
             while not value.part and (member := _MEMBER.match(source.bare, end)):
                 part = part_of(member[1] or "")
                 if not (value.kind == "list" and member[1] == "length"):
@@ -378,10 +352,6 @@ class Flow:
         found = []
         for name in set(re.findall(r"(?<![\w$.])" + _NAME, source.bare)):
             found += self.verdicts.get(name, [])
-        for match in islice(_ASKED.finditer(source.bare), 20):
-            files = source.code[js.chain_start(source, match.start(1)) : match.start()]
-            if files in self.names:
-                self.names[match[2]] = self.names[files]
         for value, start, end in self.mentions(source):
             if flag := _checked(source, value.part, start, end):
                 found.append((value, flag))

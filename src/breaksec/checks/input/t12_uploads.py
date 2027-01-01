@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice
 
+from breaksec.checks._harmless import as_question
 from breaksec.checks.auth._t01_code import Source, is_code, parse
 from breaksec.checks.input import _t12_code as js
 from breaksec.checks.input import _t12_limits as limits
@@ -58,6 +59,23 @@ _MESSAGES = {
     "can skip the checks in browser code, so only limits on the storage bucket itself count.",
     "upload-not-followed": "This function is too long for BREAK to follow a file through it. Check "
     "by hand that the type and the size are limited before the file is stored.",
+}
+
+_SEEN = (
+    "BREAK saw a comparison with a type or a size in this function, so this may be fine. Check "
+    "that it looks at every file that is stored, and that one wrong file is enough to stop."
+)
+# What can be a check: TYPES.includes(file.type), pattern.exec(String(image)), file.size > MAX
+_ASKS = {
+    TYPE: re.compile(
+        r"(?i)\.(?:includes|has|test|exec)\(\s?(?:String\()?[\w.]{0,60}(?:type|mime|image|file)"
+    ),
+    SIZE: re.compile(r"(?:\.size|\.byteLength|String\([\w.]{1,60}\)\.length)\s?[<>]"),
+}
+_MISSING = {
+    "upload-unchecked": {TYPE, SIZE},
+    "upload-no-type-check": {TYPE},
+    "upload-no-size-limit": {SIZE},
 }
 
 # --- The places that store a file ---
@@ -174,6 +192,8 @@ class Scan:
         self.find_sinks = find_sinks
         # Storing line -> [(what is missing, or ""; was the function read with its caller's file?)]
         self.results: dict[tuple[str, Sink], list[tuple[str, bool]]] = {}
+        # Storing lines with something before them that can be the check that seems to be missing
+        self.questions: set[tuple[str, Sink]] = set()
 
     def store(self, flow: Flow, sink: Sink) -> None:
         """Flow calls this when it reaches a line that stores a file."""
@@ -196,6 +216,9 @@ class Scan:
         # A server action can also be called without the code that calls it in this repo.
         result = (rule, flow.depth > 0 or flow.is_action)
         self.results.setdefault((flow.path, sink), []).append(result)
+        before = flow.source.bare[flow.piece.start : sink.at]
+        if rule in _MISSING and all(_ASKS[flag].search(before) for flag in _MISSING[rule]):
+            self.questions.add((flow.path, sink))
 
     def findings(self) -> list[Finding]:
         found: dict[tuple[str, int], Finding] = {}
@@ -211,7 +234,7 @@ class Scan:
                 "upload-from-browser",
                 "upload-not-followed",
             )
-            found[path, line] = Finding(
+            finding = Finding(
                 rule_id=f"breaksec.t12.{rule}",
                 path=path,
                 line=line,
@@ -221,6 +244,8 @@ class Scan:
                 cwe=_CWE_SIZE if rule == "upload-no-size-limit" else _CWE,
                 owasp="A06:2025 Insecure Design",
             )
+            asked = (path, sink) in self.questions
+            found[path, line] = as_question(finding, _SEEN) if asked else finding
         return list(found.values())
 
 

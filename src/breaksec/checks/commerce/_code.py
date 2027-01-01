@@ -692,10 +692,7 @@ class Proofs:
         if any(m[1] not in theirs for m in _STATUS.finditer(text)):
             return True
         for answer in list(_PROVIDER_ANSWER.finditer(text))[:20]:
-            # const subscription = session.subscription
-            part = re.search(rf"\bconst\s+(\w{{1,60}})\s?=\s?{answer[1]}\??\.\w{{1,60}};", text)
-            names = f"(?:{answer[1]}|{part[1]})" if part else answer[1]
-            paid = rf"\b{names}\??\.status\s{{0,9}}[!=]==?\s{{0,9}}[\"'](?:paid|active)[\"']"
+            paid = rf"\b{answer[1]}\??\.status\s{{0,9}}[!=]==?\s{{0,9}}[\"']paid[\"']"
             if re.search(paid, text):
                 return True
         unpacked = _UNPACKED.search(text)

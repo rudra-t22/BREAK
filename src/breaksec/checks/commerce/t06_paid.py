@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from breaksec.checks._harmless import as_question
 from breaksec.checks.auth._app_kind import app_of
 from breaksec.checks.auth._firestore import firestore_rules
 from breaksec.checks.auth._policies import Who
@@ -20,6 +21,7 @@ from breaksec.checks.commerce._code import (
     Proofs,
     Write,
     all_writes,
+    called,
     functions,
     in_browser,
     is_entry,
@@ -30,7 +32,7 @@ from breaksec.checks.commerce._code import (
     root,
 )
 from breaksec.checks.commerce.t06_webhooks import is_webhook
-from breaksec.doors._js_code import always_leaves, block_around, ifs, split_on, trimmed
+from breaksec.doors._js_code import ifs
 from breaksec.models import Finding, Label, Repo
 
 # Columns that say "this one has paid", whatever the table is.
@@ -72,13 +74,22 @@ _PROVIDERS = re.compile(
 _CODE_TABLE = re.compile(
     r"""["'`.](?:coupon|voucher|promo|gift|invite|invitation|trial_?code|referral)\w{0,20}""", re.I
 )
-# if (order.total !== 0) refuse: what comes after it is free
-_COSTS = re.compile(r"([\w$.?!]*(?i:total|amount|price|cost)\w*)(?:\s*(?:!==?|>)\s*0)?", re.ASCII)
-# The visitor's own credits, and taking some: { credits: { decrement: cost } }, credits - cost
-_OWN_MONEY = re.compile(r"(?i)credit|token|coin|balance|point|gem")
-_TAKEN = re.compile(r"\bdecrement\b|\s-\s")
-_AT_LEAST = re.compile(r"\bgte\b|>=")
-_STORED = re.compile(r"\b(?:const|let)\s+[\[{]?\s*([\w$]+)\s*[\]}]?\s*=\s*(?:\(\s*)?(?:await\s+)?$")
+# if (order.total !== 0) ..., if (me.credits < cost) ...: a look at the price or the credits
+_PRICE_ASKED = re.compile(
+    r"(?i)(?<![\w$.])((?:\w{1,40}[?!]?\.){0,4}(?!\w{0,40}(?:paid|refund|discount|deposit|tax))"
+    r"\w{0,40}(?:total|amount|price|cost|credit|token|coin|balance)\w{0,40})"
+    r"\s?(?:[<>]|[!=]==?\s?0)"
+)
+# { credits: { decrement: cost } }
+_CREDITS_TAKEN = re.compile(r"(?i)(?:credit|token|coin|balance)s?\s?:\s?\{\s{0,9}decrement\b")
+# const subscription = (await stripe...).subscription; if (subscription.status !== "active")
+_ACTIVE_AT_STRIPE = re.compile(r"""(?s)\bstripe\..{0,2000}?\.status\s?[!=]==?\s?["']active["']""")
+
+_SEEN = (
+    "BREAK saw a look at a price, at credits or at a subscription before it, so this may be fine. "
+    "Check that the code stops if nothing was paid, and that the amount comes from your own data "
+    "about this order, not from the browser."
+)
 
 _GUIDANCE = (
     "Mark orders as paid only in a webhook that checks Stripe's signature "
@@ -123,58 +134,31 @@ def check(repo: Repo) -> list[Finding]:
                     continue
             if not browser and (proofs.has(function) or all(map(proofs.has, callers))):
                 continue
-            if not browser and _settled(function, write, found, names):
-                continue
             line = function.source.line(write.start)
             if (path, line) not in lines:
                 lines.add((path, line))
-                findings.append(_finding(path, line, browser))
+                finding = _finding(path, line, browser)
+                if not browser and _asks_price(repo, function, write, names):
+                    finding = as_question(finding, _SEEN)
+                findings.append(finding)
     return findings
 
 
-def _settled(function: Function, write: Write, every: list[Write], theirs: set[str]) -> bool:
-    """Is it free, or paid with the visitor's own credits? If not, an `if` refused it before."""
-    source = function.source
-    charges = [
-        other
-        for other in every
-        if other.op == "update"
-        and other.start < write.start
-        and any(_OWN_MONEY.search(name) and _TAKEN.search(value) for name, value in other.fields)
+def _asks_price(repo: Repo, function: Function, write: Write, theirs: set[str]) -> bool:
+    """Is there something before this write that can mean: it is free, or paid in another way?
+
+    This can't tell whether it is right, so it only makes the finding a question.
+    """
+    source, start = function.source, function.piece.start
+    conditions = [
+        source.bare[slice(*condition)] for condition, _, _ in ifs(source, start, write.start)
     ]
-    # Took nothing? const charged = await ...updateMany({ where: { credits: { gte: cost } } ...
-    stored = [
-        name[1]
-        for other in charges
-        if _AT_LEAST.search(other.condition)
-        and (name := _STORED.search(source.bare, max(other.start - 200, 0), other.start))
-    ]
-    for condition, body, at in ifs(source, function.piece.start, write.start):
-        block = block_around(source, at)
-        if not block[0] <= write.start < block[1] or not always_leaves(source, body):
-            continue
-        for part in split_on(source, *condition, "||"):
-            text = source.bare[slice(*trimmed(source, *part))]
-            costs = _COSTS.fullmatch(text)
-            if costs and root(costs[1]) not in theirs:
-                return True
-            if any(
-                re.fullmatch(
-                    rf"!\s?{name}(?:\.\w+)?|{name}(?:\.\w+)?\s*(?:===?\s*0|!==?\s*1|<\s*1)", text
-                )
-                for name in map(re.escape, stored)
-            ):
-                return True
-            # if (me.credits < cost) refuse
-            little = re.fullmatch(r"([\w$.?!]+)\s*<\s*[\w$.]+", text)
-            if (
-                charges
-                and little
-                and _OWN_MONEY.search(little[1])
-                and root(little[1]) not in theirs
-            ):
-                return True
-    return False
+    asked = [match[1] for text in conditions for match in _PRICE_ASKED.finditer(text[:500])]
+    if any(root(name) not in theirs for name in asked):
+        return True
+    if _CREDITS_TAKEN.search(source.bare, start, write.start):
+        return True
+    return any(_ACTIVE_AT_STRIPE.search(f.text) for f in (function, *called(repo, function)))
 
 
 def _gives(write: Write, theirs: set[str], takes_money: bool) -> str:

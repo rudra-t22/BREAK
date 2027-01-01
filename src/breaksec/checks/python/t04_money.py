@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import re
 
+from breaksec.checks._harmless import as_question
 from breaksec.checks.python import _tree as t
 from breaksec.models import Finding, Label, Repo
 
@@ -30,9 +31,13 @@ _STAFF_FOLDER = re.compile(
 _DASHBOARD = re.compile(r"(?i)(^|/)dashboards?(/|\.py$)")
 # Who offers something for sale: Honey(price=price, seller_id=current_user.id)
 _SELLER = re.compile(r"(?i)(seller|vendor|merchant|owner|host|landlord|maker|creator)(_?id)?$")
-_OFFERED_PRICE = re.compile(r"(?i)(\w+_)?price(_\w+)?$")
 # What a buyer makes, whoever it belongs to
 _PAYS = re.compile(r"(?i)subscri|payment|invoice|charge|transaction|sale|bid|plan|checkout|session")
+_SEEN = (
+    "BREAK saw that something is stored here together with who offers it, so this may be fine: in "
+    "an advert, a seller sets their own price. Check that it is the visitor's own thing, and that "
+    "a buyer later pays the price that is stored, not one that the browser sends."
+)
 # order.payments.filter(amount=5) looks for a price; it doesn't set one.
 _SEARCHES = re.compile(r"(^|\.)(filter|filter_by|exclude|get|where|annotate|aggregate)$")
 # Only files with one of these can matter: a shop, a form or model, or a price times something.
@@ -269,57 +274,19 @@ def _compared(function: t.Function, client: _Client) -> set[str]:
     return checked
 
 
-def _own_offer(function: t.Function, client: _Client) -> bool:
-    """Does the visitor only put a price on something of their own, such as an advert?"""
+def _own_offer(function: t.Function) -> bool:
+    """Does it look as if the visitor sells something of their own, such as in an advert?
 
-    def for_sale(called: str) -> bool:
-        kind = next((part for part in called.split(".") if part[:1].isupper()), "")
-        return bool(kind) and not _BOUGHT.search(kind) and not _PAYS.search(kind)
-
-    def is_theirs(call: ast.Call) -> bool:
-        """seller_id=current_user.id, but not seller_id=request.form["seller"]"""
-        return any(
-            k.arg
-            and _SELLER.match(k.arg)
-            and (t.dotted(k.value).startswith("request.user") or not client.sent(k.value))
-            and not isinstance(k.value, ast.Constant)
-            for k in call.keywords
-        )
-
-    # boat = Boat.query.filter_by(id=boat_id, owner_id=current_user.id).first()
-    own = {
-        name
-        for names, value in t.assignments(function)
-        for call in ast.walk(value)
-        if isinstance(call, ast.Call) and for_sale(t.dotted(call.func)) and is_theirs(call)
-        for name in names
-    }
-
-    def sent(value: ast.AST) -> set[str]:
-        """The amounts from the browser in this value. The offer itself holds one too."""
-        names = t.names(value) & {*client.fields, *client.data}
-        return set() if names and names <= own else client.read(value)
-
-    offers = False
+    Honey(price=price, seller_id=current_user.id), but not Order(price=price, owner=request.user)
+    """
     for node in t.walk(function):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult) and sent(node):
-            return False  # it calculates with the price
-        if isinstance(node, ast.Dict) and any(map(sent, filter(None, node.values))):
-            return False
-        if isinstance(node, ast.Call):
-            priced = [k for k in node.keywords if k.arg and sent(k.value)]
-            if priced:
-                named = all(_OFFERED_PRICE.match(k.arg) for k in priced)
-                if not (named and for_sale(t.dotted(node.func)) and is_theirs(node)):
-                    return False
-                offers = True
-        elif isinstance(node, ast.Assign) and sent(node.value):
-            for target in node.targets:
-                if isinstance(target, ast.Attribute):
-                    if t.dotted(target.value) not in own or not _OFFERED_PRICE.match(target.attr):
-                        return False
-                    offers = True
-    return offers
+        if isinstance(node, ast.Call) and any(
+            k.arg and _SELLER.match(k.arg) for k in node.keywords
+        ):
+            called = t.dotted(node.func)
+            if not _BOUGHT.search(called) and not _PAYS.search(called):
+                return True
+    return False
 
 
 def _is_gift(function: t.Function) -> bool:
@@ -365,6 +332,7 @@ def check(repo: Repo) -> list[Finding]:
     words = _quantity_words(trees)
     limited = _limited_in_database(trees)
     found: dict[tuple[str, str, int], Label] = {}  # (threat, file, line) -> label
+    offers: set[tuple[str, str, int]] = set()  # where somebody seems to sell their own thing
     for path, text, tree in trees:
         # An "amount" in an expense tracker is the user's own, and staff may set prices.
         if not _SHOP.search(text) or _STAFF_FOLDER.search(path):
@@ -375,7 +343,7 @@ def check(repo: Repo) -> list[Finding]:
                 continue
             compared = _compared(function, client)
             stores = bool(_STORES & t.names(function))
-            harmless = _is_gift(function) or _own_offer(function, client)
+            own_offer = _own_offer(function)
             best: dict[str, tuple[bool, int, Label]] = {}  # threat -> (not in a call, line, ..)
             for value, line, in_call, sure in _sinks(function, words):
                 for field in client.read(value) - compared:
@@ -390,7 +358,7 @@ def check(repo: Repo) -> list[Finding]:
                             found["t05", *client.where[field]] = Label.DETECT_ONLY
                             continue
                         kind = "t05"
-                    elif _GIFT.search(field) or harmless:
+                    elif _GIFT.search(field) or _is_gift(function):
                         continue
                     else:
                         kind = "t04"
@@ -405,4 +373,10 @@ def check(repo: Repo) -> list[Finding]:
                     best[kind] = min(best.get(kind, rank), rank)
             for kind, (_, line, label) in best.items():
                 found[kind, path, line] = label
-    return [_finding(*place, label) for place, label in sorted(found.items())]
+                if kind == "t04" and own_offer:
+                    offers.add((kind, path, line))
+    findings = []
+    for place, label in sorted(found.items()):
+        finding = _finding(*place, label)
+        findings.append(as_question(finding, _SEEN) if place in offers else finding)
+    return findings

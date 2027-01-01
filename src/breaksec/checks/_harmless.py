@@ -1,23 +1,25 @@
-"""How a check tells that a Semgrep rule is wrong about one value.
+"""How a check adds what it has seen to a finding of a Semgrep rule.
 
 Semgrep's rules look at one file and know a cleaning function only by its name. Some checks look
-closer: they read the function itself, or follow a list through a loop. If such a check can prove
-that a value does no harm, it hands over a mark for exactly that piece of code, next to its normal
-findings. The engine then drops the finding about the same piece of code, and the marks.
+closer, for example into the function itself. They can't be certain that the code is fine: that
+depends on many small things. So what they saw never hides a finding. It only turns "this is a
+mistake" into "please check", and adds a sentence that says what to look at.
 
-A mark needs a proof. If a check is not sure, doesn't finish or crashes, there is no mark and the
-finding stays. So this can only ever remove an alarm, for a reason that is in the code itself:
-never because of a name or a comment alone.
+A check can't change the finding of another one. It hands over a mark next to its normal findings,
+and the engine calls without_harmless() to use the marks and remove them.
+
+The one mark that does remove findings is the one for a door, see closed_doors.py.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import replace
 
 from breaksec.models import Finding, Label
 
-_MARK = "breaksec.harmless."
+_MARK = "breaksec.seen."
 _DOOR = _MARK + "door"
 # What a door for certain people only answers: whose object is this, and who may open this page?
 # The rule of threat 1 for JavaScript follows the checks itself.
@@ -28,12 +30,10 @@ _ANSWERED = {
 }
 
 
-def harmless(rules: str, path: str, start: int, end: int) -> Finding:
-    """A mark: the rules "t11" (or one rule, "t05.unchecked-quantity") are wrong about this code.
-
-    Code that starts with "." also stands for the object in front of it: `.innerHTML = name`.
-    """
-    return Finding(_MARK + rules, path, 0, "", "", Label.MANUAL_CHECK, "", "", start, end)
+def seen(rules: str, path: str, start: int, end: int, sentence: str) -> Finding:
+    """A mark: what the rules "t11" (or one rule, "t05.unchecked-quantity") report here is only a
+    question. "Here": their code ends between `start` and `end`. The sentence says why."""
+    return Finding(_MARK + rules, path, 0, sentence, "", Label.MANUAL_CHECK, "", "", start, end)
 
 
 def harmless_door(path: str, start: int, end: int) -> Finding:
@@ -42,7 +42,7 @@ def harmless_door(path: str, start: int, end: int) -> Finding:
 
 
 def without_harmless(findings: list[Finding], files: Mapping[str, str]) -> list[Finding]:
-    """Drop the marks, and every finding about the code that a mark is about."""
+    """The findings without the marks, and with what the marks say about them."""
     marks: defaultdict[tuple[str, str], list[Finding]] = defaultdict(list)
     for f in findings:
         if f.rule_id.startswith(_MARK):
@@ -51,17 +51,28 @@ def without_harmless(findings: list[Finding], files: Mapping[str, str]) -> list[
         return findings
     kept = []
     for f in findings:
-        rule = f.rule_id.removeprefix("breaksec.")
-        about = [*marks.get((f.path, rule), ()), *marks.get((f.path, rule.partition(".")[0]), ())]
-        text = files.get(f.path, "")
+        if f.rule_id.startswith(_MARK):
+            continue
         closed = marks.get((f.path, "door"), ()) if f.rule_id in _ANSWERED else ()
-        if (
-            not f.rule_id.startswith(_MARK)
-            and not any(_same_code(f, mark, text) for mark in about)
-            and not any(_has_line(mark, f.line, text) for mark in closed)
-        ):
-            kept.append(f)
+        if any(_has_line(mark, f.line, files.get(f.path, "")) for mark in closed):
+            continue
+        kept.append(_with_what_was_seen(f, marks))
     return kept
+
+
+def _with_what_was_seen(f: Finding, marks: Mapping[tuple[str, str], list[Finding]]) -> Finding:
+    """Turn a finding that says "this is wrong" into a question, if there is a mark for it."""
+    rule = f.rule_id.removeprefix("breaksec.")
+    about = [*marks.get((f.path, rule), ()), *marks.get((f.path, rule.partition(".")[0]), ())]
+    mark = next((mark for mark in about if mark.start < f.end <= mark.end), None)
+    return as_question(f, mark.message) if mark else f
+
+
+def as_question(f: Finding, sentence: str) -> Finding:
+    """The same finding as "please check", with one more sentence. A question stays as it is."""
+    if f.label is Label.MANUAL_CHECK:
+        return f
+    return replace(f, label=Label.MANUAL_CHECK, message=f"{f.message} {sentence}")
 
 
 def _has_line(door: Finding, line: int, text: str) -> bool:
@@ -69,12 +80,3 @@ def _has_line(door: Finding, line: int, text: str) -> bool:
     first = text.count("\n", 0, door.start) + 1
     whole_lines = text.count("\n", door.start, door.end) + (text[door.end : door.end + 1] in "\r\n")
     return first <= line < first + whole_lines
-
-
-def _same_code(finding: Finding, mark: Finding, text: str) -> bool:
-    """Is the finding about the marked code? It may have brackets around it."""
-    if not finding.start <= mark.start < mark.end <= finding.end:
-        return False
-    before, after = text[finding.start : mark.start], text[mark.end : finding.end]
-    called_on = text.startswith((".", "?."), mark.start)
-    return not after.strip(" \r\n);") and (called_on or not before.strip(" \r\n("))

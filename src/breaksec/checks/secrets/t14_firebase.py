@@ -121,6 +121,13 @@ _SOUNDS_PRIVATE = re.compile(
 )
 
 
+# The same for folders with files: a folder "scans" or "ids" holds no pictures for everyone.
+_PRIVATE_FILES = re.compile(
+    r"kyc|resume|curriculum|scan|xray|taxes|taxform|taxreturn|attachment|statement|payslip"
+    r"|health|insurance|record|verif|selfie|upload|^(?:ids?|cvs?|tax|docs?|files?|idcards?)$"
+)
+
+
 Places = set[tuple[str, ...]]
 
 
@@ -196,7 +203,8 @@ def _judge_allow(kind: str, allow: rules.Allow, verdict: rules.Verdict, only_we_
     # Pictures in an advert are for everyone, and scans of contracts are not. The rules can't say
     # which of them are in this folder, so without a telling name it is a question.
     if level == rules.EVERYONE and kind == "storage" and read and not write and name:
-        if name not in _PERSONAL_NAMES | _FORMS and not _SOUNDS_PRIVATE.search(name):
+        private = _SOUNDS_PRIVATE.search(name) or _PRIVATE_FILES.search(name)
+        if name not in _PERSONAL_NAMES | _FORMS and not private:
             return (
                 PUBLIC,
                 f"Anyone on the internet can read {target}, without signing in. That is fine for "
