@@ -82,7 +82,7 @@ _PRICE_ASKED = re.compile(
 )
 # { credits: { decrement: cost } }
 _CREDITS_TAKEN = re.compile(r"(?i)(?:credit|token|coin|balance)s?\s?:\s?\{\s{0,9}decrement\b")
-_ACTIVE = re.compile(r"""\.status\s?[!=]==?\s?["']active["']""")
+_STILL_ACTIVE = re.compile(r"""\.status\s?[!=]==?\s?["']active["']""")
 MAX_BEFORE = 20_000  # characters of a function that are read before each write
 
 _SEEN = (
@@ -164,7 +164,7 @@ def _asks_price(function: Function, write: Write, theirs: set[str]) -> bool:
 def _asks_subscription(repo: Repo, function: Function) -> bool:
     """Does it, or a function that it calls, ask Stripe and look for an active subscription?"""
     texts = (one.text for one in (function, *called(repo, function)))
-    return any("stripe." in text and bool(_ACTIVE.search(text)) for text in texts)
+    return any("stripe." in text and bool(_STILL_ACTIVE.search(text)) for text in texts)
 
 
 def _gives(write: Write, theirs: set[str], takes_money: bool) -> str:
