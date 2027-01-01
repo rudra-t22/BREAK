@@ -15,9 +15,9 @@ from breaksec.checks.auth._app_kind import app_of
 from breaksec.checks.auth._policies import Who, rules_for
 from breaksec.checks.auth._routes import split
 from breaksec.checks.auth._t01_code import INLINE_ACTION, parse
-from breaksec.checks.auth._t02_database import _skips_rls, queries
-from breaksec.checks.auth._t02_owner import _ACTED, _EITHER, Owners
+from breaksec.checks.auth._t02_database import queries
 from breaksec.checks.auth._t02_sql import sql_queries
+from breaksec.checks.auth.t02_object_owner import _skips_rls
 from breaksec.doors._door import Does
 from breaksec.doors._js_checks import Checks, Place, Scope
 from breaksec.doors._js_code import Span, expression_end
@@ -60,6 +60,11 @@ _MORE = (
         rf"{_STORAGE}(?:download|createSignedUrl|list)\(")),
 )  # fmt: skip
 
+# Whose id is stored here is not the owner: approved_by, reviewerId
+_ACTED = re.compile(
+    r"(?i)(?!(?:created|posted|submitted|requested|owned|booked|used|uploaded|added|taken|claimed"
+    r"|redeemed|made)_?by)\w*(?:_by|[a-z]By(?:Id)?)$|(?:approver|reviewer|editor|admin|staff)_?(?:id)?$"
+)
 _LOG = re.compile(
     r"(?i)(?:\w*(?:_|[a-z](?=[A-Z])))?(?:audit\w*|logs?|activit(?:y|ies)|histor(?:y|ies))$"
 )
@@ -77,6 +82,7 @@ _COLUMN = re.compile(
 _SECRET_KEY = re.compile(r"(?i)service_?role|secret_?key|service_?key|supabase_secret")
 MAX_HELPERS = 2  # deep
 MAX_USES = 60  # in one function; only matters in hostile files
+_EITHER = re.compile(r"\bOR\s*:|\bor\(|\.or(?:Where)?\(|\$or\b|(?i:\swhere\s[^\"'`]{0,500}\sor\s)")
 _WHERE = re.compile(r"\bwhere\s*:\s*|\.(?:where|andWhere)\s*(?=\()")
 _UPDATES = re.compile(r"\b\w*(?:[uU]pdate|[sS]et|[pP]atch|[mM]erge|[rR]eplace)\w{0,20}(?=\()")
 _MEMBER = re.compile(r"(?i)member|collaborator|participant|_users$|_access$")
@@ -88,7 +94,7 @@ class Data:
     """Finds the uses of data in the code of one repo, and remembers them."""
 
     def __init__(self, checks: Checks) -> None:
-        self.checks, self.repo, self.owners = checks, checks.repo, Owners(checks)
+        self.checks, self.repo = checks, checks.repo
         self._known: dict[tuple, frozenset[Use]] = {}
         self.looks = 0
 
@@ -230,8 +236,7 @@ class Data:
         rows, what it does)"""
         source, start, end = scope.source, scope.start, scope.end
         seen: list[Span] = []
-        calls = [*queries(source, start, end), *sql_queries(source, start, end)][:200]
-        for query in calls:
+        for query in [*queries(source, start, end), *sql_queries(source, start, end)][:200]:
             if query.table.isupper():  # STYLES.find(...) is a list in the code
                 continue
             stop = expression_end(source, query.start, end)
@@ -242,8 +247,6 @@ class Data:
             for column, at in (*query.filters, *query.sets):
                 if scope.is_who(at, expression_end(source, at, min(stop + 400, len(scope.bare)))):
                     who = max(who, _kind(column, query.table))
-            if who != _MINE and self.owners.asked_before(scope, query, calls):
-                who = _MINE
             ruled = query.supabase and not self._skips_rules(scope, query.start)
             if ruled:
                 rules = rules_for(self.repo, app_of(self.repo, scope.path)[0])

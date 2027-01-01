@@ -47,7 +47,13 @@ _METADATA = re.compile(
 )
 # x === "seller" ? "seller" : "buyer" can only give one of our own two values
 _EITHER = re.compile(r"[^;?{}\n]{1,200}\s*\?\s*[\"'](\w{1,40})[\"']\s*:\s*[\"'](\w{1,40})[\"']")
-_ROLE_IN_METADATA = re.compile(r"user_metadata\W{1,20}role")
+# Hono: app.put("/", zValidator("json", Schema), (c) => ... c.req.valid("json"))
+_HONO_SCHEMA = re.compile(r"Validator\(\s*[\"'](\w{1,20})[\"']\s*,\s*(z\.|\w{1,80})")
+_HONO_INPUT = re.compile(r"\.req\.valid\(\s*[\"'](\w{1,20})[\"']")
+# user.user_metadata.role, const { role } = user.user_metadata
+_READS_METADATA = re.compile(
+    r"user_metadata[?!]?\.?\[?[\"']?role|\brole\b[^;{}\n]{0,40}\}\s*=\s*[^;\n]{0,80}user_metadata"
+)
 _ADMIN_VALUE = re.compile(r"(?i)admin|super|staff|owner|moderator|root")
 _CONSTANT = re.compile(r"\s*(?:[\"'`\d]|true\b|false\b|null\b|undefined\b)")
 _PLAIN_VALUE = re.compile(
@@ -92,6 +98,15 @@ _MESSAGES = {
         "public key is enough to send such an update, so they can give themselves another role."
     ),
 }
+# What may make a finding a false alarm. It stays, but as "please check".
+_FIXED_ROLES = (
+    " BREAK saw that your database seems to choose between a few fixed roles. This is fine if none "
+    "of them gives special rights and no other value gets through."
+)
+_HAS_SCHEMA = (
+    " BREAK saw a schema in front of this code. This is fine if it lists the fields by name, and "
+    "no field is a role or gives other rights."
+)
 _GUIDANCE = (
     "Copy only the fields a user may change, by name: { name: body.name, bio: body.bio }. A "
     "zod schema without a role also works, but not with .passthrough(). Set the role on the "
@@ -194,12 +209,9 @@ def _stored_by_helpers(repo: Repo, path: str, start: int, end: int) -> list[int]
 
 
 def _check_piece(
-    access: Access, path: str, start: int, end: int, is_route: bool, limited: bool
+    access: Access, path: str, start: int, end: int, is_route: bool = False
 ) -> Iterator[tuple[int, str]]:
-    """(position, kind of mistake) for each mistake in one function.
-
-    `limited`: the database accepts only harmless roles from a sign-up.
-    """
+    """(position, kind of mistake) for each mistake in one function."""
     source = parse(access.repo.files[path])
     code = source.code
     users = [query for query in queries(source, start, end) if _USERS.search(query.table)]
@@ -227,8 +239,6 @@ def _check_piece(
         at = value if code[value : value + 1] == "{" else word.start(1)
         if position in sign_ups:
             for block in _METADATA.finditer(code, at, source.pairs.get(at, at)):
-                if limited and not block[0].startswith("app_metadata"):
-                    continue
                 yield from _check_object(request, block.end(), harmless, sign_up=True)
         elif code[at : at + 1] == "{":
             names.add(word[1])
@@ -249,14 +259,25 @@ def _check_piece(
             yield match.start(), "role-from-request"
 
 
-def _limited_sign_up(repo: Repo, rules: Rules) -> bool:
-    """Can a sign-up form only choose between harmless roles?
-
-    Not if the app itself looks at user_metadata.role: people can change that after they signed up.
-    """
-    return rules.sign_up_role() == "limited" and not any(
-        _ROLE_IN_METADATA.search(text) for path, text in repo.files.items() if is_code(path)
+def _picks_fixed_role(repo: Repo, rules: Rules) -> bool:
+    """Does a trigger choose between fixed roles? That is no help if the app itself looks at
+    user_metadata.role, which people can change after they signed up."""
+    return rules.picks_fixed_role() and not any(
+        _READS_METADATA.search(text) for path, text in repo.files.items() if is_code(path)
     )
+
+
+def _has_schema(repo: Repo, path: str, start: int, end: int) -> bool:
+    """Does a schema run before this Hono handler, and BREAK sees no role in it?"""
+    source = parse(repo.files[path])
+    used = {match[1] for match in _HONO_INPUT.finditer(source.code, start, end)}
+    before = _HONO_SCHEMA.finditer(source.code, max(start - 2_000, 0), end) if used else ()
+    last = next((m for m in reversed(list(before)) if m[1] in used), None)
+    if not last:
+        return False
+    closer = source.pairs.get(source.bare.find("(", last.start()), last.end())
+    schema = source.code[last.start(2) : closer] if last[2] == "z." else last[2]
+    return not _schema_keeps_role(repo, path, schema)
 
 
 def _check_browser(
@@ -287,8 +308,6 @@ def _check_browser(
                 certain = who in (Who.OWNER, Who.OPEN)
                 label = Label.DETECT_ONLY if certain else Label.MANUAL_CHECK
                 yield role, "role-set-in-browser", label
-    if _limited_sign_up(repo, rules):
-        return
     database = rules.sign_up_role()
     for call in _SIGN_UP.finditer(source.bare, start, end) if database != "ignored" else ():
         label = Label.DETECT_ONLY if database == "copied" else Label.MANUAL_CHECK
@@ -336,7 +355,8 @@ def _check_sql(repo: Repo, folder: str, rules: Rules, bugs: set[str]) -> Iterato
     if "role-in-user-metadata" not in bugs:
         for place, certain in copied_role(files, rules):
             label = Label.DETECT_ONLY if certain else Label.MANUAL_CHECK
-            yield _finding(place.path, place.line, "role-copied-by-trigger", label)
+            seen = _FIXED_ROLES if _picks_fixed_role(repo, rules) else ""
+            yield _finding(place.path, place.line, "role-copied-by-trigger", label, seen)
     if "role-set-in-browser" not in bugs:
         code = (t for p, t in repo.files.items() if is_code(p) and p.startswith(folder))
         for place in own_role(files, rules, code):
@@ -353,7 +373,6 @@ def check(repo: Repo) -> list[Finding]:
     access = routes.access
     findings = {}
     rules: dict[str, Rules] = {}  # app folder -> what its database allows
-    limited: dict[str, bool] = {}  # app folder -> does it accept only harmless roles?
     known: dict[str, set[str]] = {}  # app folder -> the kinds of mistakes in its code
     for path in filter(is_code, repo.files):
         folder, kind = app_of(repo, path)
@@ -361,23 +380,19 @@ def check(repo: Repo) -> list[Finding]:
         known.setdefault(folder, set())
         for piece, handles in routes.pieces(path):
             place = path, piece.start, piece.end
-            if folder not in rules:
-                rules[folder] = rules_for(repo, folder)
-                limited[folder] = _limited_sign_up(repo, rules[folder])
             if handles:
                 if _is_guarded(routes, handles):
                     continue
-                bugs = _check_piece(access, *place, True, limited[folder])
+                bugs = _check_piece(access, *place, is_route=True)
                 found = ((*bug, Label.DETECT_ONLY) for bug in bugs)
             elif runs_in_browser(kind, path, source.bare[piece.start : piece.end]):
+                if folder not in rules:
+                    rules[folder] = rules_for(repo, folder)
                 found = _check_browser(repo, rules[folder], *place)
             elif is_admin_file(path, kind):  # threat 1 looks at /admin
                 continue
             else:
-                found = (
-                    (*bug, Label.DETECT_ONLY)
-                    for bug in _check_piece(access, *place, False, limited[folder])
-                )
+                found = ((*bug, Label.DETECT_ONLY) for bug in _check_piece(access, *place))
             in_browser = source.is_client or runs_in_browser(
                 kind, path, source.bare[piece.start : piece.end]
             )
@@ -385,7 +400,14 @@ def check(repo: Repo) -> list[Finding]:
                 found = chain(found, _check_firestore(repo, *place))
             for position, bug, label in found:
                 line = source.line(position)
-                findings[path, line] = _finding(path, line, bug, label)
+                seen = ""
+                near = source.code[max(position - 200, 0) : position]
+                if bug == "role-in-user-metadata" and "app_metadata" not in near:
+                    rules.setdefault(folder, rules_for(repo, folder))
+                    seen = _FIXED_ROLES if _picks_fixed_role(repo, rules[folder]) else ""
+                elif bug == "request-copied-into-user" and _has_schema(repo, *place):
+                    seen = _HAS_SCHEMA
+                findings[path, line] = _finding(path, line, bug, label, seen)
                 known[folder].add(bug)
     if uses_supabase(repo):
         for folder, bugs in (known or {"": set()}).items():
@@ -394,8 +416,9 @@ def check(repo: Repo) -> list[Finding]:
     return list(findings.values())
 
 
-def _finding(path: str, line: int, bug: str, label: Label) -> Finding:
+def _finding(path: str, line: int, bug: str, label: Label, seen: str = "") -> Finding:
+    label, message = Label.MANUAL_CHECK if seen else label, _MESSAGES[bug] + seen
     cwe = "CWE-915: Mass Assignment"
     owasp = "API3:2023 Broken Object Property Level Authorization"
     rule = f"breaksec.t08.{bug}"
-    return Finding(rule, path, line, _MESSAGES[bug], _GUIDANCE, label, cwe, owasp)
+    return Finding(rule, path, line, message, _GUIDANCE, label, cwe, owasp)

@@ -24,12 +24,18 @@ from breaksec.app_code import test_files
 from breaksec.checks.auth._app_kind import is_admin_path
 from breaksec.doors import Does, Door, Opens, javascript, python, tables
 from breaksec.models import Finding, Label, Repo
+from breaksec.priority import threat
 from breaksec.safety import CODE_SUFFIXES, PYTHON_SUFFIXES
 
 STAFF_DOOR = "breaksec.t01.staff-door-open"
 CONTACTS = "breaksec.t01.contact-details-for-every-account"
 ANY_OBJECT = "breaksec.t02.object-open-to-every-account"
-RULES = {STAFF_DOOR, CONTACTS, ANY_OBJECT}
+# Open to everyone is another finding than open to every account. So if you dismiss "every account",
+# and later the login is gone too, the finding comes back.
+NO_LOGIN = "-without-login"
+RULES = {STAFF_DOOR, CONTACTS, ANY_OBJECT, STAFF_DOOR + NO_LOGIN, ANY_OBJECT + NO_LOGIN}
+# A door without a login can only be covered by a finding that says the same.
+_NO_CHECK = {"breaksec.t01.admin-without-check", "breaksec.t01.python-unprotected-admin"}
 
 _WHO = {
     Opens.EVERYONE: "Everyone can use this address without a login",
@@ -99,7 +105,8 @@ _MAX_CODE = 100_000  # characters of one door that are searched
 
 
 class _Door:
-    """A door with the parts of its address, and its code: up to the next door in the file."""
+    """A door with the parts of its address. `start` and `end`: its own code. `code`: everything up
+    to the next door in the file, because what the door calls often stands below it."""
 
     def __init__(self, door: Door, start: int, end: int, code: str) -> None:
         self.door, self.start, self.end, self.code = door, start, end, code
@@ -147,6 +154,25 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
+def _code_end(text: str, start: int, end: int) -> int:
+    """Where the code of a door really ends: before the next line that isn't further to the right.
+
+    What follows can be a function that other doors use too.
+    """
+    lines = text[start:end].splitlines(keepends=True)
+    left = _indent(lines[0])
+    at, in_head = start, True
+    for line in lines:
+        word = line.strip()
+        if word and _indent(line) <= left and not word.startswith((")", "}", "]")):
+            # The decorators of Python, and the `def` below them
+            if not in_head:
+                break
+            in_head = word.startswith("@")
+        at += len(line)
+    return start + len(text[start:at].rstrip())
+
+
 _last: list[tuple[Repo, list[_Door]]] = []
 
 
@@ -178,8 +204,8 @@ def _find_doors(repo: Repo) -> list[_Door]:
         for door in sorted(group, key=lambda d: (d.line, _RANK[d.does], d.name, d.opens)):
             line = min(door.line, len(rows))
             start, end = first[line], ends[line]
-            end = start + len(text[start:end].rstrip())
-            found.append(_Door(door, start, end, text[start : min(end, start + _MAX_CODE)]))
+            code = text[start : min(end, start + _MAX_CODE)]
+            found.append(_Door(door, start, _code_end(text, start, end), code))
     return found
 
 
@@ -261,6 +287,8 @@ def _finding(one: _Door, rule: str, message: str) -> Finding:
         owasp, guidance = "API1:2023 Broken Object Level Authorization", _OBJECT_GUIDANCE
     place = one.door.path, one.door.line
     span = one.start, one.end
+    if one.door.usually is Opens.EVERYONE:
+        rule += NO_LOGIN
     return Finding(rule, *place, message, guidance, Label.MANUAL_CHECK, cwe, owasp, *span)
 
 
@@ -294,6 +322,21 @@ def check(repo: Repo) -> list[Finding]:
         if finding:
             found[finding.path, finding.line] = finding
     return list(found.values())
+
+
+def covers(other: Finding, door: Finding) -> bool:
+    """Does this finding, in the code of the door, already say what the finding about the door says?
+
+    Both have to be about the same question: who may come here (threat 1), or whose thing it is
+    (threat 2). Reading somebody's thing says nothing about a door that changes or deletes one.
+    """
+    if threat(other) != threat(door):
+        return False
+    if door.rule_id.endswith(NO_LOGIN):
+        return other.rule_id in _NO_CHECK
+    return threat(door) == "t01" or not (
+        "loads an object" in other.message and "shows" not in door.message
+    )
 
 
 def not_checked(repo: Repo) -> list[str]:

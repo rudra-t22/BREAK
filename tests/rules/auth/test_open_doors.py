@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -151,7 +152,7 @@ def test_without_a_login_it_is_only_odd_if_others_are_asked_for_one():
     code = EXPRESS + route('app.post("/reports/:id/vote"', vote)
     assert rules(code) == []
     code += route('app.delete("/reports/:id", signedIn, stewardOnly', CLOSE)
-    assert rules(code) == [(open_doors.ANY_OBJECT, LINE)]
+    assert rules(code) == [(open_doors.ANY_OBJECT + open_doors.NO_LOGIN, LINE)]
 
 
 def test_a_secret_link_is_no_id():
@@ -190,7 +191,8 @@ def test_they_are_always_something_to_check():
     code += route('app.post("/reports/:id/close", signedIn', CLOSE)
     code += route('app.post("/steward/open-sheds", signedIn', "await db.shed.create({});")
     findings = found(code)
-    assert {f.rule_id for f in findings} == open_doors.RULES
+    three = {open_doors.STAFF_DOOR, open_doors.CONTACTS, open_doors.ANY_OBJECT}
+    assert {f.rule_id for f in findings} == three
     for f in findings:
         assert f.label is Label.MANUAL_CHECK and attack(f).startswith("Someone could ")
         assert (
@@ -219,6 +221,53 @@ def test_a_rule_that_saw_the_mistake_itself_goes_first():
     assert kept(inside) == [second, inside]
     other_threat = rule_finding(first.line + 1, "breaksec.t07.double")
     assert kept(other_threat) == [first, second, other_threat]
+
+
+def merged(code: str, *others: Finding) -> list[str]:
+    """The names of what is left of the findings about doors, next to these other ones"""
+    findings = engine._one_per_mistake([*found(code), *others], {"server.js": code})
+    return [f.rule_id.partition(".")[2] for f in findings if f not in others]
+
+
+PREFECT = EXPRESS + route(
+    'app.post("/steward/open-sheds", signedIn',
+    "await db.order.findFirst({ where: { id: req.body.id } });\n  await db.shed.deleteMany({});",
+)
+
+
+def test_a_finding_about_something_else_does_not_hide_an_open_door():
+    """The ninth review: a question about one order hid that everybody can delete all sheds."""
+    assert merged(PREFECT) == ["t01.staff-door-open"]
+    for rule in ("t02.object-by-request-id", "t08.request-copied-into-user"):
+        assert merged(PREFECT, rule_finding(LINE + 1, "breaksec." + rule)) == [
+            "t01.staff-door-open"
+        ]
+    assert merged(PREFECT, rule_finding(LINE, "breaksec.t01.admin-only-signed-in")) == []
+
+
+@pytest.mark.parametrize("rule", ["t01.admin-only-signed-in", "t02.object-by-request-id"])
+def test_a_finding_in_a_function_below_does_not_hide_an_open_door(rule):
+    code = (
+        PREFECT + "async function loadNote(id) {\n  return db.note.findFirst({ where: { id } });\n}"
+    )
+    below = rule_finding(code.count("\n"), "breaksec." + rule)
+    assert merged(code, below) == ["t01.staff-door-open"]
+
+
+def test_reading_one_thing_does_not_hide_a_door_that_changes_one():
+    code = EXPRESS + route('app.post("/reports/:id/close", signedIn', CLOSE)
+    reads = replace(rule_finding(LINE + 1), message="This route loads an object by an id")
+    changes = replace(reads, message="This route changes or deletes an object by an id")
+    assert merged(code, reads) == ["t02.object-open-to-every-account"]
+    assert merged(code, changes) == []
+
+
+def test_a_door_without_a_login_is_hidden_only_by_the_same_finding():
+    code = PREFECT.replace(", signedIn", "")
+    open_to_all = ["t01.staff-door-open-without-login"]
+    assert merged(code, rule_finding(LINE, "breaksec.t01.admin-only-signed-in")) == open_to_all
+    assert merged(code, rule_finding(LINE, "breaksec.t01.staff-area-without-check")) == open_to_all
+    assert merged(code, rule_finding(LINE, "breaksec.t01.admin-without-check")) == []
 
 
 def test_the_code_of_a_door_starts_at_its_decorators():
@@ -262,6 +311,44 @@ def test_dismissing_survives_new_lines_above_but_not_a_change_of_the_door():
     first = identity(code)
     assert first[0] and identity("// hello\n\n" + code) == first
     assert identity(code.replace("closed: true", "closed: false")) != first
+
+
+def identities(code: str) -> list[str]:
+    return fingerprints(Repo(Path(), {"server.js": code}), found(code), b"k" * 32)
+
+
+def test_code_below_the_door_does_not_bring_a_dismissed_finding_back():
+    helper = "function helper() {\n  return 1;\n}\n"
+    # The comment belongs to the next door.
+    after = "// closes a shed\n" + route('app.post("/x", signedIn', "res.end();")
+    assert identities(PREFECT)[0]
+    assert identities(PREFECT) == identities(PREFECT + helper) == identities(PREFECT + after)
+
+
+@pytest.mark.parametrize(
+    "line", ['app.post("/steward/open-sheds"', 'app.post("/reports/:id/close"']
+)
+def test_a_dismissed_finding_comes_back_if_the_login_is_gone(line):
+    """Dismissed as "everyone with an account". Then the login check, elsewhere, is emptied."""
+    code = EXPRESS + route('app.delete("/reports/:id", signedIn, stewardOnly', CLOSE)
+    code += route(line + ", signedIn", CLOSE)
+    login = "req.session.userId ? next() : res.status(401).end()"
+    assert login in code
+    before, after = identities(code), identities(code.replace(login, "next()"))
+    assert len(before) == len(after) == 1 and before != after
+
+
+def test_the_same_in_python():
+    door = '\n@app.post("/gardener/clear", dependencies=[Depends(someone)])\n'
+    door += "def clear(\n    a: int,\n):\n"
+    door += '    db.table("waiting").delete().execute()\n'
+    helper = "\n\ndef helper():\n    return 1\n"
+    spans = [
+        (f.rule_id, (FASTAPI + door + more)[f.start : f.end])
+        for more in ("", helper)
+        for f in found(FASTAPI + door + more, "main.py")
+    ]
+    assert spans == [(open_doors.STAFF_DOOR, door.strip())] * 2
 
 
 def test_test_code_is_no_door():

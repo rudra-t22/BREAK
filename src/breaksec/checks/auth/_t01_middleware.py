@@ -10,8 +10,8 @@ import re
 
 from breaksec.checks.auth._app_kind import WAY_IN
 from breaksec.checks.auth._t01_access import Access, Level
-from breaksec.checks.auth._t01_code import Source, parse
-from breaksec.doors._js_code import ifs, own_text
+from breaksec.checks.auth._t01_code import parse
+from breaksec.checks.auth._t01_seen import maybe_in_middleware
 
 _MATCHER = re.compile(r"\bmatcher\s*:")
 _TEXT = re.compile(r"[\"'`](/[^\"'`\n]{0,300})[\"'`]")
@@ -49,29 +49,24 @@ def _address(inside: str) -> str:
     return "/" + "/".join(f for f in folders if not f.startswith(("(", "@")))
 
 
-def _only_answers(source: Source) -> set[str]:
-    """The addresses that only decide how the middleware says no.
+def _file(access: Access, project: str) -> str | None:
+    names = ("middleware.ts", "middleware.js", "proxy.ts", "proxy.js")
+    paths = [project + folder + name for folder in ("", "src/") for name in names]
+    return next((path for path in paths if path in access.repo.files), None)
 
-    if (pathname.startsWith("/api/")) return NextResponse.json({ error: "Forbidden" }, 403);
-    return NextResponse.redirect(loginPage);
-    """
-    found = set()
-    for condition, body, _ in ifs(source, 0, len(source.code)):
-        text = source.code[slice(*condition)].strip()
-        area = _STARTS_WITH.match(text)
-        if not area or text[area.end() :].strip("\"'`) "):
-            continue
-        refuses = re.search(r"\b40[13]\b", own_text(source, body))
-        if refuses and not re.search(r"\bnext\(", source.bare[body[0] :]):
-            found.add(area[1])
-    return found
+
+def maybe_checked(access: Access, project: str) -> str:
+    """A sentence for a finding of threat 1, if the middleware may do what BREAK missed."""
+    path = _file(access, project)
+    code = parse(access.repo.files[path]).code if path else ""
+    return (
+        maybe_in_middleware(code, access.level(path, 0, len(code)) is Level.ADMIN) if path else ""
+    )
 
 
 def middleware_level(access: Access, project: str, inside: str) -> Level:
     """The check that the project's middleware does for one file in app/ or pages/."""
-    names = ("middleware.ts", "middleware.js", "proxy.ts", "proxy.js")
-    paths = [project + folder + name for folder in ("", "src/") for name in names]
-    path = next((path for path in paths if path in access.repo.files), None)
+    path = _file(access, project)
     if path is None:
         return Level.NONE
     source = parse(access.repo.files[path])
@@ -90,9 +85,7 @@ def middleware_level(access: Access, project: str, inside: str) -> Level:
         code = code[: config.start()] + code[end:]
     # It runs, but `if (pathname.startsWith("/admin"))` leaves out /api/admin.
     areas = [t for t in _TEXT.findall(code) if "admin" in t.lower() and not WAY_IN.search(t)]
-    areas = areas or [
-        area for area in _STARTS_WITH.findall(code) if area not in _only_answers(source)
-    ]
+    areas = areas or _STARTS_WITH.findall(code)
     starts = [_LITERAL.match(area)[0].rstrip("/") for area in areas]
     if ".includes(" in code:  # pathname.includes("/admin")
         covered = any(start and start in u for start in starts for u in urls)

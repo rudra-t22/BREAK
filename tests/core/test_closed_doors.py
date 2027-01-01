@@ -1,6 +1,6 @@
-"""Behind a door for certain people only, threat 2 has nothing to ask.
+"""`doors` can see that only certain people get in. That makes a finding a question, never silence.
 
-Each safe app has a twin that looks almost the same, where the finding has to stay.
+Each good app has a twin that looks almost the same. Both are reported.
 """
 
 from pathlib import Path
@@ -8,7 +8,8 @@ from pathlib import Path
 import cases
 import pytest
 
-from breaksec.models import Repo
+from breaksec.checks.closed_doors import _SEEN
+from breaksec.models import Label, Repo
 
 EXPRESS = '{"dependencies": {"express": "4.21.2", "@prisma/client": "6.1.0"}}'
 LOGIN = """
@@ -171,12 +172,23 @@ TWINS = {
 
 @pytest.mark.parametrize("name", SAFE)
 def test_only_certain_people_get_in(name):
-    assert scan(*SAFE[name]) == []
+    found = scan(*SAFE[name])
+    # The rule of threat 2 for Python has always trusted a role that the code itself asks for.
+    assert bool(found) != (name in ("a decorator of their own", "a dependency"))
+    assert all(f.label is Label.MANUAL_CHECK and f.message.endswith(_SEEN) for f in found)
 
 
 @pytest.mark.parametrize("name", TWINS)
 def test_the_twin_is_still_reported(name):
     assert scan(*TWINS[name])
+
+
+@pytest.mark.parametrize(
+    "role", ["agent", "manager", "recruiter", "restaurant", "therapist", "parent", "subscriber"]
+)
+def test_any_role_keeps_the_question(role):
+    path, code = SAFE["Flask-Security"]
+    assert scan(path, code.replace('"admin", "agent"', f'"{role}"'))
 
 
 KEY = """
@@ -214,8 +226,18 @@ def admin_findings(code):
         ),
     ],
 )
-def test_a_secret_of_the_server_opens_an_admin_route(code):
-    assert admin_findings(code) == []
+def test_a_secret_of_the_server_makes_it_a_question(code):
+    [finding] = admin_findings(code)
+    assert finding.label is Label.MANUAL_CHECK and finding.message.endswith(_SEEN)
+
+
+@pytest.mark.parametrize("setting", ['os.environ.get("JOB_KEY")', 'os.getenv("JOB_KEY", "")'])
+def test_a_setting_that_can_be_missing(setting):
+    """Without it, `None != None` lets everybody in."""
+    code = KEY.replace("x_job_key: str = Header()", "request: Request")
+    code = code.replace('os.environ["JOB_KEY"]', setting)
+    code = code.replace(CHECKED, 'request.headers.get("X-Key") != JOB_KEY')
+    assert "X-Key" in code and admin_findings(code)
 
 
 @pytest.mark.parametrize(
@@ -232,4 +254,5 @@ def test_a_check_that_proves_nothing_does_not(old, new):
     code = KEY.replace(old, new)
     if "ours" in new:
         code = code.replace(CHECKED, "x_job_key != ours")
-    assert code != KEY and admin_findings(code)
+    assert code != KEY
+    assert [f.label for f in admin_findings(code)] == [Label.DETECT_ONLY]

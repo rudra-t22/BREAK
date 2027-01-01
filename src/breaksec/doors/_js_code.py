@@ -16,6 +16,7 @@ _LIST_METHOD = re.compile(
     r"(?:\.(?:map|filter|forEach|some|every|find|flatMap|reduce|sort)|\buse[A-Z]\w+|\bsetTimeout)$"
 )
 _NAMED = re.compile(r"(?:\bfunction\s+(\w+)\s*|\b(\w+)\s*=\s*(?:async\s*)?(?:function\s*)?)$")
+MAX_RETURNS = 200  # in one function
 MAX_IFS = 400  # in one function; only matters in hostile files
 _STOP = re.compile(r"[(\[{}\]);,\n`]")
 
@@ -240,7 +241,10 @@ def trimmed(source: Source, start: int, end: int) -> tuple[int, int]:
 
 
 def returned(source: Source, start: int, end: int) -> list[tuple[int, int]]:
-    """What a function gives back: after its `=>`, or after each `return`."""
+    """What a function gives back: after its `=>`, or after each `return`.
+
+    Nothing if there are too many: what was not read must not look harmless.
+    """
     bare = source.bare
     arrow = re.compile(
         r"\s*(?:export\s+)?(?:default\s+)?(?:const\s+\w+\s*=\s*)?(?:async\s*)?(?:<[^<>()]*>\s*)?"
@@ -256,9 +260,11 @@ def returned(source: Source, start: int, end: int) -> list[tuple[int, int]]:
     closer = source.pairs.get(brace, brace)
     found = [
         (match.end(), expression_end(source, match.end(), closer))
-        for match in islice(re.compile(r"\breturn\b").finditer(bare, brace, closer), 50)
+        for match in islice(
+            re.compile(r"\breturn\b").finditer(bare, brace, closer), MAX_RETURNS + 1
+        )
     ]
-    return found if brace >= 0 else []
+    return found if brace >= 0 and len(found) <= MAX_RETURNS else []
 
 
 def _after_parameters(source: Source, start: int, end: int) -> int:
